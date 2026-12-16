@@ -1,0 +1,104 @@
+package components
+
+import (
+	"math"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+// VirtualColumn is one VirtualList column: Key is the row map key, Label the header text.
+type VirtualColumn struct {
+	Key   string
+	Label string
+}
+
+// VirtualList renders 10,000+ rows smoothly: only the rows inside the scroll viewport, plus
+// `overscan` rows above and below it, exist in the DOM. It has a filter box (matches any column)
+// and highlights the clicked row (rows need an "id" key for that).
+//
+//	<VirtualList rows={events} columns={cols} rowHeight={40} height={460} />
+//
+// Omitted (or zero) props use the defaults: rowHeight 40, height 460, overscan 6,
+// searchPlaceholder "Filter rows...".
+//
+//lyn:optional rowHeight, height, overscan, searchPlaceholder
+func VirtualList(rows []map[string]string, columns []VirtualColumn, rowHeight int, height int, overscan int, searchPlaceholder string) lyn.Node {
+	if rowHeight <= 0 {
+		rowHeight = 40
+	}
+	if height <= 0 {
+		height = 460
+	}
+	if overscan <= 0 {
+		overscan = 6
+	}
+	if searchPlaceholder == "" {
+		searchPlaceholder = "Filter rows..."
+	}
+	top := lyn.State(0)
+	search := lyn.State("")
+	picked := lyn.State("")
+
+	q := strings.ToLower(strings.TrimSpace(search))
+	filtered := lyn.Filter(rows, func(r map[string]string) bool {
+		if q == "" {
+			return true
+		}
+		return lyn.Any(columns, func(c VirtualColumn) bool {
+			return strings.Contains(strings.ToLower(r[c.Key]), q)
+		})
+	})
+	total := len(filtered)
+	inView := max(1, int(math.Ceil(float64(height)/float64(rowHeight))))
+	safeTop := min(max(0, top), max(0, total-1))
+	first := max(0, safeTop-overscan)
+	last := min(total, safeTop+inView+overscan+1)
+	visible := filtered[min(first, last):last]
+
+	return (
+		<section class="lyn-virtual-list" style="font:13px/1.4 ui-sans-serif,system-ui,sans-serif; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; background:#fff; color:#0f172a;">
+			<div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; border-bottom:1px solid #e2e8f0; background:#f8fafc;">
+				<input
+					type="search"
+					value={search}
+					placeholder={searchPlaceholder}
+					onInput={(e) => { search = e.target.value; top = 0 }}
+					style="padding:6px 10px; border:1px solid #cbd5e1; border-radius:6px; font:inherit; min-width:220px;"
+				/>
+				<span class="lyn-virtual-list-range" style="color:#64748b;">
+					{total == 0 ? "0 rows" : "Window " + lyn.Str(first+1) + "–" + lyn.Str(last) + " of " + lyn.FormatNumber(float64(total), 0)}
+				</span>
+			</div>
+			<div style="display:flex; padding:8px 14px; border-bottom:1px solid #e2e8f0; background:#f8fafc; font-weight:600; color:#475569;">
+				{lyn.Map(columns, func(c VirtualColumn) lyn.Node {
+					return <div key={c.Key} style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-right:8px;">{c.Label}</div>
+				})}
+			</div>
+			<div
+				class="lyn-virtual-list-viewport"
+				onScroll={(e) => top = int(math.Floor(lyn.Float(e.target.scrollTop) / float64(rowHeight)))}
+				style={"height:" + lyn.Str(height) + "px; overflow-y:auto; position:relative;"}
+			>
+				<div style={"height:" + lyn.Str(total*rowHeight) + "px; position:relative;"}>
+					<div style={"transform:translateY(" + lyn.Str(first*rowHeight) + "px);"}>
+						{lyn.MapIndexed(visible, func(i int, r map[string]string) lyn.Node {
+							return (
+								<div
+									key={first + i}
+									class="lyn-virtual-list-row"
+									onClick={() => picked = r["id"]}
+									style={"height:" + lyn.Str(rowHeight) + "px; box-sizing:border-box; display:flex; align-items:center; padding:0 14px; border-bottom:1px solid #f1f5f9; cursor:pointer; background:" + (r["id"] != "" && r["id"] == picked ? "#ecfdf5" : "#fff") + ";"}
+								>
+									{lyn.Map(columns, func(c VirtualColumn) lyn.Node {
+										return <div key={c.Key} style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-right:8px;">{r[c.Key]}</div>
+									})}
+								</div>
+							)
+						})}
+					</div>
+				</div>
+			</div>
+		</section>
+	)
+}

@@ -12,6 +12,18 @@ type CrudRecord struct {
 	Note string
 }
 
+// crudNextID returns the ID for the next new record: one more than the largest ID in records,
+// so new rows never share an ID with rows loaded from a database (IDs 5, 9, 12, ...).
+func crudNextID(records []CrudRecord) int {
+	next := 1
+	for _, r := range records {
+		if r.ID >= next {
+			next = r.ID + 1
+		}
+	}
+	return next
+}
+
 // CrudPanel renders an interactive searchable Create/Edit/Delete panel.
 func CrudPanel(title string, initial []CrudRecord) lyn.Node {
 	items := lyn.State(initial)
@@ -19,7 +31,7 @@ func CrudPanel(title string, initial []CrudRecord) lyn.Node {
 	editID := lyn.State(0)
 	name := lyn.State("")
 	note := lyn.State("")
-	nextID := lyn.State(len(initial) + 1)
+	nextID := lyn.State(crudNextID(initial))
 
 	q := strings.ToLower(strings.TrimSpace(search))
 	filtered := lyn.Filter(items, func(r CrudRecord) bool {

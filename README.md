@@ -2,7 +2,7 @@
 
 **Interactive web apps in plain Go.** Write components as Go functions returning `lyn.Node` with JSX in `.lyng` files. Lyn renders them on the server with full static typing, compiles the reactive parts into tiny JavaScript on top of a **3.9 KB** gzipped runtime, turns the Go functions your event handlers call into typed RPC endpoints automatically, and compiles the whole app into a **single native Go binary** with zero external dependencies and no Node.js required.
 
-> New to Lyn-Go? Start with the step-by-step **[Developer User Guide (`USERGUIDE.md`)](USERGUIDE.md)** (tiny copy-paste examples for every feature) or browse **[`llms.txt`](llms.txt)** and **[`docs/`](docs/)**.
+> New to Lyn-Go? Start with the step-by-step **[Developer User Guide (`USERGUIDE.md`)](USERGUIDE.md)** (tiny copy-paste examples for every feature), or build a complete app in the **[step-by-step tutorial](docs/tutorial.md)**, then use **[`docs/README.md`](docs/README.md)** (a first-week learning path and an "I want to ..." index per feature). Unfamiliar words are explained in the **[glossary](docs/glossary.md)**. For AI assistants: **[`llms.txt`](llms.txt)**.
 
 ```go
 package counter
@@ -80,7 +80,7 @@ That's the whole feature:
   - `src/trace` — automatic **OpenTelemetry-compatible tracing** (W3C `traceparent`, HTTP/DB/Cache/Queue/Workflow spans, zero-dep OTLP/HTTP JSON exporter, live span viewer in Lyn Studio) ([`docs/trace.md`](docs/trace.md))
   - `src/lyntest` — feature testing toolkit (`lyntest.New(t, app)`, `ActingAs`, `Guest`, `WithCookie`, `PostMultipart`, `Live`, `RPC`, `AssertRPCOk`, `AssertHeaderContains`, `FakeAll`, `RefreshDatabase`, plus pure-Go headless **`BrowserSession`** via `c.Browser(...)`) ([`docs/lyntest.md`](docs/lyntest.md))
   - `src/service` — zero-dependency **Microservice RPC Mesh** (`//lyn:service`, multi-replica `URLs []string` round-robin & failover, `X-Lyn-Hops` `508` loop protection, `BootFromEnv`, `SplitPlan`, `lyn serve --split --replicas=N`, `lyn split:plan`) & short-lived HMAC-SHA256 service auth ([`docs/service.md`](docs/service.md))
-  - `src/ui` & `lyn.ZIndex*` — semantic Z-Index stacking manager (`base`..`tooltip`) + shareable **UI Component Kit** (`DataTable`, `Pagination`, `Modal`, `CrudPanel`, `.lyn-ui.json` bundles, `lyn ui:*`) ([`docs/ui.md`](docs/ui.md))
+  - `src/ui` & `lyn.ZIndex*` — semantic Z-Index stacking manager (`base`..`tooltip`) + shareable **UI Component Kit** (`DataTable`, `Pagination`, `Modal`, `CrudPanel`, `VirtualList`, `.lyn-ui.json` bundles, `lyn ui:*`) ([`docs/ui.md`](docs/ui.md), [`docs/ui-kit.md`](docs/ui-kit.md))
 
 ## Quickstart
 

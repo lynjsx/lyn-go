@@ -39,15 +39,15 @@ func makeRichProject(t *testing.T) string {
 	if err := ScaffoldApp(dir, "saas"); err != nil {
 		t.Fatalf("ScaffoldApp failed: %v", err)
 	}
-	// Add replace directive so `go build` works offline with zero network access
+	// The test binary is built from this checkout, so the scaffold already points go.mod at it
+	// (offline builds, no published release needed).
 	goModPath := filepath.Join(dir, "go.mod")
 	modBytes, err := os.ReadFile(goModPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	modContent := string(modBytes) + fmt.Sprintf("\nreplace github.com/lynjsx/lyn-go => %s\n", repoRoot(t))
-	if err := os.WriteFile(goModPath, []byte(modContent), 0o644); err != nil {
-		t.Fatal(err)
+	if want := fmt.Sprintf("replace github.com/lynjsx/lyn-go => %s\n", filepath.ToSlash(repoRoot(t))); !strings.Contains(string(modBytes), want) {
+		t.Fatalf("scaffolded go.mod should replace lyn-go with this checkout:\n%s", modBytes)
 	}
 
 	// Add a reusable component package under ui/components
@@ -626,7 +626,7 @@ func TestRunUICommands(t *testing.T) {
 	if code := Run([]string{"ui:list"}, &out, &errBuf); code != 0 {
 		t.Fatalf("ui:list failed: %d", code)
 	}
-	if !strings.Contains(out.String(), "Modal") || !strings.Contains(out.String(), "DataTable") {
+	if !strings.Contains(out.String(), "Modal") || !strings.Contains(out.String(), "DataTable") || !strings.Contains(out.String(), "VirtualList") {
 		t.Fatalf("unexpected ui:list output:\n%s", out.String())
 	}
 

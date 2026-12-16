@@ -1,12 +1,841 @@
-# `src/db`
+# `src/db`: SQL databases
 
 ```go
 import "github.com/lynjsx/lyn-go/src/db"
 ```
 
-Multi-dialect (`sqlite`, `postgres`, `mysql`, `sqlsrv`) SQL connection wrapper, lazy connection registration, injection-hardened fluent query builder (`LockForUpdate`, `Upsert`), live read/write hooks, typed `Repo[T]` CRUD with fillable/hidden/timestamps/soft-deletes, batch eager loaders, schema migrations, and seeders.
+`src/db` lets your Go code read and write a SQL database (SQLite, PostgreSQL, MySQL/MariaDB or
+SQL Server). It sits on top of Go's standard `database/sql` package and adds a query builder (Go
+methods such as `.Where(...).OrderBy(...)` that write the SQL for you), typed repositories,
+[transactions](glossary.md#transaction), [migrations](glossary.md#migration) and seeders. Use it
+for anything your app must remember after a restart: users, orders, posts. Don't use it for
+throwaway values that are cheap to recompute (use [`src/cache`](cache.md)) or for file contents such
+as images (use [`src/storage`](storage.md) and keep only the file key in the database).
 
-## Dialects & Key Types
+Words used on this page:
+
+- **Driver**: a Go package that knows how to talk to one kind of database. Lyn ships none, so your
+  app adds the one it needs (see [Install a driver](#install-a-driver)).
+- **DSN** (data source name): the connection string, such as `file:app.db` or
+  `postgres://user:password@host/db`. See the [glossary](glossary.md#dsn).
+- **Connection pool**: `database/sql` keeps several open connections and lends one to each query.
+  A `*db.Connection` wraps one pool. You open it once at startup and share it everywhere.
+- **Bound arguments (placeholders)**: values sent next to the SQL text instead of pasted into it
+  (`WHERE email = ?`). The database never reads them as SQL, which blocks SQL injection.
+
+**Contents:** [Install a driver](#install-a-driver) · [Quick start](#quick-start) ·
+[Use cases](#use-cases) · [Common mistakes](#common-mistakes) · [FAQ](#faq) · [Reference](#reference)
+
+## Install a driver
+
+`lyn-go` has zero dependencies, so `src/db` uses whatever `database/sql` driver your app imports.
+Pick one, `go get` it, and import it once (usually in `main.go`) with a blank `_` import. The blank
+import runs the driver's `init()`, which registers its name with `database/sql`.
+
+| Database | Install | Import | Driver name for `db.Connect` |
+|---|---|---|---|
+| SQLite (pure Go, no C compiler) | `go get modernc.org/sqlite` | `_ "modernc.org/sqlite"` | `"sqlite"` |
+| PostgreSQL | `go get github.com/jackc/pgx/v5` | `_ "github.com/jackc/pgx/v5/stdlib"` | `"pgx"` |
+| MySQL / MariaDB | `go get github.com/go-sql-driver/mysql` | `_ "github.com/go-sql-driver/mysql"` | `"mysql"` |
+| SQL Server | `go get github.com/microsoft/go-mssqldb` | `_ "github.com/microsoft/go-mssqldb"` | `"sqlserver"` |
+
+```go
+// SQLite: busy_timeout waits for a lock instead of failing; foreign_keys enforces REFERENCES.
+conn, err := db.Connect("sqlite", "file:app.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+
+// PostgreSQL: Register opens lazily, the first time db.Default() is called.
+db.Register("pgx", os.Getenv("DATABASE_URL"))
+
+// MySQL: parseTime=true returns DATETIME columns as time.Time.
+conn, err := db.Connect("mysql", "app:change-me@tcp(127.0.0.1:3306)/app?parseTime=true")
+
+// SQL Server
+conn, err := db.Connect("sqlserver", "sqlserver://sa:change-me@127.0.0.1:1433?database=app")
+```
+
+Lyn picks the SQL dialect from the driver name: names containing `postgres` or `pgx` use
+PostgreSQL, `mysql` uses MySQL, `sqlsrv`/`mssql`/`sqlserver` use SQL Server, and **every other name
+uses SQLite**.
+
+`db.Connect` does not dial the database yet (`database/sql` connects on the first query), so a
+wrong password shows up on the first query, not at `Connect`. Call `conn.DB.PingContext(ctx)` at
+startup if you want to fail fast.
+
+For tests or tutorials that must not download anything, you can also register your own
+`database/sql/driver` with `sql.Register(...)` and wrap it with `db.RegisterDB(...)`
+(see `examples/bank/core/memdriver.go`).
+
+## Quick start
+
+A `/notes` page that lists notes from SQLite and adds new ones from a button. Start from
+`lyn new my-app` (or any app with a `lyn.json`), then run `go get modernc.org/sqlite`.
+
+**File: `main.go`** (opens the database, creates the table, starts the app)
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/db"
+	_ "modernc.org/sqlite" // registers the "sqlite" driver with database/sql
+)
+
+func main() {
+	ctx := context.Background()
+
+	// 1. Open app.db (SQLite creates the file if it is missing).
+	//    busy_timeout: wait up to 5 s for a lock instead of failing with "database is locked".
+	//    foreign_keys(1): make SQLite enforce REFERENCES constraints on every connection.
+	conn, err := db.Connect("sqlite", "file:app.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		log.Fatal(err)
+	}
+	// WAL mode lets readers keep reading while one writer writes.
+	if err := conn.EnableWAL(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	// 2. Create the notes table once. The Migrator remembers what already ran.
+	migrator := db.NewMigrator(conn, "", db.Migration{
+		Name: "001_create_notes",
+		Up: func(ctx context.Context, c *db.Connection) error {
+			return c.CreateTable(ctx, "notes", func(t *db.TableBlueprint) {
+				t.ID()            // id INTEGER PRIMARY KEY AUTOINCREMENT
+				t.String("title") // title TEXT NOT NULL
+				t.Timestamps()    // created_at, updated_at (nullable)
+			})
+		},
+		Down: func(ctx context.Context, c *db.Connection) error {
+			return c.DropTableIfExists(ctx, "notes")
+		},
+	})
+	if _, err := migrator.Migrate(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	// 3. Start the web app. Pages under ui/pages are registered automatically.
+	app := lyn.FromConfig("lyn.json")
+	app.MustRun()
+}
+```
+
+`db.Connect` also makes this connection the **default** one, so any package can use `db.Table(...)`
+or `db.Default()` without passing `conn` around.
+
+**File: `ui/pages/notes.lyng`** (the page at `/notes`)
+
+```go
+package pages
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+type Note struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+}
+
+// ListNotes reads the 20 newest notes. Rows come back as map[string]any,
+// so we copy them into a typed struct for the page.
+func ListNotes(ctx context.Context) ([]Note, error) {
+	rows, err := db.Table("notes").OrderBy("id", "DESC").Limit(20).Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	notes := make([]Note, 0, len(rows))
+	for _, row := range rows {
+		notes = append(notes, Note{
+			ID:    int64(lyn.Int(row["id"])),
+			Title: lyn.Str(row["title"]),
+		})
+	}
+	return notes, nil
+}
+
+// AddNote runs on the server. The button below calls it, so Lyn turns it
+// into an RPC endpoint. ctx is filled in by Lyn, the browser sends only title.
+func AddNote(ctx context.Context, title string) ([]Note, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil, lyn.NewRpcError("Please type a title", http.StatusUnprocessableEntity)
+	}
+	// Insert uses bound parameters (?), so the title can never change the SQL.
+	if _, err := db.Table("notes").Insert(ctx, map[string]any{"title": title}); err != nil {
+		return nil, err
+	}
+	return ListNotes(ctx)
+}
+
+// Notes is the page at /notes.
+func Notes() lyn.Node {
+	lyn.PageTitle("Notes")
+	initial, err := ListNotes(lyn.PageContext())
+	if err != nil {
+		initial = []Note{}
+	}
+	notes := lyn.State(initial)
+	draft := lyn.State("")
+	message := lyn.State("")
+
+	return (
+		<main>
+			<h1>Notes</h1>
+			<input value={draft} onInput={(e) => draft = e.target.value} placeholder="New note" />
+			<button onClick={() => {
+				list, err := AddNote(draft)
+				if err != nil {
+					message = err.Error()
+					return
+				}
+				notes = list
+				draft = ""
+				message = ""
+			}}>Add</button>
+			{message != "" ? <p class="error">{message}</p> : nil}
+			<ul>
+				{lyn.Map(notes, func(n Note) lyn.Node {
+					return <li key={n.ID}>{n.Title}</li>
+				})}
+			</ul>
+		</main>
+	)
+}
+```
+
+Run `lyn serve` and open `http://127.0.0.1:8080/notes`. The first paint is server-rendered HTML
+with the notes already in it. Clicking **Add** calls `AddNote` on the server through a
+[server function (RPC)](glossary.md#server-function-rpc) and swaps in the new list without a reload.
+
+## Use cases
+
+### Paginate a product list
+
+Use this when a table is too long for one page and you want `?page=2` links.
+
+**File: `ui/pages/products.lyng`** (the page at `/products`)
+
+```go
+package pages
+
+import (
+	"fmt"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+const perPage = 10
+
+type ProductRow struct {
+	ID    int64
+	Name  string
+	Price float64
+}
+
+// Products is the page at /products?page=N.
+func Products() lyn.Node {
+	lyn.PageTitle("Products")
+	ctx := lyn.PageContext()
+
+	page := lyn.QueryInt("page", 1) // ?page=3 → 3, missing or bad → 1
+	if page < 1 {
+		page = 1
+	}
+
+	// A Query is immutable: every method returns a copy. So we can build the
+	// filter once and reuse it for both the count and the page of rows.
+	active := db.Table("products").WhereEq("active", true)
+
+	total, err := active.Count(ctx)
+	if err != nil {
+		return <p>Could not load products.</p>
+	}
+	rows, err := active.
+		OrderBy("name", "ASC").
+		Limit(perPage).
+		Offset((page - 1) * perPage). // page 1 → skip 0, page 2 → skip 10, ...
+		Get(ctx)
+	if err != nil {
+		return <p>Could not load products.</p>
+	}
+
+	items := make([]ProductRow, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, ProductRow{
+			ID:    int64(lyn.Int(r["id"])),
+			Name:  lyn.Str(r["name"]),
+			Price: lyn.Float(r["price"]),
+		})
+	}
+	lastPage := int((total + perPage - 1) / perPage) // round up: 21 rows → 3 pages
+
+	return (
+		<main>
+			<h1>Products ({total})</h1>
+			<ul>
+				{lyn.Map(items, func(p ProductRow) lyn.Node {
+					return <li key={p.ID}>{p.Name}: {fmt.Sprintf("%.2f", p.Price)}</li>
+				})}
+			</ul>
+			<nav>
+				{page > 1 ? <a href={"/products?page=" + lyn.Str(page-1)}>Previous</a> : nil}
+				<span> Page {page} of {max(lastPage, 1)} </span>
+				{page < lastPage ? <a href={"/products?page=" + lyn.Str(page+1)}>Next</a> : nil}
+			</nav>
+		</main>
+	)
+}
+```
+
+Always add an `OrderBy` when you paginate. Without it the database may return rows in a different
+order on each request, and items jump between pages.
+
+### Build a JSON API with a typed `Repo[T]`
+
+Use this when you want rows as Go structs instead of `map[string]any`, with safe create and update.
+
+**File: `ui/api/products.lyng`**
+
+```go
+package api
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+// Product mirrors one row of the products table. The json tags must match
+// the column names: Repo[T] copies each row into T through encoding/json.
+type Product struct {
+	ID     int64   `json:"id"`
+	Name   string  `json:"name"`
+	Price  float64 `json:"price"`
+	Active int     `json:"active"` // SQLite stores booleans as 0/1 integers
+}
+
+// products returns a typed repository for the products table.
+// A nil connection means "use db.Default()" at call time.
+func products() *db.Repo[Product] {
+	r := db.NewRepo[Product](nil, "products")
+	r.Fillable = []string{"name", "price", "active"} // only these columns can be set from input
+	r.Timestamps = false                             // this table has no created_at/updated_at
+	return r
+}
+
+//lyn:route GET /api/products/{id}
+func ShowProduct(ctx context.Context, id int64) (Product, error) {
+	// FindOrFail returns a 404 error that Lyn turns into an HTTP 404 response.
+	return products().FindOrFail(ctx, id)
+}
+
+//lyn:route POST /api/products
+func CreateProduct(ctx context.Context, name string, price float64) (Product, error) {
+	// "id" or any other column not in Fillable would be dropped here,
+	// so a client can never choose its own id or flip hidden flags.
+	id, err := products().Create(ctx, map[string]any{"name": name, "price": price, "active": 1})
+	if err != nil {
+		return Product{}, err
+	}
+	return products().FindOrFail(ctx, id)
+}
+
+//lyn:route DELETE /api/products/{id}
+func DeleteProduct(ctx context.Context, id int64) (map[string]any, error) {
+	if err := products().Delete(ctx, id); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": id}, nil
+}
+```
+
+```bash
+curl http://127.0.0.1:8080/api/products/2
+# {"id":2,"name":"Tea 02","price":2.5,"active":1}
+curl -X POST http://127.0.0.1:8080/api/products -H "Content-Type: application/json" \
+  -d '{"name":"Matcha","price":9.5}'
+```
+
+Validate input before `Create` in real code; see [validate.md](validate.md).
+
+### Move money between two accounts (transaction)
+
+Use a [transaction](glossary.md#transaction) when several writes must all succeed or all fail.
+
+**File: `bank/transfer.go`**
+
+```go
+package bank
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+var ErrInsufficientFunds = errors.New("insufficient funds")
+
+// Transfer moves cents from one account to another. Both updates happen,
+// or neither does: any error returned inside the callback rolls back.
+func Transfer(ctx context.Context, conn *db.Connection, fromID, toID, cents int64) error {
+	if cents <= 0 {
+		return errors.New("amount must be positive")
+	}
+	// Immediate: on SQLite, take the write lock at the start so two transfers
+	// cannot both read the old balance. Other databases ignore this option and
+	// use the row lock from LockForUpdate below instead.
+	return conn.TransactionWithOptions(ctx, db.TxOptions{Immediate: true}, func(tx context.Context) error {
+		// Use tx (not ctx) for every query inside the transaction.
+		from, err := conn.Table("accounts").WhereEq("id", fromID).LockForUpdate().First(tx)
+		if err != nil {
+			return err
+		}
+		if from == nil {
+			return fmt.Errorf("account %d not found", fromID)
+		}
+		balance := asInt64(from["balance"])
+		if balance < cents {
+			return ErrInsufficientFunds // nothing has changed yet, and the rollback is automatic
+		}
+		if _, err := conn.Table("accounts").WhereEq("id", fromID).
+			Update(tx, map[string]any{"balance": balance - cents}); err != nil {
+			return err
+		}
+		to, err := conn.Table("accounts").WhereEq("id", toID).LockForUpdate().First(tx)
+		if err != nil {
+			return err
+		}
+		if to == nil {
+			return fmt.Errorf("account %d not found", toID) // also undoes the debit above
+		}
+		_, err = conn.Table("accounts").WhereEq("id", toID).
+			Update(tx, map[string]any{"balance": asInt64(to["balance"]) + cents})
+		return err // nil → COMMIT
+	})
+}
+
+// asInt64 reads an integer column. Drivers return int64, but some return
+// the number as text, so we parse its string form.
+func asInt64(v any) int64 {
+	n, _ := strconv.ParseInt(fmt.Sprint(v), 10, 64)
+	return n
+}
+```
+
+Calling `conn.Transaction` again inside the callback (with `tx`) opens a nested `SAVEPOINT`: an
+error in the inner callback undoes only the inner work.
+
+### Keep migrations in `.sql` files
+
+Use this when you prefer writing plain SQL for schema changes.
+
+```bash
+lyn make:migration create_orders
+# writes database/migrations/<timestamp>_create_orders.sql
+```
+
+**File: `database/migrations/20261201_090000_create_orders.sql`**
+
+```sql
+-- up
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer TEXT NOT NULL,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS order_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL REFERENCES orders(id),
+    sku TEXT NOT NULL,
+    qty INTEGER NOT NULL,
+    price_cents INTEGER NOT NULL
+);
+
+-- down
+DROP TABLE IF EXISTS order_items;
+DROP TABLE IF EXISTS orders;
+```
+
+Everything above the `-- down` line runs on `Migrate`; everything below it runs on `Rollback`.
+Files run in name order, which is why the generated names start with a timestamp.
+
+```go
+migrator := db.NewMigrator(conn, "database/migrations") // folder, relative to the working directory
+ran, err := migrator.Migrate(ctx) // applies only files that have not run yet
+// ran == []string{"20261201_090000_create_orders"} the first time, empty afterwards
+
+undone, err := migrator.Rollback(ctx, 1) // undoes the last batch (all files applied by one Migrate call)
+status, err := migrator.Status(ctx)      // []db.MigrationStatus{{Name, Applied, Batch}, ...}
+```
+
+Each migration runs in its own transaction. SQLite and PostgreSQL can roll back `CREATE TABLE`;
+MySQL commits DDL statements immediately, so a half-failed MySQL migration needs a manual fix.
+Never edit a migration that already ran somewhere: add a new one instead.
+
+### Ship migrations inside the binary
+
+`lyn build` gives you one binary, but `NewMigrator(conn, "database/migrations")` reads a folder from
+disk at run time. Use this to embed the `.sql` files so the binary runs from any directory.
+
+**File: `store/migrate.go`** (the `.sql` files sit in `store/migrations/`)
+
+```go
+package store
+
+import (
+	"context"
+	"embed"
+	"log"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+// The //go:embed line copies every .sql file into the compiled binary,
+// so the binary does not need the migrations folder at run time.
+//
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// EmbeddedMigrations turns each embedded file into a db.Migration.
+// The file name (without .sql) is the migration name, and the text after
+// a "-- down" line is the rollback script.
+func EmbeddedMigrations() ([]db.Migration, error) {
+	entries, err := migrationFiles.ReadDir("migrations")
+	if err != nil {
+		return nil, err
+	}
+	var list []db.Migration
+	for _, e := range entries {
+		body, err := migrationFiles.ReadFile("migrations/" + e.Name())
+		if err != nil {
+			return nil, err
+		}
+		up, down, _ := strings.Cut(string(body), "-- down")
+		list = append(list, db.Migration{
+			Name:    strings.TrimSuffix(e.Name(), ".sql"),
+			UpSQL:   strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(up), "-- up")),
+			DownSQL: strings.TrimSpace(down),
+		})
+	}
+	return list, nil
+}
+
+// MigrateEmbedded applies every pending embedded migration.
+func MigrateEmbedded(ctx context.Context, conn *db.Connection) error {
+	list, err := EmbeddedMigrations()
+	if err != nil {
+		return err
+	}
+	ran, err := db.NewMigrator(conn, "", list...).Migrate(ctx)
+	for _, name := range ran {
+		log.Printf("migrated: %s", name)
+	}
+	return err
+}
+```
+
+Call `store.MigrateEmbedded(ctx, conn)` in `main.go` right after `db.Connect`. It is safe when
+several copies of the app start at once: the migration lock makes the others wait.
+
+### Save a setting: insert or update (`Upsert`)
+
+Use this when a row may or may not exist yet and you want "create it, or overwrite it" in one
+atomic statement.
+
+**File: `store/settings.go`** (needs a `settings` table whose `name` column is `UNIQUE`)
+
+```go
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+// SaveSetting inserts the setting, or updates its value when a row with
+// the same name already exists. "name" must have a UNIQUE index.
+func SaveSetting(ctx context.Context, name, value string) error {
+	_, err := db.Table("settings").Upsert(ctx,
+		map[string]any{"name": name, "value": value},
+		[]string{"name"}, // the conflict column: which row "already exists"
+		nil,              // nil = update every other column (here: value)
+	)
+	return err
+}
+
+// Setting reads one setting, or fallback when it is not saved yet.
+func Setting(ctx context.Context, name, fallback string) (string, error) {
+	row, err := db.Table("settings").Select("value").WhereEq("name", name).First(ctx)
+	if err != nil {
+		return "", err
+	}
+	if row == nil { // First returns (nil, nil) when no row matches
+		return fallback, nil
+	}
+	return fmt.Sprint(row["value"]), nil
+}
+```
+
+Pass `[]string{}` (empty, not `nil`) as the last argument to mean "insert if missing, otherwise do
+nothing".
+
+### Load orders with their items without N+1 queries
+
+Use an eager loader when you show a list of parents (orders) with their children (items). A loop
+that queries the items once per order is the [N+1 query](glossary.md#n1-query) problem.
+
+**File: `store/orders.go`**
+
+```go
+package store
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+type Order struct {
+	ID       int64       `json:"id"`
+	Customer string      `json:"customer"`
+	Items    []OrderItem `json:"-"` // filled by the loader below, not by a column
+}
+
+type OrderItem struct {
+	ID         int64  `json:"id"`
+	OrderID    int64  `json:"order_id"`
+	SKU        string `json:"sku"`
+	Qty        int    `json:"qty"`
+	PriceCents int64  `json:"price_cents"`
+}
+
+// OrdersWithItems loads every order and all their items with 2 queries in
+// total, instead of 1 query for the orders plus 1 more per order ("N+1").
+func OrdersWithItems(ctx context.Context) ([]*Order, error) {
+	all, err := db.NewRepo[Order](nil, "orders").All(ctx) // query 1
+	if err != nil {
+		return nil, err
+	}
+	orders := make([]*Order, len(all))
+	for i := range all {
+		orders[i] = &all[i] // the loader needs pointers so it can fill Items
+	}
+	// query 2: SELECT * FROM order_items WHERE order_id IN (1, 2, 3, ...)
+	err = db.EagerLoadHasMany(ctx, nil, orders,
+		// the key of each parent order
+		func(o *Order) int64 { return o.ID },
+		// child table, and the column in it that points at the parent
+		"order_items", "order_id",
+		// read that same column from a decoded child
+		func(it OrderItem) int64 { return it.OrderID },
+		// attach the children to their parent
+		func(o *Order, items []OrderItem) { o.Items = items },
+	)
+	return orders, err
+}
+```
+
+`EagerLoadHasOne`, `EagerLoadBelongsTo` (child to its owner, such as item to product) and
+`EagerLoadBelongsToMany` (through a pivot table) work the same way; see the
+[Reference](#typed-repot--eager-loaders).
+
+### Run a hand-written SQL report
+
+Use `QueryRows` and `Exec` when the query builder can't express what you need (`GROUP BY`,
+`SUM`, sub-queries).
+
+**File: `store/report.go`**
+
+```go
+package store
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+type SkuTotal struct {
+	SKU   string
+	Units int64
+	Cents int64
+}
+
+// TopSellers runs hand-written SQL. Values go in as arguments, never by
+// building the string with + or fmt.Sprintf, so user input cannot inject SQL.
+// "?" is the SQLite/MySQL placeholder; Postgres uses $1, $2 and SQL Server @p1, @p2.
+func TopSellers(ctx context.Context, since time.Time, limit int) ([]SkuTotal, error) {
+	rows, err := db.Default().QueryRows(ctx, `
+		SELECT i.sku AS sku, SUM(i.qty) AS units, SUM(i.qty * i.price_cents) AS cents
+		FROM order_items i
+		JOIN orders o ON o.id = i.order_id
+		WHERE o.created_at >= ?
+		GROUP BY i.sku
+		ORDER BY cents DESC
+		LIMIT ?`, since.UTC().Format(time.RFC3339), limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SkuTotal, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, SkuTotal{
+			SKU:   fmt.Sprint(r["sku"]),
+			Units: asInt64(r["units"]),
+			Cents: asInt64(r["cents"]),
+		})
+	}
+	return out, nil
+}
+
+// asInt64 reads a whole number from a row. Drivers differ (int64, or text
+// for some MySQL setups), so parse the printed form.
+func asInt64(v any) int64 {
+	n, _ := strconv.ParseInt(fmt.Sprint(v), 10, 64)
+	return n
+}
+```
+
+Give every computed column an alias (`AS units`): the alias becomes the map key.
+
+### Test database code with a fresh database and seed data
+
+Use this in `_test.go` files: every test gets its own empty SQLite file, so tests never see each
+other's rows.
+
+**File: `store/store_test.go`** (run with `lyn test ./...`)
+
+```go
+package store
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/lynjsx/lyn-go/src/db"
+	_ "modernc.org/sqlite"
+)
+
+// openTestDB gives every test its own empty database file, deleted afterwards.
+func openTestDB(t *testing.T) *db.Connection {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db") // t.TempDir is removed when the test ends
+	conn, err := db.Connect("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.DB.Close() })
+	if err := MigrateEmbedded(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func TestOrdersWithItems(t *testing.T) {
+	ctx := context.Background()
+	conn := openTestDB(t)
+
+	// A seeder fills tables with known rows. Each seeder runs in its own transaction.
+	err := conn.Seed(ctx, db.SeederFunc{
+		SeederName: "demo orders",
+		Fn: func(ctx context.Context, c *db.Connection) error {
+			now := time.Now().UTC().Format(time.RFC3339)
+			res, err := c.Table("orders").Insert(ctx, map[string]any{"customer": "Ada", "created_at": now})
+			if err != nil {
+				return err
+			}
+			orderID, _ := res.LastInsertId()
+			_, err = c.Table("order_items").Insert(ctx, map[string]any{
+				"order_id": orderID, "sku": "TEA-1", "qty": 2, "price_cents": 450,
+			})
+			return err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	orders, err := OrdersWithItems(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orders) != 1 || len(orders[0].Items) != 1 || orders[0].Items[0].SKU != "TEA-1" {
+		t.Fatalf("unexpected orders: %+v", orders)
+	}
+}
+```
+
+`db.Connect` replaces the default connection, so tests that use `db.Default()` must not run in
+parallel (`t.Parallel()`). To count queries, call `conn.ClearQueryLog()` before the code under test
+and read `len(conn.QueryLog())` after it.
+
+## Common mistakes
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `sql: unknown driver "sqlite" (forgotten import?)` | No driver is imported. | `go get modernc.org/sqlite` and add `_ "modernc.org/sqlite"` to `main.go`. |
+| `database connection is nil` | `db.Table(...)` / `db.Default()` ran before `db.Connect`, or you connected with a name (`db.Connect(d, dsn, "reports")`) and then used the default. | Connect in `main()` before the app starts; use `db.Get("reports").Table(...)` for named connections. |
+| `json: cannot unmarshal number into Go struct field ... of type bool` from a `Repo[T]` | SQLite has no boolean type: `t.Boolean` columns hold `0`/`1`, and `Repo[T]` decodes rows through `encoding/json`. | Use `int` for that field on SQLite, or read the row with the query builder and convert. PostgreSQL returns real booleans. |
+| `Repo.Create` fails with `no such column: created_at` | `NewRepo` turns `Timestamps` on by default. | Add `t.Timestamps()` to the table, or set `repo.Timestamps = false`. |
+| `ErrMassAssignment` from `Repo.Create`/`Update` | Mass assignment is deny-by-default. | Set `repo.Fillable` (columns users may set), or `repo.Guarded`, or `repo.Unguarded = true`. |
+| A query inside `Transaction` is not rolled back | It used the outer `ctx`, or a different `Connection`. | Pass the callback's `tx` context to every query, on the same `conn`. |
+| `database is locked` (SQLite) | Two writers at once with no wait time. | Add `_pragma=busy_timeout(5000)` to the DSN, call `EnableWAL`, and use `TxOptions{Immediate: true}` for read-then-write transactions. |
+| "no such table" in tests that use `file::memory:` | Each pooled connection opens its **own** empty in-memory database. | Use a file in `t.TempDir()` (see the test use case), or call `conn.DB.SetMaxOpenConns(1)`. |
+| Foreign keys are not enforced on SQLite | SQLite turns them on per connection, and Lyn's `PRAGMA foreign_keys = ON` reaches only one pooled connection. | Put `_pragma=foreign_keys(1)` in the DSN (modernc.org/sqlite runs it on every new connection). |
+| `Migrate` returns no names and the tables don't exist | The migrations folder path is wrong. A missing folder is not an error. | Use a path that is correct from the working directory, or embed the files (see [Ship migrations inside the binary](#ship-migrations-inside-the-binary)). |
+| `WhereEq("a", 1).OrWhere("b", "=", 2).WhereEq("c", 3)` returns too many rows | The builder writes `a = ? OR b = ? AND c = ?` with no parentheses, and SQL evaluates `AND` before `OR`. | Use `WhereIn` for "one of these values", or write the condition in `QueryRows` with explicit parentheses. |
+| `invalid SQL identifier "..."` | Table and column names must be letters, digits and `_` (one optional `table.` prefix). | Never pass user input as a column name (for example a "sort by" query value); map it through an allow-list such as `map[string]string{"name": "name", "price": "price"}` first. |
+| Raw SQL with `$1` fails on SQLite, or `?` fails on Postgres | Placeholder style depends on the database. | The query builder handles this for you; in `QueryRows`/`Exec`, use `?` (SQLite/MySQL), `$1` (Postgres) or `@p1` (SQL Server). |
+| `Update` or `Delete` changed every row | No `Where` was added. | Always start with `WhereEq("id", id)` (or another condition) before `Update`/`Delete`. |
+
+## FAQ
+
+**Do I have to use the query builder?** No. `conn.QueryRows` and `conn.Exec` take any SQL. You can
+also use `conn.DB`, the plain `*sql.DB`, with any library that accepts one.
+
+**Where do I open the connection?** Once, in `main()`, before `app.MustRun()`. Don't open a
+connection per request: `*sql.DB` is already a pool and is safe to share between goroutines.
+
+**How do I use two databases?** Give the second one a name: `db.Connect("pgx", dsn, "analytics")`,
+then `db.Get("analytics").Table("events")`.
+
+**How do I see the SQL that ran?** Under `lyn serve`, open [Lyn Studio](glossary.md#studio)
+(`/_lyn/studio`): the profiler shows each query and its time. In code, `conn.QueryLog()` returns the
+last 200 statements. Bound values are shown as `"<string>"` unless you set `conn.LogBindings = true`
+(local debugging only). To run migrations from Studio, set `studio.Migrator = migrator` on the value
+returned by `dev.NewStudio(".", app)`.
+
+**Should I use SQLite in production?** SQLite works well for one server with moderate write
+traffic. It is a file on one machine, so it does not work when several servers must share data;
+use PostgreSQL or MySQL for that.
+
+**Does `src/db` load relations or group conditions for me?** It has `Join`, `LeftJoin`, `Repo[T]`
+and the eager loaders, but no grouped `(a OR b)` conditions and no automatic relation loading. Use
+`QueryRows` for anything more complex.
+
+## Reference
+
+### Dialects & key types
 
 ```go
 type Dialect string
@@ -17,6 +846,14 @@ const (
     DialectMySQL     Dialect = "mysql"
     DialectSQLServer Dialect = "sqlsrv"
 )
+
+type Connection struct {
+    DB          *sql.DB // the underlying pool
+    Dialect     Dialect
+    Name        string
+    LogBindings bool // keep plaintext bound args in the query log/hooks (default false)
+    // unexported fields
+}
 
 type QueryLogEntry struct {
     SQL        string    `json:"sql"`
@@ -37,37 +874,37 @@ type ReadEvent struct {
 
 type WriteEvent struct {
     Table  string
-    Action string
+    Action string // "insert", "upsert", "update" or "delete"
     ID     any
     Values map[string]any
 }
 ```
 
-## Connections, Hooks & Transactions
+### Connections, hooks & transactions
 
 ```go
-func Connect(driver, dsn string, name ...string) (*Connection, error)
+func Connect(driver, dsn string, name ...string) (*Connection, error) // opens the pool & registers it (name defaults to "default")
 func Register(driver, dsn string, name ...string) // lazy: opens on first Get/Default call
 func IsConnected(name ...string) bool             // checks without triggering lazy open
 func RegisterDB(driver string, sqlDB *sql.DB, name ...string) *Connection
-func Default() *Connection
-func Get(name string) *Connection
+func Default() *Connection        // nil when nothing is registered
+func Get(name string) *Connection // nil when not registered, or when a lazy sql.Open fails
 
 // Global zero-allocation atomic read/write hooks (used by src/live)
 func SetReadHook(fn func(ctx context.Context, ev ReadEvent))
 func SetWriteHook(fn func(ctx context.Context, ev WriteEvent))
 
-func (c *Connection) EnableWAL(ctx context.Context) error // SQLite WAL + synchronous=NORMAL
+func (c *Connection) EnableWAL(ctx context.Context) error // SQLite WAL + synchronous=NORMAL; no-op elsewhere
 func (c *Connection) Table(name string) *Query
 func (c *Connection) Exec(ctx context.Context, query string, args ...any) (sql.Result, error)
-func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) ([]map[string]any, error)
+func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) ([]map[string]any, error) // []byte values become string
 func (c *Connection) Transaction(ctx context.Context, fn func(ctx context.Context) error) error // supports nested SAVEPOINTs / SAVE TRANSACTION
 func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions, fn func(ctx context.Context) error) error
 func (c *Connection) CreateTable(ctx context.Context, name string, build func(t *TableBlueprint)) error
 func (c *Connection) DropTableIfExists(ctx context.Context, name string) error
 func (c *Connection) QuoteIdent(ident string) (string, error)
 func (c *Connection) InTransaction(ctx context.Context) bool
-func (c *Connection) OnQuery(fn func(QueryLogEntry))                 // single legacy slot
+func (c *Connection) OnQuery(fn func(QueryLogEntry))                      // single legacy slot
 func (c *Connection) AddQueryHook(fn func(QueryLogEntry)) (remove func()) // additive, preferred
 func (c *Connection) QueryLog() []QueryLogEntry
 func (c *Connection) ClearQueryLog()
@@ -75,11 +912,13 @@ func (c *Connection) Tables(ctx context.Context) ([]string, error)
 func (c *Connection) Seed(ctx context.Context, seeders ...Seeder) error
 func RedactArgs(args []any) []any
 func SplitSQL(script string, d Dialect) []string
-
-// Connection.LogBindings bool — keep plaintext bound args in the query log/hooks (default false)
 ```
 
-### Transactions
+On SQLite, `Connect`/`RegisterDB` run `PRAGMA foreign_keys = ON` once, which reaches one pooled
+connection; `EnableWAL`'s `synchronous=NORMAL` has the same per-connection scope. Put
+`_pragma=foreign_keys(1)` (and `_pragma=synchronous(NORMAL)` if you want it everywhere) in the DSN.
+
+#### Transactions
 
 - `fn` returning an error, panicking or calling `runtime.Goexit` rolls the transaction (or savepoint)
   back; panics are re-raised after the rollback. With `Immediate: true` a failed `COMMIT` is rolled
@@ -89,7 +928,7 @@ func SplitSQL(script string, d Dialect) []string
   on that connection, and `other.Transaction(txCtx, ...)` opens a real transaction on `other`; both
   transactions stay reachable from the inner context.
 
-### Query log & hooks
+#### Query log & hooks
 
 The in-memory query log (last 200 statements) and every hook receive **redacted** bound arguments by
 default: each value becomes a type placeholder such as `"<string>"`, `"<int64>"` or `"<nil>"`, so
@@ -99,83 +938,119 @@ passwords, tokens and PII are never retained or forwarded to Studio/trace export
 `OnQuery` is a single slot kept for compatibility; `AddQueryHook` registers any number of listeners
 (Studio profiler, tracing, metrics) and returns a remover. `trace.InstrumentAll` uses `AddQueryHook`.
 
-## Fluent Query Builder
+### Fluent query builder
 
 ```go
 func Table(name string) *Query // uses Default()
 func (q *Query) Select(cols ...string) *Query
-func (q *Query) Where(col, op string, val any) *Query
+func (q *Query) Where(col, op string, val any) *Query // op: = != <> < <= > >= LIKE, NOT LIKE, ILIKE
 func (q *Query) WhereEq(col string, val any) *Query
 func (q *Query) OrWhere(col, op string, val any) *Query
-func (q *Query) WhereIn(col string, vals []any) *Query
+func (q *Query) WhereIn(col string, vals []any) *Query // empty vals → matches nothing (1 = 0)
 func (q *Query) WhereNull(col string) *Query
 func (q *Query) WhereNotNull(col string) *Query
-func (q *Query) Join(table, left, right string) *Query
+func (q *Query) Join(table, left, right string) *Query // INNER JOIN table ON left = right
 func (q *Query) LeftJoin(table, left, right string) *Query
-func (q *Query) OrderBy(col, dir string) *Query
+func (q *Query) OrderBy(col, dir string) *Query // dir "DESC"; anything else = ASC
 func (q *Query) Limit(n int) *Query
 func (q *Query) Offset(n int) *Query
-func (q *Query) LockForUpdate() *Query // FOR UPDATE (Postgres/MySQL) / WITH (UPDLOCK, ROWLOCK) (SQL Server)
+func (q *Query) LockForUpdate() *Query // FOR UPDATE (Postgres/MySQL) / WITH (UPDLOCK, ROWLOCK) (SQL Server); ignored on SQLite
 func (q *Query) ToSelectSQL() (string, []any, error)
 func (q *Query) Get(ctx context.Context) ([]map[string]any, error)
-func (q *Query) First(ctx context.Context) (map[string]any, error)
-func (q *Query) Count(ctx context.Context) (int64, error)
+func (q *Query) First(ctx context.Context) (map[string]any, error) // (nil, nil) when no row matches
+func (q *Query) Count(ctx context.Context) (int64, error)          // uses only the Where conditions
 func (q *Query) Insert(ctx context.Context, values map[string]any) (sql.Result, error)
 func (q *Query) Upsert(ctx context.Context, values map[string]any, conflictCols []string, updateCols []string) (sql.Result, error)
 func (q *Query) Update(ctx context.Context, values map[string]any) (sql.Result, error)
 func (q *Query) Delete(ctx context.Context) (sql.Result, error)
 ```
 
+- Every method returns a new `*Query`; the original never changes, so a base query can be reused.
+- Table and column names are validated (`[A-Za-z_][A-Za-z0-9_]*`, optionally `table.col`) and
+  quoted; values are always bound arguments. An operator outside the list above is an error.
+- Conditions are joined left to right with `AND`/`OR` and no parentheses.
+- `Update` and `Delete` with no `Where` affect **every row** of the table.
 - `Upsert` emits `ON CONFLICT (...) DO UPDATE SET ...` (or `DO NOTHING` when `updateCols` is empty `[]string{}`) on SQLite/Postgres, `ON DUPLICATE KEY UPDATE` on MySQL, and `MERGE INTO ... WITH (HOLDLOCK)` on SQL Server. Passing `updateCols == nil` updates all non-conflict columns.
 - `DialectSQLServer` (`sqlsrv` / `mssql` / `sqlserver`) uses `[ident]` quoting, `@p1` placeholders, `TOP N` / `OFFSET ... FETCH NEXT`, `WITH (UPDLOCK, ROWLOCK)`, and `SAVE TRANSACTION` / `ROLLBACK TRANSACTION`.
 
-## Typed `Repo[T]` & Eager Loaders
+### Typed `Repo[T]` & eager loaders
 
 ```go
 type Repo[T any] struct {
-    Conn        *Connection
+    Conn        *Connection // nil = Default() at call time
     TableName   string
-    PrimaryKey  string
+    PrimaryKey  string   // NewRepo sets "id"
     Fillable    []string // only these columns are mass-assignable
     Guarded     []string // never assignable ("*" = none); everything else allowed when Fillable is empty
     Unguarded   bool     // explicit opt-out: allow every column except the primary key
-    Hidden      []string
-    Timestamps  bool
-    SoftDeletes bool
+    Hidden      []string // columns removed before decoding into T
+    Timestamps  bool     // NewRepo sets true: Create fills created_at/updated_at, Update fills updated_at (RFC 3339 UTC)
+    SoftDeletes bool     // Delete sets deleted_at; All/Find/Update skip rows whose deleted_at is set
 }
 var ErrMassAssignment error
 func NewRepo[T any](conn *Connection, table string) *Repo[T]
 func (r *Repo[T]) All(ctx context.Context) ([]T, error)
 func (r *Repo[T]) Find(ctx context.Context, id any) (T, bool, error)
 func (r *Repo[T]) FindOrFail(ctx context.Context, id any) (T, error) // HTTP 404 *lyn.RpcError
-func (r *Repo[T]) Create(ctx context.Context, attrs map[string]any) (int64, error)
+func (r *Repo[T]) Create(ctx context.Context, attrs map[string]any) (int64, error) // returns LastInsertId
 func (r *Repo[T]) Update(ctx context.Context, id any, attrs map[string]any) error
 func (r *Repo[T]) Delete(ctx context.Context, id any) error
 func (r *Repo[T]) Restore(ctx context.Context, id any) error
-
-// Mass assignment is deny-by-default: Create/Update return ErrMassAssignment when neither Fillable
-// nor Guarded is set and Unguarded is false. The primary key is always stripped from attrs.
-
-// Batch relation loaders (prevents N+1 queries)
-func EagerLoadHasMany[P, C any, K comparable](...) error
-func EagerLoadHasOne[P, C any, K comparable](...) error
-func EagerLoadBelongsTo[C, O any, K comparable](...) error
-func EagerLoadBelongsToMany[P, R any, PK, RK comparable](...) error
 ```
 
-## Migrations & Seeders
+- Mass assignment is deny-by-default: `Create`/`Update` return `ErrMassAssignment` when neither
+  `Fillable` nor `Guarded` is set and `Unguarded` is false. The primary key is always stripped from
+  `attrs`, and `Guarded` also applies on top of `Fillable`.
+- Rows are decoded into `T` through `encoding/json`, so `T`'s `json` tags must match the column
+  names and the Go field types must accept what the driver returns (see the boolean row in
+  [Common mistakes](#common-mistakes)).
+- `Create` returns the driver's `LastInsertId`. PostgreSQL drivers don't support it, so there the
+  returned id is `0`; read the row back by another unique column.
+
+Batch relation loaders (each runs one `WHERE key IN (...)` query; `conn == nil` uses `Default()`):
+
+```go
+func EagerLoadHasMany[P, C any, K comparable](ctx context.Context, conn *Connection,
+    parents []*P, parentKey func(*P) K,
+    childTable, foreignKey string, childFK func(C) K,
+    assign func(*P, []C)) error
+
+func EagerLoadHasOne[P, C any, K comparable](ctx context.Context, conn *Connection,
+    parents []*P, parentKey func(*P) K,
+    childTable, foreignKey string, childFK func(C) K,
+    assign func(*P, *C)) error
+
+func EagerLoadBelongsTo[C, O any, K comparable](ctx context.Context, conn *Connection,
+    children []*C, foreignKey func(*C) K,
+    ownerTable, ownerKeyCol string, ownerKey func(O) K,
+    assign func(*C, *O)) error
+
+func EagerLoadBelongsToMany[P, R any, PK, RK comparable](ctx context.Context, conn *Connection,
+    parents []*P, parentKey func(*P) PK,
+    pivotTable, pivotParentCol, pivotRelatedCol string,
+    relatedTable, relatedKeyCol string, relatedKey func(R) RK,
+    parsePK func(any) PK, parseRK func(any) RK, // convert raw pivot column values
+    assign func(*P, []R)) error // two queries: the pivot table, then the related table
+```
+
+### Migrations & seeders
 
 ```go
 type Migration struct {
     Name    string
     Up      func(ctx context.Context, c *Connection) error
     Down    func(ctx context.Context, c *Connection) error
-    UpSQL   string
-    DownSQL string
+    UpSQL   string // used when Up is nil
+    DownSQL string // used when Down is nil
+}
+type MigrationStatus struct {
+    Name    string `json:"name"`
+    Applied bool   `json:"applied"`
+    Batch   int    `json:"batch,omitempty"`
 }
 type Migrator struct {
     Conn        *Connection
-    Dir         string
+    Dir         string // folder of *.sql files with "-- up" / "-- down" sections; a missing folder means no files
     Migrations  []Migration
     LockWait    time.Duration // wait for another migrator's lock (default 60s; <0 = fail fast)
     LockTTL     time.Duration // lock lease, renewed every TTL/3 while running (default 10m)
@@ -183,11 +1058,24 @@ type Migrator struct {
 }
 var ErrMigrationLocked error
 func NewMigrator(conn *Connection, dir string, codeMigrations ...Migration) *Migrator
-func (m *Migrator) Migrate(ctx context.Context) ([]string, error)
-func (m *Migrator) Rollback(ctx context.Context, steps int) ([]string, error)
+func (m *Migrator) Migrate(ctx context.Context) ([]string, error)            // all pending ones, as one batch
+func (m *Migrator) Rollback(ctx context.Context, steps int) ([]string, error) // the last `steps` batches (<= 0 means 1)
 func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error)
+
+type Seeder interface {
+    Name() string
+    Run(ctx context.Context, conn *Connection) error
+}
+type SeederFunc struct {
+    SeederName string
+    Fn         func(ctx context.Context, conn *Connection) error
+}
 ```
 
+- Code migrations and `.sql` files are merged and run in **name order**; each runs in its own
+  transaction and is recorded in `_lyn_migrations`.
+- `conn.Seed(ctx, seeders...)` runs each seeder in its own transaction and stops at the first error
+  (`seeder <name> failed: ...`).
 - `UpSQL`/`DownSQL` scripts are split with `SplitSQL`, which ignores `;` inside string literals,
   quoted identifiers, comments, Postgres `$$`/`$tag$` bodies and `BEGIN ... END` bodies of
   `CREATE TRIGGER/PROCEDURE/FUNCTION/EVENT` (client directives such as MySQL `DELIMITER` or SQL
@@ -207,29 +1095,22 @@ The migration lock, `CreateTable`, `Upsert`, `LockForUpdate` and savepoints are 
 PostgreSQL and MySQL/MariaDB servers by the integration suite in [`integration/`](../integration/README.md)
 (a separate module, skipped unless `LYN_TEST_POSTGRES_DSN` / `LYN_TEST_MYSQL_DSN` are set).
 
-`TableBlueprint` column helpers: `ID`, `String`, `Text`, `Integer`, `BigInteger`, `Float`, `Boolean`, `Timestamp`, `Timestamps`, `SoftDeletes`, `Index`. `ColumnDef` modifiers: `SetNullable()`, `SetUnique()`, `SetDefault(sqlExpr)`.
+### Schema builder (`TableBlueprint`)
 
-## Zero-Dependency `database/sql` Driver Setup
+| Helper | SQLite | PostgreSQL | MySQL | SQL Server |
+|---|---|---|---|---|
+| `ID(name...)` (default `id`) | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `BIGINT AUTO_INCREMENT PRIMARY KEY` | `BIGINT IDENTITY(1,1) PRIMARY KEY` |
+| `String(name, length...)` (default 255) | `TEXT` | `VARCHAR(n)` | `VARCHAR(n)` | `NVARCHAR(n)` |
+| `Text(name)` | `TEXT` | `TEXT` | `TEXT` | `NVARCHAR(MAX)` |
+| `Integer(name)` | `INTEGER` | `INTEGER` | `INTEGER` | `INTEGER` |
+| `BigInteger(name)` | `INTEGER` | `BIGINT` | `BIGINT` | `BIGINT` |
+| `Float(name)` | `REAL` | `DOUBLE PRECISION` | `REAL` | `FLOAT` |
+| `Boolean(name)` | `INTEGER` | `BOOLEAN` | `BOOLEAN` | `BIT` |
+| `Timestamp(name)` | `TEXT` | `TIMESTAMP` | `TIMESTAMP` | `DATETIME2` |
 
-`lyn-go` itself has **zero external dependencies** — `src/db` works with Go's standard `database/sql` interface so your app imports only the SQL driver it actually uses:
+`Timestamps()` adds nullable `created_at` and `updated_at`; `SoftDeletes()` adds a nullable
+`deleted_at`; `Index(cols...)` adds an index named `idx_<table>_<col1>_<col2>`.
 
-```go
-// SQLite (pure Go, no CGO): go get modernc.org/sqlite
-import _ "modernc.org/sqlite"
-conn, _ := db.Connect("sqlite", "file:app.db?_pragma=busy_timeout(5000)")
-_ = conn.EnableWAL(ctx)
-
-// PostgreSQL: go get github.com/jackc/pgx/v5
-import _ "github.com/jackc/pgx/v5/stdlib"
-db.Register("pgx", os.Getenv("DATABASE_URL")) // opens lazily on first db.Default()
-
-// MySQL: go get github.com/go-sql-driver/mysql
-import _ "github.com/go-sql-driver/mysql"
-conn, _ := db.Connect("mysql", "user:pass@tcp(127.0.0.1:3306)/app?parseTime=true")
-
-// SQL Server: go get github.com/microsoft/go-mssqldb
-import _ "github.com/microsoft/go-mssqldb"
-conn, _ := db.Connect("sqlserver", "sqlserver://sa:Pass@127.0.0.1:1433?database=app")
-```
-
-For zero-dependency local tutorials or unit tests without any third-party driver, you can also register an in-memory `database/sql/driver` via `sql.Register(...)` and wrap it with `db.RegisterDB(...)` (see `examples/bank/core/memdriver.go`).
+Columns are `NOT NULL` unless you call `SetNullable()`. The other `ColumnDef` modifiers are
+`SetUnique()` and `SetDefault(sqlExpr)`. The default is inserted as SQL text, so a string default
+needs its own quotes: `SetDefault("0")`, `SetDefault("'draft'")`.

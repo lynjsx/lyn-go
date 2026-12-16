@@ -3,6 +3,8 @@
 > **A spoon-feeding, tiny-example cookbook for building full-stack interactive web apps in plain Go.**
 > Every section gives you the exact file path, the smallest working snippet, the exact command to run, and what happens when you click or curl it. No Node.js, no npm, no third-party Go dependencies.
 
+> **New to Lyn or to web development?** Build the [step-by-step to-do tutorial](docs/tutorial.md) first (about an hour), then read this guide from the top, keep the **[glossary](docs/glossary.md)** open for unfamiliar words (island, RPC, overlay, SSE, ...), and use **[docs/README.md](docs/README.md)** for a first-week learning path and an "I want to ..." index. Each page in [`docs/`](docs/) goes deeper on one feature, with a quick start, real use cases and common mistakes.
+
 ---
 
 ## Table of Contents
@@ -414,7 +416,7 @@ func BuyButton() lyn.Node {
 }
 ```
 
-**What happens:** Clicking `BuyButton` updates `HeaderCart` live — and because `"navigation": "spa"` preserves layout islands, the count stays intact as you click links!
+**What happens:** Clicking `BuyButton` updates `HeaderCart` live — and because SPA navigation (the default; `"navigation": "spa"`) preserves layout islands, the count stays intact as you click links!
 
 ---
 
@@ -1014,12 +1016,16 @@ func ApproveWire(ctx context.Context, wireID string) (string, error) { ... }
 
 ### 7.5 Database, Query Builder, `Repo[T]` & Migrations (`src/db`)
 
-Works with any Go `database/sql` driver (SQLite, Postgres, MySQL):
+Works with any Go `database/sql` driver (SQLite, Postgres, MySQL). Lyn ships no driver itself, so add one
+first, e.g. `go get modernc.org/sqlite` (pure Go, no C compiler); see the driver table in [docs/db.md](docs/db.md):
 
 ```go
-import "github.com/lynjsx/lyn-go/src/db"
+import (
+	"github.com/lynjsx/lyn-go/src/db"
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
 
-conn, err := db.Connect("sqlite3", "file:app.db") // auto-registered as db.Default()
+conn, err := db.Connect("sqlite", "file:app.db") // auto-registered as db.Default()
 
 // 1. Run code or .sql migrations
 mig := db.NewMigrator(conn, "migrations", db.Migration{
@@ -1338,9 +1344,13 @@ events.Default.DispatchAsync(ctx, TransferPosted{From: "Alice", To: "Bob", Amoun
 ```go
 import "github.com/lynjsx/lyn-go/src/broadcast"
 
-// Authorize private channels
+// Authorize private channels. Auth is asked only about channels named "private-..." or
+// "presence-..."; any other channel (e.g. "news") is public: anyone can subscribe without a check.
 broadcast.Default.Auth = func(r *http.Request, channel string) bool {
-	return auth.Default.User(r) != nil
+	u := auth.Default.User(r)
+	// Check that this user may join this channel, not just that someone is signed in;
+	// otherwise any user could subscribe to "private-user.<someone else>".
+	return u != nil && channel == "private-user."+u.ID
 }
 
 // Mount directly onto lyn.App (statusRecorder forwards http.Flusher & http.Hijacker)
@@ -1428,6 +1438,12 @@ service.Default.AttachForwarder(app.Server)
 score, err := service.Call[RiskScore](ctx, "fraud-engine", "fraud.ScoreTransfer", 7500.0, "wire")
 ```
 
+The function name is whatever name the receiving app registered. Here the fraud engine registers
+`"fraud.ScoreTransfer"` by hand (see `examples/bank/core/fraud_service.go`). For a server function written
+in a `.lyng` file, the name is its Go **import path**, a dot, then the function, e.g.
+`"app/ui/billing.ChargeCard"` (not `"billing.ChargeCard"`). Run `lyn list` in that app to see the exact names. A plain Go call to a
+`//lyn:service` function always runs locally; only `service.Call` and browser RPCs are forwarded.
+
 **On the receiving microservice (`:8081`):**
 ```go
 rpcHandler := service.Middleware(os.Getenv("INTERNAL_SERVICE_KEY"), "bank-gateway")(app)
@@ -1465,7 +1481,7 @@ func QuickModal() lyn.Node {
 
 **Install ready-made UI Kit components via CLI:**
 ```bash
-lyn ui:list             # See DataTable, Pagination, Modal, CrudPanel
+lyn ui:list             # See DataTable, Pagination, Modal, CrudPanel, VirtualList (docs/ui-kit.md)
 lyn ui:add DataTable .  # Copies into ui/components/data_table.lyng
 lyn ui:add Modal .      # Copies into ui/components/modal.lyng
 ```

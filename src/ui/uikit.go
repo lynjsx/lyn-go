@@ -79,9 +79,9 @@ func Catalog() []CatalogEntry {
 		},
 		{
 			Name:        "Pagination",
-			Version:     "1.0.0",
+			Version:     "1.1.0",
 			Category:    "Navigation",
-			Description: "Interactive First/Prev/Next/Last page bar with item range summary.",
+			Description: "First/Prev/Next/Last page bar with item range summary; optional baseURL turns it into ?page= links.",
 			Tags:        []string{"pagination", "navigation"},
 			File:        "components/Pagination.lyng",
 		},
@@ -95,11 +95,19 @@ func Catalog() []CatalogEntry {
 		},
 		{
 			Name:        "CrudPanel",
-			Version:     "1.0.0",
+			Version:     "1.0.1",
 			Category:    "CRUD",
 			Description: "Searchable inline Create/Edit/Delete management panel.",
 			Tags:        []string{"crud", "form", "table"},
 			File:        "components/CrudPanel.lyng",
+		},
+		{
+			Name:        "VirtualList",
+			Version:     "1.0.0",
+			Category:    "Data",
+			Description: "Windowed list for 10,000+ rows: renders only the visible rows plus overscan, with filter and row highlight.",
+			Tags:        []string{"list", "virtual", "scroll", "performance", "search"},
+			File:        "components/VirtualList.lyng",
 		},
 	}
 }

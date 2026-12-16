@@ -129,6 +129,7 @@ Full-stack battery packages (zero external Go deps) follow the import path patte
 - [Broadcast](docs/broadcast.md): `github.com/lynjsx/lyn-go/src/broadcast` — zero-dep RFC 6455 WebSockets (`/_lyn/ws`) and SSE (`/_lyn/events`)
 - [Trace](docs/trace.md): `github.com/lynjsx/lyn-go/src/trace` — OpenTelemetry spans, W3C `traceparent`, `InstrumentAll()`, OTLP/HTTP export
 - [Service Mesh](docs/service.md): `github.com/lynjsx/lyn-go/src/service` — `//lyn:service`, multi-replica `URLs` round-robin/failover, `X-Lyn-Hops` (508), `BootFromEnv`, `SplitPlan`, `lyn serve --split`, `lyn split:plan`
-- [UI (Z-Index & Kit)](docs/ui.md): `github.com/lynjsx/lyn-go/src/ui` — semantic Z-Index stacking layers + shareable UI Kit (`DataTable`, `Pagination`, `Modal`, `CrudPanel`, `lyn ui:*`)
+- [UI (Z-Index & Kit)](docs/ui.md): `github.com/lynjsx/lyn-go/src/ui` — semantic Z-Index stacking layers + shareable UI Kit (`DataTable`, `Pagination`, `Modal`, `CrudPanel`, `VirtualList`, `lyn ui:*`)
+- [UI Kit guide](docs/ui-kit.md): per-component usage, props and customization for the five `lyn ui:add` components
 - [Testing](docs/lyntest.md): `github.com/lynjsx/lyn-go/src/lyntest` — feature HTTP/RPC/multipart/live test client, pure-Go `BrowserSession` (`c.Browser`), `FakeAll`, `RefreshDatabase`
 - [Dev & Studio](docs/dev.md): `github.com/lynjsx/lyn-go/src/dev` — HMR SSE hub, split dev server, profiler, `app.OnPanic`, Lyn Studio (`/_lyn/studio`, Queue Progress & `/_lyn/studio/api/live`)

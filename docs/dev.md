@@ -1,12 +1,452 @@
-# `src/dev`
+# Dev server, Lyn Studio and debugging (`lyn serve`, `src/dev`)
 
 ```go
 import "github.com/lynjsx/lyn-go/src/dev"
 ```
 
-Native Go live-reloading dev server (`lyn serve`, including split microservice orchestration), SSE HMR hub (`/_lyn/hmr`), HTTP/SQL request profiler, `.lyng`-mapped dark-mode panic & compile error pages, and Lyn Studio (`/_lyn/studio`) with Queue Progress and Live Subscriptions panels.
+`lyn serve` runs your app while you work on it. It rebuilds the app every time you save a file and updates the open browser tab, it shows errors as a readable page that points to your `.lyng` line, and it adds Lyn Studio, a developer console at `/_lyn/studio` where you can see requests, SQL queries, routes and more. This page also shows how to stop your server code at a chosen line with a debugger. Use `lyn serve` every day while you build; use `lyn build` for production.
 
-## API
+**Words used on this page**
+
+- **Dev server**: a server for development only. `lyn serve` is one: it watches your files and restarts your app for you.
+- **Hot reload ([HMR](glossary.md#hmr))**: after you save a file, the page in your browser updates by itself, without you pressing reload, and interactive parts keep their state.
+- **Lyn Studio**: a web page at `/_lyn/studio`, only on your own machine, that shows what your app is doing.
+- **Profiler**: the Studio view that records each request (path, status, time) and each SQL query.
+- **Panic**: a Go run-time crash, such as reading past the end of a slice. A **stack trace** is the list of function calls that led to it, newest first.
+- **Debugger**: a tool that pauses your program so you can look at variables and run it one line at a time. Go's debugger is [Delve](https://github.com/go-delve/delve) (`dlv`). A **breakpoint** is a line where the debugger pauses.
+- **[Overlay](glossary.md#overlay)**: the file `.lyn-cache/overlay.json` that tells Go where the code generated from your `.lyng` files lives. Every Go command you run yourself needs `-overlay=.lyn-cache/overlay.json`.
+
+## Quick start
+
+You need an app made with `lyn new` (see [USERGUIDE.md](../USERGUIDE.md)). The steps use the `ui/pages/hello.lyng` page from the [testing quick start](lyntest.md#quick-start-your-first-test-from-zero-to-green).
+
+**Step 1. Start the dev server.** In the project root:
+
+```bash
+lyn serve
+```
+
+```text
+2026/12/16 12:35:52 Lyn listening on http://127.0.0.1:61004
+2026/12/16 12:35:52 Lyn dev server running at http://127.0.0.1:8080 (Studio: http://127.0.0.1:8080/_lyn/studio)
+```
+
+Open `http://127.0.0.1:8080/hello/Ada`. The first line is your app itself, on a random port; the dev server on port 8080 sits in front of it and passes requests through. Always use the 8080 address. If port 8080 is taken, pick another one: `lyn serve --port=3000`.
+
+**Step 2. Edit and watch it reload.** In `ui/pages/hello.lyng`, change `"Hello, "` to `"Hi, "` and save. The terminal prints:
+
+```text
+2026/12/16 12:35:59 Lyn listening on http://127.0.0.1:61489
+2026/12/16 12:35:59 [lyn] hot reloaded in 1102ms
+```
+
+The browser tab now shows `Hi, Ada!` without a reload. Change it back.
+
+**Step 3. Open Studio.** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Auth & Middleware, Database, Live Hub, Jobs & Queue, Profiler and Diagnostics. Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
+
+**Step 4. Cause an error and read it.** In `Greeting`, replace `return "Hello, " + name + "!"` with `return 42` and save. The terminal prints:
+
+```text
+2026/12/16 12:36:03 [lyn] rebuild error: go build failed: # app/ui/pages
+ui/pages/hello.lyng:10: cannot use 42 (untyped int constant) as string value in return statement
+```
+
+The browser shows the same message on a red "Go Build Error" page or overlay. Read it as: file `ui/pages/hello.lyng`, line 10, the problem (`42` is a number, the function returns a `string`). Undo the change and save: the page updates by itself, and the terminal prints `hot reloaded`. Until you fix an error, every page shows it instead of your app.
+
+**Step 5. Stop at a line with a debugger.** Install Delve once with `go install github.com/go-delve/delve/cmd/dlv@latest`. Stop `lyn serve` (Ctrl+C), then build a debug binary and start it under Delve:
+
+```bash
+lyn compile .
+go build -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/app-debug .
+dlv exec /tmp/app-debug
+```
+
+```text
+(dlv) break ui/pages/hello.lyng:10
+(dlv) continue
+```
+
+Open `http://127.0.0.1:8080/hello/Ada`. Delve stops at line 10 of `hello.lyng`. Type `print name` to see `"Ada"`, then `continue` to let the request finish, and `exit` to quit. [Use case 3](#3-step-through-a-server-function-with-delve) explains each part.
+
+## How `lyn serve` works
+
+- It checks the project folder for changes to `.lyng`, `.go` and `.css` files every 120 ms. It skips folders whose name starts with `.` (such as `.lyn-cache` and `.git`), `node_modules` and `vendor`.
+- When a `.lyng` or `.go` file changes, it compiles the `.lyng` files, runs `go build` with the overlay, starts the new binary on a free port, switches traffic to it, and stops the old one. Anything your app kept in memory (package-level variables, in-memory caches) starts empty again.
+- The browser listens on `/_lyn/hmr`. After a code change it fetches the page again and swaps the body in place: [islands](glossary.md#island) keep their state (matched by component and position), and the scroll position stays. When only `.css` files change, it reloads just the stylesheets.
+- If the build fails, every request gets an error page until the next good build. Lyn compile errors (bad JSX, unknown component) show a "Compile Error" page with the source lines around the error. Go errors (wrong types, unused variables) show a "Go Build Error" page with Go's message.
+- The app runs with `LYN_HOT=1`, which sets `app.Hot` and `app.Debug`. That turns on Studio (when `main.go` calls `dev.NewStudio`), the detailed panic page and readable browser JavaScript with source maps.
+
+## Use cases
+
+### 1. Debug a panic in a component
+
+Use this when a page shows "Runtime Panic" instead of your content. Here is a page with a bug, `ui/pages/cart.lyng`:
+
+```go
+package pages
+
+import (
+	"fmt"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+// CartTotal adds up the first `count` prices.
+func CartTotal(prices []int, count int) int {
+	sum := 0
+	for i := 0; i < count; i++ {
+		sum += prices[i]
+	}
+	return sum
+}
+
+func Cart() lyn.Node {
+	prices := []int{450, 390}
+	total := CartTotal(prices, 3) // bug: there are only 2 prices
+	return <p>Total: {fmt.Sprint(total)}</p>
+}
+```
+
+Under `lyn serve`, open `/cart`. The page shows the panic message and the stack trace:
+
+```text
+Runtime Panic
+runtime error: index out of range [2] with length 2
+...
+app/ui/pages.CartTotal(...)
+	/home/me/app/ui/pages/cart.lyng:13
+app/ui/pages.Cart__lyn(0x60e28e84e190?)
+	/home/me/app/ui/pages/cart.lyng:20 +0x168
+main.init.0.func4(0x50?, 0x10389e598?)
+	/home/me/app/lyn_app_gen.go:47 +0x1c
+...
+```
+
+How to read it:
+
+1. The message says what went wrong: index 2 was read from a slice of length 2 (valid indexes are 0 and 1).
+2. Skip the lines from `runtime/` and `github.com/lynjsx/lyn-go/`. Find the first line from your own code: `CartTotal` at `cart.lyng:13`, the line `sum += prices[i]`.
+3. The next line says who called it: `Cart__lyn` at `cart.lyng:20`. `Cart__lyn` is the generated render function of your `Cart` component; the line number is yours.
+4. Fix the cause (here: pass `len(prices)`), save, and the page updates.
+
+The panic also shows up in Studio under **Profiler → Errors (4xx/5xx)** as `GET /cart 500` with the message. The terminal does not print panics of local requests, so look in the browser or in Studio.
+
+### 2. Fix a compile error shown in the browser
+
+Use this when the browser shows "Compile Error" or "Go Build Error" after a save. There are two kinds.
+
+A **Lyn compile error** comes from the `.lyng` compiler, for example a closing tag that does not match. With `return <h1>{Greeting(name)}</h2>` the terminal prints:
+
+```text
+[lyn] rebuild error: ui/pages/hello.lyng:16:29: mismatched closing tag </h2>; expected </h1>
+```
+
+and the browser page shows the source around line 16 with that line marked.
+
+A **Go build error** comes from the Go compiler, for example a wrong type (see step 4 of the quick start). Thanks to `//line` directives it also names your `.lyng` file and line.
+
+You can get both kinds without the dev server:
+
+```bash
+lyn check                                          # Lyn compile errors only
+lyn compile . && go vet -overlay=.lyn-cache/overlay.json ./...   # adds Go type errors
+```
+
+`lyn check` and the editor diagnostics from `lyn lsp` report Lyn compile errors only. Go type errors appear in `go build`, `go vet`, `lyn test` and `lyn serve`.
+
+### 3. Step through a server function with Delve
+
+Use this when a server function returns a wrong value and print statements are not enough. You pause at a line, look at the variables, and run one line at a time.
+
+```bash
+# 1. Generate the Go code and the overlay.
+lyn compile .
+
+# 2. Build without optimizations (-N) and without inlining (-l), so every variable and line is visible.
+go build -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/app-debug .
+
+# 3. Start the binary under Delve. LYN_ADDR picks the port (the default is 127.0.0.1:8080).
+LYN_ADDR=127.0.0.1:8090 dlv exec /tmp/app-debug
+```
+
+In Delve, set a breakpoint by `.lyng` file and line, relative to the project root. A condition makes it stop only when it matters:
+
+```text
+(dlv) break ui/pages/cart.lyng:13
+Breakpoint 1 set at 0x10254e0bc for app/ui/pages.CartTotal() ./ui/pages/cart.lyng:13
+(dlv) condition 1 i == 2
+(dlv) continue
+```
+
+In a second terminal, send a request: `curl http://127.0.0.1:8090/cart`. Delve stops:
+
+```text
+> [Breakpoint 1] app/ui/pages.CartTotal() ./ui/pages/cart.lyng:13 (hits goroutine(35):1 total:1)
+=>  13:			sum += prices[i]
+(dlv) locals
+sum = 840
+i = 2
+(dlv) args
+prices = []int len: 2, cap: 2, [...]
+count = 3
+(dlv) stack 2
+0  0x000000010254e0bc in app/ui/pages.CartTotal
+   at ./ui/pages/cart.lyng:13
+1  0x000000010254e198 in app/ui/pages.Cart__lyn
+   at ./ui/pages/cart.lyng:20
+2  0x000000010269ff80 in main.init.0.func4
+   at ./lyn_app_gen.go:47
+```
+
+`i` is 2 but `prices` has only 2 items, so the next line panics. Commands you will use most:
+
+| Command | What it does |
+|---|---|
+| `break <file.lyng>:<line>` (`b`) | Set a breakpoint. |
+| `condition <id> <expr>` | Stop at breakpoint `<id>` only when `<expr>` is true. |
+| `continue` (`c`) | Run until the next breakpoint. |
+| `next` (`n`) | Run the current line and stop at the next one. |
+| `step` (`s`) | Go into the function called on this line. |
+| `stepout` | Finish the current function and stop in its caller. |
+| `print <expr>` (`p`) | Show a value, for example `print prices[0]`. |
+| `locals`, `args` | Show all local variables, or the function's arguments. |
+| `stack` (`bt`) | Show the call stack. |
+| `exit` | Quit (this also stops your app). |
+
+Add `LYN_HOT=1` before `dlv exec` if you also want Studio and the detailed panic page in the debug binary.
+
+### 4. Debug a failing test with Delve
+
+Use this when a test fails and you want to pause inside the code it calls. `dlv test` builds the test for you (already without optimizations); pass the overlay through `--build-flags`:
+
+```bash
+lyn compile .
+dlv test ./ui/pages --build-flags='-overlay=.lyn-cache/overlay.json' -- -test.run 'TestGreeting/with_a_name'
+```
+
+```text
+(dlv) break ui/pages/hello.lyng:10
+Breakpoint 1 set at 0x104b3d2c4 for app/ui/pages.Greeting() ./ui/pages/hello.lyng:10
+(dlv) continue
+> [Breakpoint 1] app/ui/pages.Greeting() ./ui/pages/hello.lyng:10 (hits goroutine(36):1 total:1)
+=>  10:		return "Hello, " + name + "!"
+(dlv) print name
+"Ada"
+```
+
+Everything after `--` goes to the test binary: `-test.run` picks the test, like `-run` for `lyn test`. For feature tests in `package main`, use `dlv test .` and set breakpoints in any `.lyng` file the request reaches, for example `break ui/pages/hello.lyng:15` inside the `Hello` page.
+
+If you prefer a binary: `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/ui.test ./ui/pages` and then `dlv exec /tmp/ui.test -- -test.run TestName`.
+
+### 5. Use Studio to see slow SQL
+
+Use this when a page feels slow and you suspect the database. The Studio profiler records every SQL query with its time, but only if the database is connected **before** `dev.NewStudio` runs. `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/dev"
+	_ "modernc.org/sqlite" // a pure-Go SQLite driver: go get modernc.org/sqlite
+)
+
+func main() {
+	// 1. Connect the database first...
+	conn, err := db.Connect("sqlite", "file:app.db")
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, _ = conn.Exec(context.Background(), "CREATE TABLE IF NOT EXISTS teas (id INTEGER PRIMARY KEY, name TEXT)")
+
+	app := lyn.FromConfig("lyn.json")
+	if app.Hot {
+		// 2. ...then create Studio, so its profiler can attach to the connection.
+		dev.NewStudio(".", app)
+	}
+	app.MustRun()
+}
+```
+
+`ui/pages/teas.lyng`:
+
+```go
+package pages
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+func Teas() lyn.Node {
+	rows, _ := db.Default().QueryRows(context.Background(), "SELECT id, name FROM teas WHERE name LIKE ?", "%tea%")
+	return <p>{fmt.Sprint(len(rows))} teas</p>
+}
+```
+
+Run `lyn serve`, open `/teas`, then **Studio → Profiler → SQL Queries**. Each query shows its SQL, its time in milliseconds, and its arguments with the values hidden (`<string>`), so passwords and tokens never show up. Look for queries with a high time or queries that repeat once per row, then add an index or load less data. The profiler keeps the last 80 requests and 80 queries.
+
+### 6. Check what the dev server sees from the terminal
+
+Use this when you want the profiler data in a script, or when a browser is not handy. Studio's JSON API needs the `X-Lyn-Studio: 1` header:
+
+```bash
+curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/profiler
+```
+
+```text
+{"queries":[],"requests":[{"id":"req-1","method":"GET","path":"/hello/Ada","status":200,"durationMs":0.965,"kind":"page",...}]}
+```
+
+`/_lyn/studio/api/overview` gives counts of pages, endpoints, RPCs and components; `/_lyn/studio/api/diagnostics` gives the current `lyn check` errors (`{"errors":null}` when there are none). The full list is in the [reference](#lyn-studio-endpoints-_lynstudio).
+
+### 7. Debug in VS Code
+
+Use this if you prefer clicking in the margin to typing Delve commands. With the Go extension installed, add two files.
+
+`.vscode/tasks.json` runs `lyn compile .` before each debug session, so the overlay is fresh:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "lyn compile", "type": "shell", "command": "lyn compile ." }
+  ]
+}
+```
+
+`.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug app",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}",
+      "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
+      "env": { "LYN_ADDR": "127.0.0.1:8090", "LYN_HOT": "1" },
+      "preLaunchTask": "lyn compile"
+    },
+    {
+      "name": "Debug ui/pages tests",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${workspaceFolder}/ui/pages",
+      "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
+      "preLaunchTask": "lyn compile"
+    }
+  ]
+}
+```
+
+VS Code only lets you click a breakpoint into a `.lyng` file when the setting `"debug.allowBreakpointsEverywhere": true` is on.
+
+## Common mistakes
+
+**The port is taken.**
+- Symptom: `Error: listen tcp 127.0.0.1:8080: bind: address already in use`.
+- Cause: another program (often another `lyn serve`) uses port 8080.
+- Fix: stop the other program, or run `lyn serve --port=3000`.
+
+**Studio answers 404.**
+- Symptom: `/_lyn/studio` is a 404 page.
+- Cause: Studio only switches on when `app.Hot` or `app.Debug` is set (as under `lyn serve`) or `LYN_STUDIO=1`, and only if `main.go` calls `dev.NewStudio`. A binary from `lyn build` has neither.
+- Fix: use `lyn serve`. To get Studio in a binary you built yourself, start it with `LYN_HOT=1`.
+
+**Studio's API answers 403.**
+- Symptom: `{"error":"Missing X-Lyn-Studio header"}`.
+- Fix: add `-H 'X-Lyn-Studio: 1'` to your `curl` command. Studio's own page sends it for you.
+
+**Studio does not open from another machine.**
+- Symptom: you open `http://192.168.1.20:8080/_lyn/studio` from a phone or a colleague's laptop and it is refused; error pages show only a generic message.
+- Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL.
+- Fix: use Studio on the machine that runs `lyn serve`. See the [access rules](#studio-access-rules).
+
+**The SQL Queries tab stays empty.**
+- Symptom: requests show up in the profiler, queries do not.
+- Cause: `dev.NewStudio` ran before the database was connected, so the profiler had nothing to attach to.
+- Fix: connect the database (`db.Connect`) before calling `dev.NewStudio`, as in [use case 5](#5-use-studio-to-see-slow-sql).
+
+**Delve says the location is not found.**
+- Symptom: `Command failed: location "ui/pages/hello.lyng:10" not found`.
+- Cause: the binary was built without `-overlay=.lyn-cache/overlay.json`, so it contains no code from `.lyng` files; or the path does not match.
+- Fix: run `lyn compile .`, rebuild with the overlay, and write the path relative to the project root, as Delve prints it (`./ui/pages/hello.lyng`).
+
+**The debugger stops at the wrong line, or shows old code.**
+- Cause: the overlay is stale: you edited a `.lyng` file after the last `lyn compile .`.
+- Fix: run `lyn compile .` and rebuild. If it still looks wrong, run `lyn clear` and then `lyn compile .`.
+
+**Delve cannot show some variables, or steps jump around.**
+- Cause: the binary was built with optimizations.
+- Fix: build with `-gcflags='all=-N -l'` (`dlv test` and `dlv debug` do this for you).
+
+**Data you created disappears after each save.**
+- Cause: every code change starts a new process, so package-level variables start over.
+- Fix: this is expected. Keep data you care about in a database or a file, not in memory.
+
+**Changing `go.mod` or `.env` has no effect.**
+- Cause: the watcher only reacts to `.lyng`, `.go` and `.css` files, and `.env` is read once at start-up.
+- Fix: stop `lyn serve` with Ctrl+C and start it again.
+
+**`lyn serve page.lyng` shows a build error.**
+- Symptom: serving a single `.lyng` file fails with `package ui/pages is not in std` or `go.mod file not found`.
+- Cause: known issue: single-file mode stages the file into `.lyn-cache/single` without a working module setup.
+- Fix: create a project with `lyn new` and put the file in `ui/pages/`.
+
+## FAQ
+
+**Does hot reload keep my page state?**
+In the browser, yes: islands keep their state values when the page is swapped. On the server, no: the app process restarts, so in-memory data starts over.
+
+**Why is my component called `Cart__lyn` in stack traces, and what is `lyn_app_gen.go`?**
+Lyn generates a render function named `<Component>__lyn` for each component, and a `lyn_app_gen.go` file that wires pages to routes. The line numbers next to `Cart__lyn` point into your `.lyng` file. Lines in `lyn_app_gen.go` are generated glue; skip them when you read a trace.
+
+**Can I leave `dev.NewStudio(".", app)` in production code?**
+Yes. Outside development it returns a disabled Studio that answers 404 and installs no hooks. The `main.go` from `lyn new` only calls it when `app.Hot` is set anyway.
+
+**Is `lyn serve` fit for production?**
+No. It rebuilds on file changes and runs extra development tools. Use `lyn build` and run the binary it produces.
+
+**Which Lyn version am I running?**
+Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.2.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
+
+**How do I turn hot reload off?**
+`lyn serve --no-hot` serves the app without watching files.
+
+**How do I debug code that runs in the browser?**
+Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools to see it, and put a `debugger` statement in an event handler to stop there.
+
+**What happens when a page panics in production?**
+The visitor gets a plain 500 (`{"error":"Internal server error"}` or a short HTML message). Outside development Lyn does not write the panic to the log today, so reproduce the problem locally under `lyn serve`, where the panic page and Studio show the details.
+
+## Reference
+
+### `lyn serve` flags
+
+| Flag | Meaning |
+|---|---|
+| `[target]` | Project folder to serve (default `.`). |
+| `--host=<host>` | Address to listen on (default `127.0.0.1`). A non-loopback host logs a warning; Studio and error details still only answer local clients. |
+| `--port=<n>` | Port to listen on (default `8080`). |
+| `--no-hot` | Do not watch files or reload. |
+| `--split` | Start a gateway plus worker processes for `//lyn:service` functions (see below). |
+| `--replicas=<n>` | Workers per service with `--split` (default 1). |
+| `--service=<name>` | Run as a single isolated service node (`LYN_SERVICE=<name>`). |
+| `--root=<Component>` | Root component when the target is a single `.lyng` file (see the known issue above). |
+
+### API
 
 ```go
 type ServeOptions struct {
@@ -37,9 +477,13 @@ func RenderErrorPage(w http.ResponseWriter, r *http.Request, title, message, sou
 func RenderCompileErrors(w http.ResponseWriter, r *http.Request, errs []*compiler.CompileError, rootDir string)
 ```
 
-## Wiring Lyn Studio & Panic Pages
+`Studio` has these public fields: `RootDir`, `App`, `Auth` (default `auth.Default`), `DB`, `Migrator`, `Profiler`, `Guard` and `AllowedHosts`. `Profiler` has `RecordRequest`, `RecordQuery`, `Snapshot` and `Clear`. `HMRHub` has `Broadcast`, `Current` and `ServeHTTP`.
 
-`dev.NewStudio(".", app)` automatically wires `app.Studio`, `app.OnRequest` (HTTP/SQL profiler), and `app.OnPanic` (`dev.PanicHook`), so you do **not** need to register `/_lyn/studio` manually on an outer `ServeMux`.
+Environment variables: `LYN_STUDIO` (`1`/`true`/`on`/`yes` forces Studio on, `0`/`false`/`off`/`no` forces it off), `LYN_STUDIO_HOSTS` (extra allowed `Host` names, comma-separated), `LYN_HOT=1` (sets `app.Hot` and `app.Debug`; `lyn serve` sets it for you), `LYN_ADDR` (listen address of `app.MustRun()`, default `127.0.0.1:8080`) and `LYN_DEV_PROXY_SECRET` (set by `lyn serve`, see below).
+
+### Wiring Lyn Studio and panic pages
+
+`dev.NewStudio(".", app)` automatically wires `app.Studio`, `app.OnRequest` (HTTP/SQL profiler) and `app.OnPanic` (`dev.PanicHook`), so you do **not** need to register `/_lyn/studio` yourself on an outer `ServeMux`. It attaches the SQL profiler to `db.Default()` if that connection exists when it runs.
 
 Studio is only enabled when `app.Hot` or `app.Debug` is set (as under `lyn serve`), or when `LYN_STUDIO=1`; `LYN_STUDIO=0` forces it off. Otherwise `NewStudio` returns a disabled Studio (answers `404`, installs no hooks), so leaving the call in production code is safe:
 
@@ -55,11 +499,11 @@ If you only want the rich `.lyng`-mapped panic error page without mounting Lyn S
 app.OnPanic = dev.PanicHook(rootDir)
 ```
 
-`app.OnPanic` (e.g. `dev.PanicHook`) only runs when `app.Debug` or `app.Hot` is set — `lyn.App` enforces that. Even then, the detailed page (stack trace, redacted headers, SQL log) is rendered only for local developer requests (`dev.IsLocalDevRequest`); other clients get a generic `500` and the details go to the server log. Sensitive headers (anything containing `auth`, `cookie`, `token`, `secret`, `key`, `session`, `csrf`, ...) and sensitive query parameters (`token`, `key`, `secret`, `password`, `signature`, `code`, `state`, ...) are masked.
+`app.OnPanic` (for example `dev.PanicHook`) only runs when `app.Debug` or `app.Hot` is set; `lyn.App` enforces that. Even then, the detailed page (panic message, stack trace, redacted headers, SQL log) is rendered only for local developer requests (`dev.IsLocalDevRequest`); other clients get a generic `500` and the details go to the server log. Sensitive headers (anything containing `auth`, `cookie`, `token`, `secret`, `key`, `password`, `session`, `csrf`, `xsrf`, `signature`, `credential`, ...) and sensitive query parameters (`token`, `key`, `secret`, `password`, `signature`, `code`, `state`, `otp`, `nonce`, ...) are masked.
 
-## Lyn Studio Endpoints (`/_lyn/studio`)
+### Lyn Studio endpoints (`/_lyn/studio`)
 
-### Studio access rules
+#### Studio access rules
 
 Every Studio request must pass, in order:
 
@@ -72,24 +516,30 @@ Studio responses never carry `Access-Control-*` headers, even if app-wide CORS m
 
 Impersonation is per browser session (`auth.Manager.ImpersonateSession`), never process-wide. The SQL runner accepts exactly one read-only statement (`SELECT` / `WITH` / `VALUES` / allow-listed read-only `PRAGMA`s; no `INTO`, DML/DDL or side-effect functions) and runs it in a read-only transaction that is always rolled back (`PRAGMA query_only` on SQLite).
 
-JSON APIs under `/_lyn/studio/api/`:
+JSON APIs under `/_lyn/studio/api/` (the `POST` ones answer `405 POST required` to other methods):
 
-- `GET /_lyn/studio/api/overview` — counts of pages, endpoints, RPCs, components, Go version, and masked `.env` values.
-- `GET /_lyn/studio/api/routes` — registered pages, JSON endpoints, and RPCs (powers the interactive RPC Playground).
-- `GET /_lyn/studio/api/queues` — `stats` (`queue.QueueStats`), live job `progress` (`queue.Default.AllProgress()`), `pending`, `failed`, `schedules`, and `workflows`, plus `POST /_lyn/studio/api/queues/retry`.
-- `GET /_lyn/studio/api/live` — realtime subscription diagnostics from `live.Default.Stats()` (`transport`, registered `channels`, `watchedTables`, active SSE `subscribers`, `published` count, `cursor`, `hubUrl`, `retentionSeconds`).
-- `GET /_lyn/studio/api/db/tables`, `db/rows`, `POST db/query` — read-only SQL browser (see rules above) and Migrations panel.
-- `GET /_lyn/studio/api/profiler`, `traces`, `runtime`, `diagnostics`, `impersonation` — request/SQL waterfall, OTel traces, Mail/Cache/Broadcast inspector, live `lyn check` diagnostics, and dev user impersonation.
+- `GET overview`: counts of pages, endpoints, RPCs and components, Go version, `hot`, `spa`, live hub stats and masked `.env` values.
+- `GET routes`: registered pages, JSON endpoints and RPCs (powers the interactive RPC Playground).
+- `GET middlewares`: named middlewares plus pages, endpoints and RPCs with their directives (powers the Middleware Audit).
+- `GET impersonation`, `POST impersonation/start`, `POST impersonation/stop`: dev user impersonation for your own browser session.
+- `GET queues`: `stats` (`queue.QueueStats`), live job `progress` (`queue.Default.AllProgress()`), `pending`, `failed`, `schedules` and `workflows`, plus `POST queues/retry`.
+- `GET live`: realtime subscription diagnostics from `live.Default.Stats()` (`transport`, registered `channels`, `watchedTables`, active SSE `subscribers`, `published` count, `cursor`, `hubUrl`, `retentionSeconds`), plus `POST live/notify` to publish a test payload to a channel.
+- `GET db/tables`, `GET db/rows`, `POST db/query`: read-only SQL browser (see the rules above).
+- `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (needs `studio.Migrator`).
+- `GET profiler`, `POST profiler/clear`: the request and SQL waterfall (last 80 of each).
+- `GET traces`, `POST traces/clear`: OTel traces.
+- `GET runtime`: Mail/Cache/Broadcast inspector.
+- `GET diagnostics`: live `lyn check` diagnostics.
 
-## Split Microservice Dev Server
+### Split microservice dev server
 
-When your `.lyng` files declare `//lyn:service <name>` RPCs, `lyn serve --split --replicas 2` (or `ServeOptions{Split: true, Replicas: 2}`) compiles your binary once and launches an authenticated local gateway plus isolated worker replicas (`LYN_SERVICE=<name>`, `LYN_SPLIT_SERVICES`, and an ephemeral `INTERNAL_SERVICE_KEY`), restarting them atomically on file saves. Pass `ServeOptions{Service: "billing"}` (`lyn serve --service=billing`) to run a single isolated service node directly.
+When your `.lyng` files declare `//lyn:service <name>` RPCs, `lyn serve --split --replicas 2` (or `ServeOptions{Split: true, Replicas: 2}`) compiles your binary once and launches an authenticated local gateway plus isolated worker replicas (`LYN_SERVICE=<name>`, `LYN_SPLIT_SERVICES`, and an ephemeral `INTERNAL_SERVICE_KEY`), restarting them atomically on file saves. Pass `ServeOptions{Service: "billing"}` (`lyn serve --service=billing`) to run a single isolated service node directly. With `--split` and no `//lyn:service` functions, it logs a note and runs a single process.
 
-## Dev server hygiene
+### Dev server hygiene
 
 Hot reloads remove the previous `lyn-dev-app-*` binary once the old process has exited; stale binaries from crashed sessions are removed on start and on shutdown. Compiler panics during rebuilds, Studio diagnostics or single-file staging are recovered and shown as build errors.
 
-## Debugging server code
+### Debugging server code
 
 The generated Go in `.lyn-cache/gen/` carries `//line` directives, so the Go toolchain reports your `.lyng` files instead of the generated `_lyn.go` files. This covers `go build` and `go vet` errors (also the build errors shown by `lyn serve`), panics, stack traces, `runtime.Caller` and debuggers:
 
@@ -112,8 +562,8 @@ dlv exec /tmp/app-debug
 (dlv) continue
 ```
 
-For tests, use `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/ui.test ./ui` and `dlv exec /tmp/ui.test -- -test.run TestName`. In VS Code (Go extension), add `"buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json"` to the launch configuration. Breakpoints in `.lyng` files need the `debug.allowBreakpointsEverywhere` setting.
+For tests, use `dlv test ./ui --build-flags='-overlay=.lyn-cache/overlay.json' -- -test.run TestName`, or `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/ui.test ./ui` and `dlv exec /tmp/ui.test -- -test.run TestName`. In VS Code (Go extension), add `"buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json"` to the launch configuration (see [use case 7](#7-debug-in-vs-code)). Breakpoints in `.lyng` files need the `debug.allowBreakpointsEverywhere` setting.
 
-Coverage works the same way: `lyn test -coverprofile=cover.out ./...` then `lyn cover -func=cover.out` or `lyn cover -html=cover.out -o cover.html` reports `.lyng` files and lines (see the USERGUIDE testing section; plain `go test -cover` with an overlay fails because Go's cover tool does not read overlays).
+Coverage works the same way: `lyn test -coverprofile=cover.out ./...` then `lyn cover -func=cover.out` or `lyn cover -html=cover.out -o cover.html` reports `.lyng` files and lines (see [lyntest.md](lyntest.md); plain `go test -cover` with an overlay fails because Go's cover tool does not read overlays).
 
 Browser code has its own source maps: with `app.Debug` set (as under `lyn serve`), pages ship readable component JS with an inline source map to the `.lyng` lines, and a `debugger` statement in a handler stops in the browser's DevTools.

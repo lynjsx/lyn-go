@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
-// Version is the reported Lyn Language Server version.
-const Version = "0.8.0"
+// Version is the reported Lyn Language Server version: the Lyn-Go release it ships with.
+const Version = lyn.Version
 
 const (
 	codeParseError     = -32700

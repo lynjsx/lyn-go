@@ -97,8 +97,12 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 		}
 	}
 
+	goMod := fmt.Sprintf("module %s\n\ngo 1.24\n", modName)
+	if req, ok := lynGoRequirement(); ok {
+		goMod += "\n" + req
+	}
 	files := map[string]string{
-		"go.mod": fmt.Sprintf("module %s\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.1.0\n", modName),
+		"go.mod": goMod,
 		"lyn.json": `{
   "sources": {
     "ui": ""

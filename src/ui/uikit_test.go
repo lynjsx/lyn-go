@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 const validBadgeSrc = `package components
@@ -41,8 +44,12 @@ func Parent() lyn.Node {
 
 func TestUIKitCatalogAddExportInstall(t *testing.T) {
 	cat := Catalog()
-	if len(cat) < 4 {
-		t.Fatalf("expected at least 4 built-in UI components, got %d", len(cat))
+	var names []string
+	for _, entry := range cat {
+		names = append(names, entry.Name)
+	}
+	if got := strings.Join(names, ","); got != "DataTable,Pagination,Modal,CrudPanel,VirtualList" {
+		t.Fatalf("unexpected built-in UI components: %s", got)
 	}
 
 	proj := t.TempDir()
@@ -331,5 +338,193 @@ func TestUIKitInstallAndExportFileSystemErrors(t *testing.T) {
 	}
 	if err := Export(comp, filepath.Join(blocker, "out", "badge.lyn-ui.json")); err == nil {
 		t.Fatal("Export under a regular file: want an error")
+	}
+}
+
+// TestVirtualListCompiles checks the parts of VirtualList the browser depends on: optional props,
+// the scroll handler reading scrollTop, and the window values captured for the browser.
+func TestVirtualListCompiles(t *testing.T) {
+	entry, src, err := Source("virtuallist")
+	if err != nil || entry.Name != "VirtualList" || entry.File != "components/VirtualList.lyng" {
+		t.Fatalf("Source(virtuallist) = %+v, %v", entry, err)
+	}
+	cf, err := compiler.CompileSingleFile("virtual_list.lyng", "app/ui/components", src)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if len(cf.Errors) > 0 {
+		t.Fatalf("compile errors: %v", cf.Errors)
+	}
+	var comp *compiler.ComponentInfo
+	for _, c := range cf.Unit.Components {
+		if c.Name == "VirtualList" {
+			comp = c
+		}
+	}
+	if comp == nil {
+		t.Fatal("VirtualList component not found")
+	}
+	optional := map[string]bool{}
+	for _, p := range comp.Params {
+		optional[p.Name] = p.Optional
+	}
+	want := map[string]bool{"rows": false, "columns": false, "rowHeight": true, "height": true, "overscan": true, "searchPlaceholder": true}
+	for name, opt := range want {
+		got, ok := optional[name]
+		if !ok || got != opt {
+			t.Errorf("prop %s: present=%v optional=%v, want optional=%v", name, ok, got, opt)
+		}
+	}
+	js := cf.ComponentJS["app/ui/components.VirtualList"]
+	for _, frag := range []string{`event:"scroll"`, "e.target.scrollTop", `.slice(`} {
+		if !strings.Contains(js, frag) {
+			t.Errorf("VirtualList JS lacks %q", frag)
+		}
+	}
+	if !strings.Contains(cf.GoCode, `"rowHeight": rowHeight`) || !strings.Contains(cf.GoCode, `"inView": inView`) {
+		t.Errorf("VirtualList must capture the defaulted rowHeight and inView for the browser:\n%s", cf.GoCode)
+	}
+}
+
+const kitRenderTest = `package components
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func rowsN(n int) []map[string]string {
+	rows := make([]map[string]string, n)
+	for i := range rows {
+		rows[i] = map[string]string{"id": fmt.Sprint(i + 1), "name": fmt.Sprintf("row-%d;", i+1)}
+	}
+	return rows
+}
+
+func TestVirtualListWindow(t *testing.T) {
+	cols := []VirtualColumn{{Key: "id", Label: "#"}, {Key: "name", Label: "Name"}}
+
+	// Defaults: 460px viewport / 40px rows = 12 rows in view, + 6 overscan below, + 1.
+	html := lyn.Render(VirtualList(rowsN(1000), cols, 0, 0, 0, ""))
+	if n := strings.Count(html, "class=\"lyn-virtual-list-row\""); n != 19 {
+		t.Fatalf("default window rendered %d rows, want 19", n)
+	}
+	for _, want := range []string{"height:460px", "height:40px", "height:40000px", "translateY(0px)", "Window 1–19 of 1,000", "placeholder=\"Filter rows...\"", ">row-19;</div>"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("default render lacks %q", want)
+		}
+	}
+	// (Every row is also in the island props; only the window is rendered as row markup.)
+	if strings.Contains(html, ">row-20;</div>") {
+		t.Error("row 20 is outside the first window")
+	}
+
+	// Custom sizes: ceil(400/36) = 12 in view, overscan 2.
+	html = lyn.Render(VirtualList(rowsN(1000), cols, 36, 400, 2, "Find..."))
+	if n := strings.Count(html, "class=\"lyn-virtual-list-row\""); n != 15 {
+		t.Fatalf("custom window rendered %d rows, want 15", n)
+	}
+	for _, want := range []string{"height:400px", "height:36px", "height:36000px", "placeholder=\"Find...\""} {
+		if !strings.Contains(html, want) {
+			t.Errorf("custom render lacks %q", want)
+		}
+	}
+
+	// Fewer rows than the window, and no rows at all.
+	html = lyn.Render(VirtualList(rowsN(3), cols, 0, 0, 0, ""))
+	if n := strings.Count(html, "class=\"lyn-virtual-list-row\""); n != 3 || !strings.Contains(html, "Window 1–3 of 3") {
+		t.Fatalf("3 rows: rendered %d rows\n%s", n, html)
+	}
+	html = lyn.Render(VirtualList(nil, cols, 0, 0, 0, ""))
+	if strings.Contains(html, "class=\"lyn-virtual-list-row\"") || !strings.Contains(html, "0 rows") {
+		t.Fatalf("empty list:\n%s", html)
+	}
+}
+
+func TestPaginationModes(t *testing.T) {
+	// Button mode (no baseURL): no links.
+	html := lyn.Render(Pagination(235, 20, 5, ""))
+	if strings.Contains(html, "<a ") || !strings.Contains(html, "81") || !strings.Contains(html, "100") {
+		t.Fatalf("button mode:\n%s", html)
+	}
+	// Link mode: First/Prev/Next/Last link to baseURL + page.
+	html = lyn.Render(Pagination(235, 20, 5, "/posts?page="))
+	for _, want := range []string{"href=\"/posts?page=1\"", "href=\"/posts?page=4\"", "href=\"/posts?page=6\"", "href=\"/posts?page=12\""} {
+		if !strings.Contains(html, want) {
+			t.Errorf("link mode lacks %s:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, "<button") {
+		t.Errorf("link mode must not render buttons:\n%s", html)
+	}
+	// First page: no First/Prev links. A page past the end is clamped to the last page.
+	html = lyn.Render(Pagination(235, 20, 1, "/posts?page="))
+	if strings.Contains(html, "page=1\"") || !strings.Contains(html, "href=\"/posts?page=2\"") {
+		t.Errorf("first page links:\n%s", html)
+	}
+	html = lyn.Render(Pagination(235, 20, 99, "/posts?page="))
+	if strings.Contains(html, "page=13") || !strings.Contains(html, "href=\"/posts?page=11\"") || !strings.Contains(html, "221") {
+		t.Errorf("clamped last page:\n%s", html)
+	}
+}
+
+func TestCrudNextID(t *testing.T) {
+	if got := crudNextID(nil); got != 1 {
+		t.Fatalf("crudNextID(nil) = %d, want 1", got)
+	}
+	// IDs from a database need not be 1..n: the next ID must not collide with any of them.
+	if got := crudNextID([]CrudRecord{{ID: 3}, {ID: 12}, {ID: 7}}); got != 13 {
+		t.Fatalf("crudNextID = %d, want 13", got)
+	}
+}
+`
+
+// TestUIKitComponentsRenderEndToEnd installs every catalog component into a fresh project, compiles
+// it and runs Go tests against the generated code: the VirtualList window, both Pagination modes and
+// CrudPanel's next ID.
+func TestUIKitComponentsRenderEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the go toolchain")
+	}
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go toolchain not found")
+	}
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":                    "module kitapp\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.0.0\n\nreplace github.com/lynjsx/lyn-go => " + filepath.ToSlash(repo) + "\n",
+		"lyn.json":                  `{"sources":{"ui":""}}`,
+		"ui/components/kit_test.go": kitRenderTest,
+	}
+	for name, content := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, entry := range Catalog() {
+		if _, err := Add(entry.Name, dir); err != nil {
+			t.Fatalf("Add(%s): %v", entry.Name, err)
+		}
+	}
+	res, err := compiler.CompileProject(dir, true)
+	if err != nil || len(res.Errors) > 0 {
+		t.Fatalf("compile: %v %v", err, res.Errors)
+	}
+	cmd := exec.Command(goBin, "test", "-count=1", "-overlay="+filepath.Join(dir, ".lyn-cache", "overlay.json"), "./ui/components")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off", "PWD="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test: %v\n%s", err, out)
 	}
 }

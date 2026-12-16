@@ -1,11 +1,508 @@
 # Browser code in `.lyng` components
 
-Event handlers, reactive markup (`{count}`, `class={...}`, conditional / `lyn.Map` blocks) and the
-values they read are compiled from Go to JavaScript. This page lists what that Go subset supports and
-how it maps to Go semantics. Anything outside the subset is a **compile error** pointing at the
-statement; Lyn never emits JavaScript that silently behaves differently.
+A `.lyng` component is a Go function that returns markup. The server runs it once per request and sends finished HTML ([SSR](glossary.md#ssr)). The parts that must react to the user — event handlers such as `onClick`, values shown with `{count}`, `class={...}`, and lists or conditions that depend on [reactive state](glossary.md#reactive-state) — are compiled from Go to a small JavaScript file that runs in the browser. This page explains which Go you can write in those parts, how it behaves, and what to do when something is not supported.
 
-## Statements
+Use browser code for anything that should feel instant: typing, toggling, filtering, counting. Use a [server function (RPC)](glossary.md#server-function-rpc) for anything that needs the database, secrets or other users' data: the browser calls it, and it runs on the server.
+
+New to components, `lyn.State` and props? Read [components.md](components.md) first. This page covers what happens to that code in the browser.
+
+**Contents:** [Quick start](#quick-start) · [What runs where](#what-runs-where) · [Use cases](#use-cases) · [Common mistakes](#common-mistakes) · [FAQ](#faq) · [Reference](#reference)
+
+## Quick start
+
+A page with a text box that greets the user as they type. Create `ui/pages/hello.lyng` in your app (for example one made with `lyn new my-app`):
+
+```go
+package pages
+
+import (
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func Hello() lyn.Node {
+	name := lyn.State("") // reactive state: the page updates when it changes
+
+	// A "derived value": computed from state, so the browser recomputes it on every change.
+	greeting := "Hello, stranger!"
+	if strings.TrimSpace(name) != "" {
+		greeting = "Hello, " + strings.TrimSpace(name) + "!"
+	}
+
+	return (
+		<main>
+			<input value={name} onInput={(e) => name = e.target.value} placeholder="Your name" />
+			<p>{greeting}</p>
+			<p>{len(name)} characters</p>
+		</main>
+	)
+}
+```
+
+Run it from the app folder:
+
+```bash
+lyn check          # finds most mistakes before you run anything
+lyn serve          # dev server with live reload
+```
+
+Open `http://127.0.0.1:8080/hello` (or the port you passed with `--port`). The first paint is HTML from the server. As you type, the browser runs the compiled `onInput` handler, sets `name`, and recomputes `greeting` and `len(name)`. No request goes to the server.
+
+## What runs where
+
+| Code in a component | Runs on the server | Runs in the browser |
+|---|---|---|
+| The component body (everything before `return`) | yes, once per request | only the lines that read state ([derived values](glossary.md#derived-value)) |
+| `{expr}` in markup | yes, for the first HTML | yes, again whenever `expr` reads state that changed |
+| Event handlers (`onClick={() => ...}`) | no | yes, on every event |
+| A Go function from a `.lyng` file that a handler calls (e.g. `Save(x)`) | yes, as an RPC | no: the browser sends a request to `POST /_lyn/rpc` and waits |
+
+A component that has state or handlers is an [island](glossary.md#island): its HTML carries its state, and the browser script takes over that part of the page ([hydration](glossary.md#hydration)). A component without state or handlers ships no JavaScript at all.
+
+## Use cases
+
+Each snippet is a complete file. Put pages in `ui/pages/` and shared components in `ui/components/`. Imports of your own packages start with the module name from your `go.mod` (`app` in these examples).
+
+### Filter a list as the user types
+
+Use this for search boxes over data you already send with the page (up to a few thousand rows).
+
+`ui/pages/team.lyng`:
+
+```go
+package pages
+
+import (
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+type Member struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+// In a real app this would come from a database.
+func listTeam() []Member {
+	return []Member{
+		{ID: 1, Name: "Ana Cruz", Role: "Designer"},
+		{ID: 2, Name: "Ben Ito", Role: "Backend"},
+		{ID: 3, Name: "Chloe Ng", Role: "Frontend"},
+	}
+}
+
+func Team() lyn.Node {
+	// Runs once on the server. Because browser code reads `people`, Lyn sends
+	// its value to the browser with the page.
+	people := listTeam()
+	query := lyn.State("")
+
+	// Recomputed in the browser on every keystroke, because it reads `query`.
+	q := strings.ToLower(strings.TrimSpace(query))
+	visible := lyn.Filter(people, func(m Member) bool {
+		return q == "" || strings.Contains(strings.ToLower(m.Name), q) || strings.Contains(strings.ToLower(m.Role), q)
+	})
+
+	return (
+		<main>
+			<input type="search" placeholder="Search people..." value={query} onInput={(e) => query = e.target.value} />
+			<p>{len(visible)} of {len(people)} people</p>
+			<ul>
+				{lyn.Map(visible, func(m Member) lyn.Node {
+					return <li key={m.ID}><b>{m.Name}</b> ({m.Role})</li>
+				})}
+			</ul>
+		</main>
+	)
+}
+```
+
+`key={m.ID}` lets the browser keep the right `<li>` when the list changes. Use a stable ID, not the position in the list.
+
+### Validate a form, then save it on the server
+
+Use this for sign-up, contact and settings forms: check the input in the browser for fast feedback, then let the server check again and save.
+
+`ui/pages/signup.lyng`:
+
+```go
+package pages
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+// SaveSignup runs on the server. The browser calls it through POST /_lyn/rpc.
+// ctx is filled in by Lyn; the browser only sends email.
+func SaveSignup(ctx context.Context, email string) (string, error) {
+	email = strings.TrimSpace(email)
+	if !strings.Contains(email, "@") {
+		// Always re-check on the server: browser checks can be skipped.
+		return "", lyn.NewRpcError("Please enter a valid email", http.StatusUnprocessableEntity)
+	}
+	return "Thanks! We sent a link to " + email, nil
+}
+
+func Signup() lyn.Node {
+	email := lyn.State("")
+	errMsg := lyn.State("")
+	okMsg := lyn.State("")
+	saving := lyn.State(false)
+
+	return (
+		<form onSubmit={(e) => {
+			e.preventDefault() // stop the browser from reloading the page
+			errMsg = ""
+			okMsg = ""
+			if !strings.Contains(email, "@") {
+				errMsg = "That doesn't look like an email address"
+				return
+			}
+			saving = true
+			msg, err := SaveSignup(email)
+			saving = false
+			if err != nil {
+				errMsg = err.Error() // the message from lyn.NewRpcError
+				return
+			}
+			okMsg = msg
+			email = ""
+		}}>
+			<input type="email" value={email} onInput={(e) => email = e.target.value} placeholder="you@example.com" />
+			<button type="submit" disabled={saving}>{saving ? "Saving..." : "Sign up"}</button>
+			{errMsg != "" ? <p class="error">{errMsg}</p> : nil}
+			{okMsg != "" ? <p class="ok">{okMsg}</p> : nil}
+		</form>
+	)
+}
+```
+
+The handler waits for `SaveSignup` to answer. While it waits, the page shows `saving = true` ("Saving..." and a disabled button). With the two-value form `msg, err := ...`, a failed call sets `err` instead of stopping the handler.
+
+### Turn text input into a number
+
+Use `strconv` when a text box holds a number (prices, quantities). The two-value forms return a Go-style error for bad input.
+
+`ui/pages/tip.lyng`:
+
+```go
+package pages
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func Tip() lyn.Node {
+	billText := lyn.State("50")
+	percent := lyn.State(15)
+
+	// Two-value ParseFloat works in the browser and returns a Go-style error.
+	bill, err := strconv.ParseFloat(billText, 64)
+	tip := 0.0
+	if err == nil {
+		tip = bill * float64(percent) / 100
+	}
+
+	return (
+		<main>
+			<label>Bill <input value={billText} onInput={(e) => billText = e.target.value} /></label>
+			<select value={lyn.Str(percent)} onChange={(e) => percent = lyn.Int(e.target.value)}>
+				<option value="10">10%</option>
+				<option value="15">15%</option>
+				<option value="20">20%</option>
+			</select>
+			{err != nil ? <p class="error">Enter a number, like 42.50</p> : <p>Tip: {fmt.Sprintf("%.2f", tip)}</p>}
+		</main>
+	)
+}
+```
+
+DOM values such as `e.target.value` are always strings. `lyn.Int` and `lyn.Str` convert without an error value; use `strconv` when you need to know that the input was bad.
+
+### Add an item when the user presses Enter
+
+Use `onKeyDown` and `e.key` for keyboard shortcuts. A local handler (`add := func() {...}`) lets two events share the same code.
+
+`ui/pages/checklist.lyng`:
+
+```go
+package pages
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func Checklist() lyn.Node {
+	items := lyn.State([]string{"Pack charger"})
+	draft := lyn.State("")
+
+	add := func() {
+		text := strings.TrimSpace(draft)
+		if text == "" {
+			return
+		}
+		items = append(items, text)
+		draft = ""
+	}
+
+	return (
+		<main>
+			<input
+				value={draft}
+				placeholder="Add an item and press Enter"
+				onInput={(e) => draft = e.target.value}
+				onKeyDown={(e) => {
+					if e.key == "Enter" {
+						add()
+					}
+				}}
+			/>
+			<button onClick={add}>Add</button>
+			<ul>
+				{lyn.MapIndexed(items, func(i int, text string) lyn.Node {
+					return (
+						<li key={i}>
+							{text}
+							<button onClick={() => items = slices.Concat(items[:i], items[i+1:])}>Remove</button>
+						</li>
+					)
+				})}
+			</ul>
+		</main>
+	)
+}
+```
+
+`slices.Concat` builds a new slice without item `i`. `slices.Delete` has no browser version (see [the function list](#standard-library-and-lyn-helpers-in-the-browser)).
+
+### Show totals for a shopping cart
+
+Use derived values for anything computed from state: totals, counts, "free shipping" rules. Struct fields work as in Go.
+
+`ui/pages/cart.lyng`:
+
+```go
+package pages
+
+import (
+	"fmt"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+type CartLine struct {
+	SKU   string  `json:"sku"`
+	Name  string  `json:"name"`
+	Price float64 `json:"price"`
+	Qty   int     `json:"qty"`
+}
+
+func Cart() lyn.Node {
+	lines := lyn.State([]CartLine{
+		{SKU: "TEA-1", Name: "Green tea", Price: 4.50, Qty: 1},
+		{SKU: "MUG-2", Name: "Mug", Price: 12.00, Qty: 2},
+	})
+
+	// Derived values: recomputed in the browser whenever `lines` changes.
+	subtotal := lyn.SumBy(lines, func(l CartLine) float64 { return l.Price * float64(l.Qty) })
+	shipping := 5.0
+	if subtotal >= 30 {
+		shipping = 0 // free shipping over 30
+	}
+	total := subtotal + shipping
+
+	return (
+		<main>
+			<ul>
+				{lyn.MapIndexed(lines, func(i int, l CartLine) lyn.Node {
+					return (
+						<li key={l.SKU}>
+							{l.Name} × {l.Qty}
+							<button onClick={() => lines[i].Qty++}>+</button>
+							<button onClick={() => lines[i].Qty = max(0, lines[i].Qty-1)}>−</button>
+						</li>
+					)
+				})}
+			</ul>
+			<p>Subtotal: {fmt.Sprintf("$%.2f", subtotal)}</p>
+			<p>Shipping: {shipping == 0 ? "free" : fmt.Sprintf("$%.2f", shipping)}</p>
+			<p><b>Total: {fmt.Sprintf("$%.2f", total)}</b></p>
+		</main>
+	)
+}
+```
+
+Changing a field inside state (`lines[i].Qty++`) updates the page, just as assigning a whole new slice would.
+
+### Switch between tabs
+
+Use `switch` in the component body to pick values by state. As in Go, cases don't fall through.
+
+`ui/pages/plans.lyng`:
+
+```go
+package pages
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func Plans() lyn.Node {
+	tab := lyn.State("monthly")
+
+	price := 0
+	note := ""
+	switch tab {
+	case "monthly":
+		price = 12
+		note = "Cancel any time"
+	case "yearly":
+		price = 120
+		note = "Two months free"
+	default:
+		note = "Pick a plan"
+	}
+
+	return (
+		<main>
+			<nav>
+				<button class={tab == "monthly" ? "active" : ""} onClick={() => tab = "monthly"}>Monthly</button>
+				<button class={tab == "yearly" ? "active" : ""} onClick={() => tab = "yearly"}>Yearly</button>
+			</nav>
+			<p>${price} – {note}</p>
+		</main>
+	)
+}
+```
+
+### Let a child component run the parent's handler
+
+Use a `lyn.Handler` prop when a reusable component (a button, a dialog) must trigger code that belongs to the page. ([components.md](components.md) covers props in general.)
+
+`ui/components/confirm_button.lyng`:
+
+```go
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+// ConfirmButton asks "Are you sure?" before it runs the parent's handler.
+// onConfirm is a lyn.Handler: an event handler written by the parent component.
+func ConfirmButton(label string, onConfirm lyn.Handler) lyn.Node {
+	asking := lyn.State(false)
+
+	// Both parts are rendered once and shown or hidden, so the parent's handler
+	// stays attached to the "Yes" button.
+	return (
+		<span>
+			<button hidden={asking} onClick={() => asking = true}>{label}</button>
+			<span hidden={!asking}>
+				Are you sure?
+				<button onClick={onConfirm}>Yes</button>
+				<button onClick={() => asking = false}>No</button>
+			</span>
+		</span>
+	)
+}
+```
+
+`ui/pages/inbox.lyng`:
+
+```go
+package pages
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"app/ui/components"
+)
+
+func Inbox() lyn.Node {
+	messages := lyn.State(3)
+
+	return (
+		<main>
+			<p>{messages} messages</p>
+			<components.ConfirmButton label="Delete all" onConfirm={() => messages = 0} />
+		</main>
+	)
+}
+```
+
+The handler `() => messages = 0` still belongs to `Inbox`, so it changes `Inbox`'s state even though the child's button runs it.
+
+## Common mistakes
+
+**The browser console shows `ReferenceError: team is not defined`.**
+Cause: browser code reads a package-level variable (`var team = ...`). Package variables are not sent to the browser, and `lyn check` doesn't catch this yet.
+Fix: copy the value into a local in the component body (`people := team`, or `people := listTeam()`). Lyn sends the locals that browser code reads with the page.
+
+**The console shows `ReferenceError: slices is not defined` (or `strings`, `cap`, `copy`).**
+Cause: browser code calls a function that has no browser version, such as `slices.Delete`, `strings.Title`, `cap` or `copy`. These compile today but fail when they run.
+Fix: use a function from [the list below](#standard-library-and-lyn-helpers-in-the-browser) (for example `slices.Concat(items[:i], items[i+1:])` instead of `slices.Delete`), or move the work into a server function.
+
+**I assign a variable in a handler but the page doesn't change.**
+Cause: the variable is a plain local (`label := "few"`), not state. Its value was written into the HTML once.
+Fix: declare it with `lyn.State(...)`. Only state, and values derived from state, update the page.
+
+**`lyn check` says `state variable "n" can only be modified inside an event handler`.**
+Cause: the component body changes state (`n++` before `return`). The body runs on the server and again in the browser on every change, so it must not modify state.
+Fix: compute a new local instead (`shown := n + 1`), or move the change into a handler.
+
+**`lyn check` says `lyn.State() must be declared as a single assignment at the top level`.**
+Cause: `lyn.State` (or `lyn.Context`, `lyn.Live`, `lyn.LiveChannel`, `lyn.Call`) is inside an `if`, a loop or a helper function.
+Fix: declare all state at the top of the component function, then use it in conditions.
+
+**`lyn build` fails with `undefined: n` although `lyn check` passed.**
+Cause: an early `return` (for example after `lyn.PageRedirect`) comes before a `lyn.State` line.
+Fix: declare every `lyn.State`, `lyn.Live` and `lyn.LiveChannel` before the first `return`.
+
+**A text box only updates when it loses focus.**
+Cause: `onChange` on a text `<input>` fires on blur, as in plain HTML.
+Fix: use `onInput` for text boxes; keep `onChange` for `<select>` and checkboxes.
+
+**`lyn check` says `event handler syntax error: expected "]", got ":"`.**
+Cause: a three-index slice (`items[:i:i]`), which browser code doesn't support. `make(...)` gives a similar syntax error.
+Fix: use `slices.Concat`, `slices.Clone`, or a composite literal (`[]int{}`) with `append`.
+
+**`lyn check` says `server function Check() can't be called inside the callback passed to lyn.Filter`.**
+Cause: a server call takes time, but the `lyn.Filter` callback must answer at once.
+Fix: call the server function first in the handler (`ok, err := Check(x)`), then use `ok` in the callback.
+
+**A failed server call stops the whole handler.**
+Cause: the single-result form `x := Save(name)` throws on failure. The island reports the error as a `lyn:error` event.
+Fix: use the two-value form `x, err := Save(name)` and check `err`.
+
+## FAQ
+
+**Can I call any Go function from a handler?**
+Functions defined in a `.lyng` file become server functions: the handler calls them over HTTP and waits for the answer. Standard library functions only run in the browser if they are in [the list below](#standard-library-and-lyn-helpers-in-the-browser).
+
+**Can I use `time.Now()`, `math/rand` or goroutines in browser code?**
+No. They are not in the browser subset, and `go`, channels and `select` are compile errors. Get the time or a random value from a server function, or compute it in the component body on the server.
+
+**Can people see the data my browser code uses?**
+Yes. Every value that browser code reads is in the page, where anyone can read it with "View source". Keep secrets and other users' data in server functions.
+
+**How do I debug browser code?**
+Open the browser's developer tools. Under `lyn serve` the scripts carry source maps that point at your `.lyng` lines, and failed handlers are reported as `lyn:error` events.
+
+## Reference
+
+Code outside the subset below is usually a **compile error** that points at the statement. The known gaps, which compile but fail in the browser, are listed under [Common mistakes](#common-mistakes): package-level variables, and calls to functions that are not in [the function list](#standard-library-and-lyn-helpers-in-the-browser).
+
+### Statements
 
 | Go | Browser |
 |----|---------|
@@ -20,11 +517,14 @@ statement; Lyn never emits JavaScript that silently behaves differently.
 | `switch`, `switch x := f(); x {}`, `case a, b:`, `default:` | yes (cases don't fall through, like Go) |
 | `break`, `continue`, `return` | yes; **labelled** `break L`/`continue L` are rejected |
 | `go`, `defer`, `select`, `goto`, `fallthrough`, channels, `type`, grouped `var ( ... )`, bare `{ }` blocks | compile error |
+| `make(...)`, three-index slices `s[a:b:c]` | compile error (reported as a syntax error); use a composite literal such as `[]int{}` with `append` |
 | `&x`, `*p` | `x` / `p` (JavaScript objects are already references) |
 
 Statements end at a newline or `;`, as in Go. `x := 1 y := 2` on one line is an error.
 
-## Errors from server functions
+Event handlers use the browser's own names for DOM values: `e.target.value`, `e.target.checked`, `e.key`, `e.preventDefault()`.
+
+### Errors from server functions
 
 ```go
 res, err := Save(name)
@@ -47,7 +547,7 @@ A server function can't be called inside a callback that must return synchronous
 (`lyn.Filter(xs, func(x T) bool { return Check(x) })`): that is a compile error; call it in the
 handler body first.
 
-## Values computed from state ("derived values")
+### Values computed from state ("derived values")
 
 Locals of the component body that depend on state — including ones assigned under conditions or in
 loops — are recomputed in the browser whenever state changes:
@@ -68,7 +568,9 @@ server-side. Restrictions, each reported at compile time:
 - a `lyn.Node` value (e.g. `children`) can't be re-rendered by the browser: keep it outside reactive
   markup and toggle visibility (`hidden={!open}`) instead.
 
-## Local handlers
+Locals that don't depend on state (`people := listTeam()`) are computed once, on the server. If browser code reads one, its value is sent with the page as JSON.
+
+### Local handlers
 
 `h := func() { ... }` in the component body is compiled once, from that func literal. Reassigning it
 (`if n > 10 { h = reset }`, or `h = g` in another handler) is a compile error, because the browser
@@ -87,7 +589,7 @@ h := func() {
 An unconditional top-level `h = func() { ... }` simply replaces it (the markup sees the last one, as
 in Go), and a new `h := ...` in an inner scope is a different variable.
 
-## Types and data
+### Types and data
 
 - Struct fields are accessed by their **JSON names**, resolved from the static type of the value
   (`json:"..."` tags, `json:"-"` excluded, embedded structs promoted). DOM values (`e.target.value`)
@@ -109,7 +611,20 @@ in Go), and a new `h := ...` in an inner scope is a different variable.
 - Strings index and slice by **UTF-8 byte**, as in Go: `s[1]` is a byte, `s[1:3]` a byte range.
   `for i, r := range s` yields byte offsets and runes.
 
-## Markup
+### Standard library and Lyn helpers in the browser
+
+Only these calls have a browser version. Anything else can run only on the server.
+
+- **Builtins:** `len`, `append`, `min`, `max`, `delete`, and conversions such as `int(x)`, `float64(x)` and `string(x)`. `cap`, `copy` and `make` are not available.
+- **`fmt`:** `Sprintf`, `Sprint`.
+- **`strings`:** `ToLower`, `ToUpper`, `TrimSpace`, `Trim`, `TrimLeft`, `TrimRight`, `TrimPrefix`, `TrimSuffix`, `Contains`, `HasPrefix`, `HasSuffix`, `Index`, `LastIndex`, `Count`, `ReplaceAll`, `Replace`, `Split`, `Join`, `Fields`, `Repeat`, `EqualFold`, `Compare`.
+- **`strconv`:** `Itoa`, `Atoi`, `FormatInt`, `FormatFloat`, `FormatBool`, `ParseFloat`, `ParseInt`, `ParseBool`, `Quote`.
+- **`math`:** `Abs`, `Ceil`, `Floor`, `Round`, `Trunc`, `Min`, `Max`, `Pow`, `Sqrt`, `Mod`, `Log`, `Log10`, `Sin`, `Cos`, `Tan`.
+- **`slices`:** `Contains`, `Index`, `Clone`, `Reverse`, `Sort`, `Concat`. **`maps`:** `Keys`, `Values`, `Clone`.
+- **`net/url`:** `QueryEscape`, `QueryUnescape`, `PathEscape`. **`unicode/utf8`:** `RuneCountInString`.
+- **`lyn`:** `Map`, `MapIndexed`, `If`, `Filter`, `MapSlice`, `FindOr`, `Any`, `Count`, `Sum`, `SumSlice`, `SumBy`, `Keys`, `Values`, `FormatNumber`, `Float`, `Int`, `Str`, `Substr`, `Navigate`, `PagePath`, `PageTitle`, `PageHead`, `PageRedirect`, and the z-index helpers `ZIndex`, `ZIndexNext`, `ZIndexCurrent`, `ZIndexRelease` (see [ui.md](ui.md)).
+
+### Markup
 
 - `{Badge(n)}` (a call of a `.lyng` component, or any `lyn.Node` value) renders as markup, also when
   it depends on state. A component re-rendered by the browser must end with a single
@@ -124,7 +639,7 @@ in Go), and a new `h := ...` in an inner scope is a different variable.
 - `<style>` and `<script>` text is raw (`a > b` stays `a > b`); write CSS with braces as a string,
   `<style>{"p { color: red }"}</style>`, since `{` starts an expression in JSX.
 
-## URL attributes and raw HTML
+### URL attributes and raw HTML
 
 `href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping`, `srcset`,
 `longdesc`, `manifest`, `codebase`, `dynsrc` and `lowsrc` refuse `javascript:`, `vbscript:` and `data:`

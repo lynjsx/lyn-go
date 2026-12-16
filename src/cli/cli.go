@@ -76,6 +76,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		printUsage(stdout)
 		return 0
 	}
+	if args[0] == "version" || args[0] == "--version" || args[0] == "-v" {
+		fmt.Fprintln(stdout, versionLine())
+		return 0
+	}
 
 	cmd := args[0]
 	rest := args[1:]
@@ -110,7 +114,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "Error: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Created Lyn-Go app in %s\nNext:\n  cd %s\n  lyn serve\n", dir, dir)
+		fmt.Fprintf(stdout, "Created Lyn-Go app in %s\nNext:\n  cd %s\n", dir, dir)
+		if _, ok := lynGoRequirement(); !ok {
+			// This lyn binary can't tell which lyn-go it belongs to: let the go command pick the newest.
+			fmt.Fprintf(stdout, "  go get %s@latest\n", lynGoModule)
+		}
+		fmt.Fprintln(stdout, "  lyn serve")
 		return 0
 
 	case "check":
@@ -810,6 +819,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `Lyn-Go — Interactive web apps in plain Go with JSX (.lyng).
 
 Usage:
+  lyn version                                 Print the Lyn-Go version (also --version, -v)
   lyn new <dir> [--minimal|--api|--saas] [--force]
                                               Scaffold a new Lyn-Go project (never overwrites without --force)
   lyn serve [target] [--host=] [--port=] [--split] [--replicas=N] [--service=name]

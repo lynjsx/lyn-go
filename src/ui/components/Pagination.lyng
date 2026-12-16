@@ -7,7 +7,13 @@ import (
 )
 
 // Pagination renders an interactive page navigation bar with Prev/Next and item range summary.
-func Pagination(totalItems int, perPage int, initialPage int) lyn.Node {
+//
+// Without baseURL the buttons only change the bar's own page number. With baseURL (for example
+// "/posts?page=") First/Prev/Next/Last are links to baseURL + page number, so the server can load
+// the matching page of rows; pass the current page from the URL as initialPage.
+//
+//lyn:optional baseURL
+func Pagination(totalItems int, perPage int, initialPage int, baseURL string) lyn.Node {
 	if perPage <= 0 {
 		perPage = 10
 	}
@@ -16,7 +22,11 @@ func Pagination(totalItems int, perPage int, initialPage int) lyn.Node {
 	}
 	page := lyn.State(initialPage)
 	totalPages := max(1, int(math.Ceil(float64(totalItems)/float64(perPage))))
-	safePage := min(max(1, page), totalPages)
+	current := page
+	if baseURL != "" {
+		current = initialPage
+	}
+	safePage := min(max(1, current), totalPages)
 	from := 0
 	to := 0
 	if totalItems > 0 {
@@ -27,13 +37,23 @@ func Pagination(totalItems int, perPage int, initialPage int) lyn.Node {
 	return (
 		<nav aria-label="Pagination" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
 			<span>Showing {from}–{to} of {totalItems}</span>
-			<div style="display:flex; gap:6px; align-items:center;">
-				<button type="button" disabled={safePage <= 1} onClick={() => page = 1}>First</button>
-				<button type="button" disabled={safePage <= 1} onClick={() => page = max(1, safePage-1)}>Prev</button>
-				<span>Page {safePage} / {totalPages}</span>
-				<button type="button" disabled={safePage >= totalPages} onClick={() => page = min(totalPages, safePage+1)}>Next</button>
-				<button type="button" disabled={safePage >= totalPages} onClick={() => page = totalPages}>Last</button>
-			</div>
+			{baseURL != "" ? (
+				<div style="display:flex; gap:6px; align-items:center;">
+					{safePage > 1 ? <a href={baseURL + "1"}>First</a> : <span aria-disabled="true">First</span>}
+					{safePage > 1 ? <a href={baseURL + lyn.Str(safePage-1)} rel="prev">Prev</a> : <span aria-disabled="true">Prev</span>}
+					<span>Page {safePage} / {totalPages}</span>
+					{safePage < totalPages ? <a href={baseURL + lyn.Str(safePage+1)} rel="next">Next</a> : <span aria-disabled="true">Next</span>}
+					{safePage < totalPages ? <a href={baseURL + lyn.Str(totalPages)}>Last</a> : <span aria-disabled="true">Last</span>}
+				</div>
+			) : (
+				<div style="display:flex; gap:6px; align-items:center;">
+					<button type="button" disabled={safePage <= 1} onClick={() => page = 1}>First</button>
+					<button type="button" disabled={safePage <= 1} onClick={() => page = max(1, safePage-1)}>Prev</button>
+					<span>Page {safePage} / {totalPages}</span>
+					<button type="button" disabled={safePage >= totalPages} onClick={() => page = min(totalPages, safePage+1)}>Next</button>
+					<button type="button" disabled={safePage >= totalPages} onClick={() => page = totalPages}>Last</button>
+				</div>
+			)}
 		</nav>
 	)
 }
