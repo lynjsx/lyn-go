@@ -342,8 +342,10 @@ func TestRunCompile(t *testing.T) {
 	if code := Run([]string{"compile", indexFile, "--out-go=" + outGo, "--out-js=" + outJS}, &out, &errBuf); code != 0 {
 		t.Fatalf("compile single file to out files failed: %d %s", code, errBuf.String())
 	}
-	if _, err := os.Stat(outGo); err != nil {
+	if goSrc, err := os.ReadFile(outGo); err != nil {
 		t.Fatalf("expected outGo file: %v", err)
+	} else if rel, _ := filepath.Rel(filepath.Dir(outGo), indexFile); !strings.Contains(string(goSrc), "//line "+filepath.ToSlash(rel)+":") {
+		t.Fatalf("outGo should name %s in its //line directives:\n%s", rel, goSrc)
 	}
 	if _, err := os.Stat(outJS); err != nil {
 		t.Fatalf("expected outJS file: %v", err)

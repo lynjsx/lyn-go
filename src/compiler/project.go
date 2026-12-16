@@ -438,7 +438,8 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 			if err := os.MkdirAll(filepath.Dir(diskPath), 0o755); err != nil {
 				return res, err
 			}
-			if err := writeIfChanged(diskPath, cf.GoCode); err != nil {
+			code := RelocateLineDirectives(cf.GoCode, filepath.Join(absDir, filepath.FromSlash(cf.SourceFile)), diskPath)
+			if err := writeIfChanged(diskPath, code); err != nil {
 				return res, err
 			}
 			overlayReplace[virtualPath] = diskPath

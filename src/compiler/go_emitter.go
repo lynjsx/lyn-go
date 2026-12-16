@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -173,8 +174,12 @@ func (e *goFileEmitter) emit() (string, error) {
 			}
 		}
 
-		// Plain Go declaration (type, const, var, plain/server function)
-		rawDecl := sliceNode(goSrc, fset, decl)
+		// Plain Go declaration (type, const, var, plain/server function), with line markers in front of
+		// the declaration and each statement so the generated Go reports `.lyng` lines.
+		declStart := fset.Position(decl.Pos()).Offset
+		marks := e.unit.stmtMarkerOffsets(decl, nil)
+		marks[declStart] = e.unit.lyngLine(declStart)
+		rawDecl := insertLineMarkers(sliceNode(goSrc, fset, decl), declStart, marks)
 		// If a plain function happens to contain JSX, expand it as static HTML!
 		if strings.Contains(rawDecl, "__lyn_jsx(") {
 			st := &compEmitState{
@@ -224,6 +229,7 @@ func (e *goFileEmitter) emit() (string, error) {
 	// Emit init() if we have interactive components or server RPC functions
 	initCode := e.emitInit()
 	if initCode != "" {
+		declsBuf.WriteString(genLineMarker + "\n")
 		declsBuf.WriteString(initCode)
 		declsBuf.WriteByte('\n')
 	}
@@ -310,9 +316,10 @@ func (e *goFileEmitter) emit() (string, error) {
 	formatted, err := format.Source([]byte(full.String()))
 	if err != nil {
 		// Return unformatted source alongside error details for easy debugging
-		return full.String(), fmt.Errorf("generated Go code syntax error in %s: %v\n--- GENERATED ---\n%s", e.unit.File, err, full.String())
+		raw := stripLineMarkers(full.String())
+		return raw, fmt.Errorf("generated Go code syntax error in %s: %v\n--- GENERATED ---\n%s", e.unit.File, err, raw)
 	}
-	return string(formatted), nil
+	return applyLineMarkers(string(formatted), filepath.Base(e.unit.File), filepath.Base(e.res.OutputGoFile)), nil
 }
 
 func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
@@ -402,6 +409,17 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 			Kind: eff.Kind,
 			Fn:   fnJS,
 		})
+	}
+
+	// Line markers in front of every body statement (the replaced lyn.Live / lyn.Call statements carry
+	// theirs in the replacement), so the generated Go reports `.lyng` lines.
+	skip := make([][2]int, len(edits))
+	for i := range edits {
+		skip[i] = [2]int{edits[i].start + bodyBase, edits[i].end + bodyBase}
+		edits[i].rep = srcLineMarker(e.unit.lyngLine(edits[i].start+bodyBase)) + edits[i].rep
+	}
+	for off, line := range e.unit.stmtMarkerOffsets(comp.FuncDecl.Body, skip) {
+		edits = append(edits, bodyEdit{start: off - bodyBase, end: off - bodyBase, rep: srcLineMarker(line)})
 	}
 
 	// Apply statement-level edits from end to start so offsets stay exact
@@ -523,21 +541,24 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 		forwardArgs += ", " + strings.Join(argNames, ", ")
 	}
 
+	// Both functions report the component's `func` line; the body its own lines; the `}` its line.
+	fnMark := srcLineMarker(e.unit.lyngLine(fset.Position(comp.FuncDecl.Pos()).Offset))
+	endMark := srcLineMarker(e.unit.lyngLine(fset.Position(comp.FuncDecl.Body.Rbrace).Offset))
+
 	var out strings.Builder
 	// Public component wrapper (preserving exact user signature)
-	out.WriteString(fmt.Sprintf("func %s(%s) lyn.Node {\n\treturn %s__lyn(%s)\n}\n\n",
-		comp.Name, paramsSig, comp.Name, forwardArgs))
+	out.WriteString(fmt.Sprintf("%sfunc %s(%s) lyn.Node {\n\t%sreturn %s__lyn(%s)\n}\n\n",
+		fnMark, comp.Name, paramsSig, fnMark, comp.Name, forwardArgs))
 
 	// Internal RenderContext-aware implementation
-	out.WriteString(fmt.Sprintf("func %s__lyn(%s) lyn.Node {\n", comp.Name, internalParams))
-	out.WriteString("\t_ = __lyn\n")
+	out.WriteString(fmt.Sprintf("%sfunc %s__lyn(%s) lyn.Node {\n", fnMark, comp.Name, internalParams))
+	out.WriteString("\t" + fnMark + "_ = __lyn\n")
 	if st.isIsland {
-		out.WriteString(fmt.Sprintf("\t__lyn = __lyn.BeginIsland(%q)\n", comp.FQN))
+		out.WriteString(fmt.Sprintf("\t%s__lyn = __lyn.BeginIsland(%q)\n", fnMark, comp.FQN))
 	}
 	out.WriteString(rewritten)
-	out.WriteString("\n}")
+	out.WriteString("\n" + endMark + "\n}")
 
-	_ = fset
 	return out.String(), nil
 }
 
@@ -724,6 +745,8 @@ func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitSta
 			if err != nil {
 				return nil, NewError(e.unit.File, e.unit.Original, ch.Offset, "invalid child expression: "+err.Error())
 			}
+			goExpr = e.unit.markUserNodeBodies(goExpr, ch.Expr, ch.Offset)
+			goExpr = markNodeFuncBodies(goExpr, e.unit.origLine(ch.Offset))
 
 			if reactive {
 				jsExpr, err := st.client.EmitRenderExpr(ch.Expr, ch.Offset)
@@ -1374,7 +1397,11 @@ func wrapTopLevelReturns(body, beforeReturn string) string {
 			}
 		endRet:
 			retExpr := strings.TrimSpace(body[exprStart:j])
+			prefix, mark := moveTrailingLineMarker(out.String())
+			out.Reset()
+			out.WriteString(prefix)
 			out.WriteString(beforeReturn)
+			out.WriteString(mark)
 			if retExpr == "" || retExpr == "nil" {
 				out.WriteString("return __lyn.FinishIsland(nil)")
 			} else {
@@ -1395,7 +1422,8 @@ func wrapTopLevelReturnsNoIsland(body, beforeReturn string) string {
 	if idx < 0 {
 		return body + "\n" + beforeReturn
 	}
-	return body[:idx] + beforeReturn + body[idx:]
+	prefix, mark := moveTrailingLineMarker(body[:idx])
+	return prefix + beforeReturn + mark + body[idx:]
 }
 
 func insideNestedFuncLit(prefix string) bool {

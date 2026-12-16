@@ -1542,6 +1542,10 @@ app.MustRun()
 
 Studio only answers loopback clients whose `Host` is `localhost`, `*.localhost`, `127.0.0.0/8` or `[::1]` (add names with `LYN_STUDIO_HOSTS`), which blocks DNS-rebinding attacks. Its API requires the `X-Lyn-Studio: 1` header, ignores your app's CORS headers, impersonates per browser session only, and runs SQL in a read-only transaction. The detailed panic page is likewise only shown in Hot/Debug mode; production gets a plain 500.
 
+### Debugging Server Code at `.lyng` Lines
+
+Generated Go carries `//line` directives: compile and vet errors, panics, stack traces and Delve all name your `.lyng` file and line (`ui/catalog.lyng:27`), not `.lyn-cache/gen/..._lyn.go`. Debug with `go build -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/app-debug .` then `dlv exec /tmp/app-debug` and `break ui/catalog.lyng:27` (details in [`docs/dev.md`](docs/dev.md#debugging-server-code)).
+
 ### Language Server (`lyn lsp`) for Neovim, Zed, Helix & VS Code
 
 Lyn ships a built-in **LSP 3.17** stdio language server (`lyn lsp`) with live diagnostics, completions, Markdown hover, cross-file Go to Definition, and document symbols (full configs in [`docs/lsp.md`](docs/lsp.md)):

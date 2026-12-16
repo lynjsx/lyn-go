@@ -175,6 +175,7 @@ type SourceUnit struct {
 	PkgImport    string
 	Package      string
 	Original     string
+	lineStarts   []int // offsets where lines of Original start (built on first use by origLine)
 	Extracted    *ExtractedSource
 	Fset         *token.FileSet
 	AST          *ast.File

@@ -8,8 +8,8 @@ import (
 )
 
 // ExtractJSX scans a Go+JSX `.lyn` source file, parses every JSX element/fragment into an AST,
-// and substitutes each top-level JSX tree with `__lyn_jsx(id)` padded with newlines so line numbers
-// remain aligned for `go/parser` and diagnostics.
+// and substitutes each top-level JSX tree with a `__lyn_jsx(id)` placeholder for `go/parser`. The
+// placeholder is shorter than the tree, so diagnostics map GoSource offsets back with MapOffset.
 func ExtractJSX(file, src string) (*ExtractedSource, error) {
 	p := &jsxScanner{
 		file:  file,

@@ -88,3 +88,30 @@ When your `.lyng` files declare `//lyn:service <name>` RPCs, `lyn serve --split 
 ## Dev server hygiene
 
 Hot reloads remove the previous `lyn-dev-app-*` binary once the old process has exited; stale binaries from crashed sessions are removed on start and on shutdown. Compiler panics during rebuilds, Studio diagnostics or single-file staging are recovered and shown as build errors.
+
+## Debugging server code
+
+The generated Go in `.lyn-cache/gen/` carries `//line` directives, so the Go toolchain reports your `.lyng` files instead of the generated `_lyn.go` files. This covers `go build` and `go vet` errors (also the build errors shown by `lyn serve`), panics, stack traces, `runtime.Caller` and debuggers:
+
+```text
+ui/catalog.lyng:27: cannot use "oops" (untyped string constant) as int value in variable declaration
+
+site/ui.Money(...)
+	/home/me/site/ui/catalog.lyng:27
+```
+
+Every declaration and statement keeps its own line, including code after multi-line JSX, inside JSX expressions and in `lyn.Map` callbacks. Lines the compiler adds (registration in `init()`, RPC decoding) still point at the generated file.
+
+To step through server code with [Delve](https://github.com/go-delve/delve), build with the overlay and set breakpoints by `.lyng` file and line:
+
+```bash
+lyn compile .
+go build -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/app-debug .
+dlv exec /tmp/app-debug
+(dlv) break ui/catalog.lyng:27
+(dlv) continue
+```
+
+For tests, use `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/ui.test ./ui` and `dlv exec /tmp/ui.test -- -test.run TestName`. In VS Code (Go extension), add `"buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json"` to the launch configuration. Breakpoints in `.lyng` files need the `debug.allowBreakpointsEverywhere` setting.
+
+Browser code has its own source maps: with `app.Debug` set (as under `lyn serve`), pages ship readable component JS with an inline source map to the `.lyng` lines, and a `debugger` statement in a handler stops in the browser's DevTools.

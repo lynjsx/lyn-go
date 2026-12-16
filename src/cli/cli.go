@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/dev"
 	"github.com/lynjsx/lyn-go/src/lsp"
 	"github.com/lynjsx/lyn-go/src/queue"
@@ -201,7 +202,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if outGo != "" {
-			_ = os.WriteFile(outGo, []byte(cf.GoCode), 0o644)
+			// The //line directives name the .lyng file relative to the Go file's directory.
+			srcAbs, _ := filepath.Abs(target)
+			outAbs, _ := filepath.Abs(outGo)
+			code := compiler.RelocateLineDirectives(cf.GoCode, srcAbs, outAbs)
+			_ = os.WriteFile(outGo, []byte(code), 0o644)
 		} else {
 			fmt.Fprintln(stdout, "// === Go ===")
 			fmt.Fprintln(stdout, cf.GoCode)
