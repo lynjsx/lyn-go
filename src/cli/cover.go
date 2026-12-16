@@ -312,7 +312,14 @@ func locateFiles(files []*coverFile, overlay string) error {
 // a function's file after its //line directive but records the lines of the generated file it read
 // (it ignores //line for lines), so the blocks carry generated-file lines; the generated file's own
 // directives translate them. Blocks in purely generated code keep counting in the totals but get line 0.
+//
+// Before Go 1.27 the cover tool applied //line directives to lines as well, so the blocks already carry
+// `.lyng` lines. Those come with column 0 (a //line directive gives no column), while a position in the
+// generated file always has a column of 1 or more: such profiles are left as they are.
 func remapLyngBlocks(f *coverFile, genPath string) {
+	if blocksHaveLyngLines(f.blocks) {
+		return
+	}
 	src, err := os.ReadFile(genPath)
 	if err != nil {
 		return
@@ -349,6 +356,17 @@ func remapLyngBlocks(f *coverFile, genPath string) {
 		}
 		b.startCol, b.endCol = 0, 0
 	}
+}
+
+// blocksHaveLyngLines reports whether every block has columns 0: lines the cover tool took from //line
+// directives (Go 1.26 and older) rather than generated-file lines.
+func blocksHaveLyngLines(blocks []coverBlock) bool {
+	for _, b := range blocks {
+		if b.startCol != 0 || b.endCol != 0 {
+			return false
+		}
+	}
+	return len(blocks) > 0
 }
 
 // coverFuncs returns the functions of a covered file (`.lyng` lines for `.lyng` files).

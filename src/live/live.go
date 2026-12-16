@@ -348,13 +348,18 @@ func (m *Manager) notifyHub(ctx context.Context, client *http.Client, hubURL, se
 	}
 }
 
-// UseTransport replaces the active transport (nil resets to MemoryTransport).
+// UseTransport replaces the active transport (nil resets to MemoryTransport). The cached cursor belongs
+// to the old transport's event store, so it is dropped: a client must not be told to resume after an
+// event ID the new store may not reach for a while.
 func (m *Manager) UseTransport(t Transport) {
 	if t == nil {
 		t = NewMemoryTransport()
 	}
 	m.mu.Lock()
-	m.transport = t
+	if m.transport != t {
+		m.transport = t
+		m.lastCursor.Store(0)
+	}
 	m.mu.Unlock()
 }
 

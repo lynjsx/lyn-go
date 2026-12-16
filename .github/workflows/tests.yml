@@ -1,0 +1,138 @@
+name: tests
+
+# Every push to main and every pull request: build, vet and race-test the root module on the oldest Go that
+# go.mod allows (1.24), one in between and the current stable release; the real-database integration module
+# on PostgreSQL and MariaDB; and the example apps through the lyn CLI built from this checkout.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # bash -eo pipefail, so a failing command piped into tee or grep fails the step
+    shell: bash
+
+env:
+  # Test with the Go version the job installed: never let go.mod switch to a downloaded toolchain
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    name: Go ${{ matrix.go }}
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.24.x', '1.25.x', 'stable']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          # The root module has no dependencies (no go.sum); the integration module's go.sum keys the cache
+          cache-dependency-path: integration/go.sum
+      # The browser runtime's tests (src/runtime, lyn, src/compiler) run the generated JS in Node; they skip
+      # without it
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: go version
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        run: go test -race -count=1 ./...
+
+  # src/queue, src/workflow and src/db against real servers (integration/README.md). integration/go.mod
+  # needs Go 1.25 or newer. Oracle MySQL 8 hasn't been verified yet, so the MySQL dialect runs on MariaDB
+  integration:
+    name: Integration (Go ${{ matrix.go }}, PostgreSQL 17 + MariaDB)
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.25.x', 'stable']
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: lyn
+          POSTGRES_DB: lyn_it
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 3s --health-timeout 3s --health-retries 30
+      mariadb:
+        image: mariadb:lts
+        env:
+          MARIADB_ROOT_PASSWORD: lyn
+          MARIADB_DATABASE: lyn_it
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 3s --health-timeout 3s --health-retries 40
+    env:
+      LYN_TEST_POSTGRES_DSN: postgres://postgres:lyn@127.0.0.1:5432/lyn_it?sslmode=disable
+      LYN_TEST_MYSQL_DSN: root:lyn@tcp(127.0.0.1:3306)/lyn_it?parseTime=true
+    defaults:
+      run:
+        working-directory: integration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: integration/go.sum
+      - run: go version
+      - name: Vet
+        run: go vet ./...
+      - name: Integration tests
+        # Without the DSNs every test skips and passes: make sure both engines really ran
+        run: |
+          go test -race -count=1 -v ./... | tee it.log
+          if grep -q -- '--- SKIP' it.log; then echo '::error::integration tests skipped'; exit 1; fi
+          grep -q -- '--- PASS: .*/postgres' it.log
+          grep -q -- '--- PASS: .*/mysql' it.log
+
+  # The example apps, as reports/hardening-baseline.md verifies them, with the lyn CLI of this checkout
+  examples:
+    name: Examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: integration/go.sum
+      - name: Build the lyn CLI
+        run: |
+          go build -o "$RUNNER_TEMP/bin/lyn" ./cmd/lyn
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: site
+        working-directory: examples/site
+        run: lyn check && lyn build
+      - name: bank
+        working-directory: examples/bank
+        run: lyn check && lyn build && lyn test -race -count=1
+      - name: coop
+        working-directory: examples/coop
+        run: lyn check && lyn build && lyn test -race -count=1
+      - name: roster
+        working-directory: examples/roster
+        run: lyn check && lyn test -count=1
+      - name: taskboard
+        working-directory: examples/taskboard
+        run: lyn check && lyn test -count=1

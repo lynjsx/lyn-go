@@ -1,10 +1,14 @@
 package dev
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -32,6 +36,10 @@ type ServeOptions struct {
 	Split    bool   // Auto-spawn isolated microservice workers for //lyn:service RPCs
 	Replicas int    // Number of replicas per split service (default 1)
 	Service  string // Run as a single isolated microservice node (LYN_SERVICE=<name>)
+	// Listener, when set, is the listener the dev server serves on instead of Host:Port (Serve closes
+	// it). Passing a listener bound to port 0 keeps the port reserved from the start, where picking a
+	// free port and handing over its number races with every other process that binds ports.
+	Listener net.Listener
 }
 
 // DevServer runs the native Go hot-reloading gateway:
@@ -99,6 +107,11 @@ func buildSplitEnv(services []string, replicas, basePort int, secret string) ([]
 
 // Serve launches the dev server and blocks until ctx is canceled.
 func Serve(ctx context.Context, opts ServeOptions) error {
+	if opts.Listener != nil {
+		if tcp, ok := opts.Listener.Addr().(*net.TCPAddr); ok {
+			opts.Host, opts.Port = tcp.IP.String(), tcp.Port
+		}
+	}
 	if opts.Host == "" {
 		opts.Host = "127.0.0.1"
 	}
@@ -112,6 +125,9 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 	}
 	info, err := os.Stat(absTarget)
 	if err != nil {
+		if opts.Listener != nil {
+			_ = opts.Listener.Close()
+		}
 		return err
 	}
 
@@ -120,6 +136,9 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		// Single `.lyn` file mode: stage into `.lyn-cache/single`
 		projDir, err = stageSingleFileProject(absTarget, opts.RootComp)
 		if err != nil {
+			if opts.Listener != nil {
+				_ = opts.Listener.Close()
+			}
 			return err
 		}
 	}
@@ -166,7 +185,12 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 
 	log.Printf("Lyn dev server running at http://%s (Studio: http://%s/_lyn/studio)", addr, addr)
 	log.Printf("Lyn Admin UI:  http://%s/_lyn/admin", addr)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if opts.Listener != nil {
+		err = srv.Serve(opts.Listener)
+	} else {
+		err = srv.ListenAndServe()
+	}
+	if err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
@@ -295,13 +319,7 @@ func (ds *DevServer) rebuild(isReload bool) error {
 		return fmt.Errorf("go build failed: %s", strings.TrimSpace(string(out)))
 	}
 
-	port, err := pickFreePort()
-	if err != nil {
-		return err
-	}
-	childAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	extraEnv := []string{
-		"LYN_ADDR=" + childAddr,
 		"LYN_HOT=1",
 		EnvDevProxySecret + "=" + ds.devProxySecret(),
 	}
@@ -318,20 +336,20 @@ func (ds *DevServer) rebuild(isReload bool) error {
 		if len(svcNames) == 0 {
 			log.Printf("[lyn] --split: no //lyn:service server functions found; running in single-process mode")
 		} else {
-			splitBasePort, err := pickFreePort()
+			// The plan's ports are placeholders: startSplitWorkers gives each worker a port of its own
+			gatewayEnv, workerSpecs := buildSplitEnv(svcNames, ds.opts.Replicas, 0, os.Getenv("INTERNAL_SERVICE_KEY"))
+			var urls map[string][]string
+			newWorkers, urls, err = startSplitWorkers(binPath, ds.projectDir, workerSpecs, 10*time.Second)
 			if err != nil {
 				return err
 			}
-			gatewayEnv, workerSpecs := buildSplitEnv(svcNames, ds.opts.Replicas, splitBasePort, os.Getenv("INTERNAL_SERVICE_KEY"))
-			newWorkers, err = startSplitWorkers(binPath, ds.projectDir, workerSpecs, 10*time.Second)
-			if err != nil {
-				return err
-			}
-			extraEnv = append(extraEnv, gatewayEnv...)
+			extraEnv = append(extraEnv, withSplitServices(gatewayEnv, urls)...)
 		}
 	}
 
-	cmd, err := startAppProcess(binPath, ds.projectDir, childAddr, extraEnv, 10*time.Second)
+	cmd, childAddr, err := startOnFreePort(binPath, ds.projectDir, func(addr string) []string {
+		return append([]string{"LYN_ADDR=" + addr}, extraEnv...)
+	}, 10*time.Second)
 	if err != nil {
 		killProcesses(newWorkers...)
 		if isReload {
@@ -403,34 +421,191 @@ func cleanStaleDevBinaries(cacheDir, keep string) {
 	}
 }
 
+// errPortTaken reports that a child's port was bound by another process before the child could bind it.
+var errPortTaken = errors.New("port taken by another process")
+
+// portStartAttempts is how many fresh ports startOnFreePort tries.
+const portStartAttempts = 4
+
+// startOnFreePort starts binPath listening on a free loopback port, whose address env turns into the
+// child's environment. A free port can only be picked, released and handed to the child, and any
+// process may bind it in between: when that happens the child is started again on a fresh port.
+func startOnFreePort(binPath, dir string, env func(addr string) []string, timeout time.Duration) (*exec.Cmd, string, error) {
+	var lastErr error
+	for attempt := 0; attempt < portStartAttempts; attempt++ {
+		port, err := pickFreePort()
+		if err != nil {
+			return nil, "", err
+		}
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		cmd, err := startAppProcess(binPath, dir, addr, env(addr), timeout)
+		if err == nil {
+			return cmd, addr, nil
+		}
+		if !errors.Is(err, errPortTaken) {
+			return nil, "", err
+		}
+		lastErr = err
+		log.Printf("[lyn] %v; retrying on another port", err)
+	}
+	return nil, "", lastErr
+}
+
+// processWaiters maps each child started by startAppProcess to a channel closed once it has exited
+// (its one cmd.Wait call has returned).
+var processWaiters sync.Map // *exec.Cmd -> chan struct{}
+
+// startAppProcess starts binPath and waits until addr accepts connections. It fails at once, naming
+// the binary, when the binary can't be started; with errPortTaken when another process holds addr,
+// before the start or because the child exited after losing the race for it; and as soon as the child
+// exits without listening, rather than after the whole timeout.
 func startAppProcess(binPath, dir, addr string, extraEnv []string, timeout time.Duration) (*exec.Cmd, error) {
+	if portInUse(addr) {
+		return nil, fmt.Errorf("%s: %w", addr, errPortTaken)
+	}
+	bindFail := &bindFailWatch{}
 	cmd := exec.Command(binPath)
 	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = io.MultiWriter(os.Stderr, bindFail)
 	cmd.Env = append(os.Environ(), extraEnv...)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	if err := waitForTCP(addr, timeout); err != nil {
+	exited := make(chan struct{})
+	processWaiters.Store(cmd, exited)
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	if err := waitForChild(addr, exited, timeout); err != nil {
 		killProcesses(cmd)
+		if errors.Is(err, errChildExited) && (bindFail.failed() || portInUse(addr)) {
+			// The child could not bind addr because another process took it first
+			return nil, fmt.Errorf("%s: %w", addr, errPortTaken)
+		}
 		return nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
 	}
 	return cmd, nil
 }
 
-func startSplitWorkers(binPath, dir string, specs []splitWorkerSpec, timeout time.Duration) ([]*exec.Cmd, error) {
+var errChildExited = errors.New("process exited before listening")
+
+// waitForChild waits until addr accepts connections, the child exits, or the timeout passes.
+func waitForChild(addr string, exited <-chan struct{}, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-exited:
+			return errChildExited
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			select {
+			case <-exited: // what answered was another process: the child lost addr and quit
+				return errChildExited
+			default:
+			}
+			return nil
+		}
+		select {
+		case <-exited:
+			return errChildExited
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("timeout waiting for %s", addr)
+}
+
+// portInUse reports whether a process is listening on addr.
+func portInUse(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// bindFailWatch watches a child's stderr for the error of a bind to an address in use.
+type bindFailWatch struct {
+	mu   sync.Mutex
+	tail []byte
+	seen bool
+}
+
+var bindInUseMessages = [][]byte{
+	[]byte("address already in use"),                // Linux, macOS, BSD
+	[]byte("Only one usage of each socket address"), // Windows (WSAEADDRINUSE)
+}
+
+func (w *bindFailWatch) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	buf := append(w.tail, p...)
+	for _, m := range bindInUseMessages {
+		if bytes.Contains(buf, m) {
+			w.seen = true
+		}
+	}
+	if keep := 64; len(buf) > keep { // enough to find a message split across writes
+		buf = buf[len(buf)-keep:]
+	}
+	w.tail = append(w.tail[:0], buf...)
+	return len(p), nil
+}
+
+func (w *bindFailWatch) failed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.seen
+}
+
+// startSplitWorkers starts every worker on a port of its own (the specs' addresses are not used) and
+// returns them with the replica URLs of each service, in replica order, for the gateway.
+func startSplitWorkers(binPath, dir string, specs []splitWorkerSpec, timeout time.Duration) ([]*exec.Cmd, map[string][]string, error) {
 	workers := make([]*exec.Cmd, 0, len(specs))
+	urls := make(map[string][]string, len(specs))
 	for _, spec := range specs {
-		wCmd, err := startAppProcess(binPath, dir, spec.Addr, spec.Env, timeout)
+		wCmd, addr, err := startOnFreePort(binPath, dir, func(addr string) []string {
+			return workerEnv(spec.Env, addr)
+		}, timeout)
 		if err != nil {
 			killProcesses(workers...)
-			return nil, fmt.Errorf("split worker %s: %w", spec.Service, err)
+			return nil, nil, fmt.Errorf("split worker %s: %w", spec.Service, err)
 		}
 		workers = append(workers, wCmd)
-		log.Printf("[lyn] split worker %s#%d -> %s", spec.Service, spec.Replica, spec.URL)
+		url := fmt.Sprintf("http://%s/_lyn/rpc", addr)
+		urls[spec.Service] = append(urls[spec.Service], url)
+		log.Printf("[lyn] split worker %s#%d -> %s", spec.Service, spec.Replica, url)
 	}
-	return workers, nil
+	return workers, urls, nil
+}
+
+// workerEnv is env with its LYN_ADDR replaced by addr.
+func workerEnv(env []string, addr string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "LYN_ADDR=") {
+			out = append(out, kv)
+		}
+	}
+	return append(out, "LYN_ADDR="+addr)
+}
+
+// withSplitServices is the gateway environment with LYN_SPLIT_SERVICES pointing at the workers' real URLs.
+func withSplitServices(gatewayEnv []string, urls map[string][]string) []string {
+	b, _ := json.Marshal(urls)
+	out := make([]string, 0, len(gatewayEnv))
+	for _, kv := range gatewayEnv {
+		if strings.HasPrefix(kv, "LYN_SPLIT_SERVICES=") {
+			kv = "LYN_SPLIT_SERVICES=" + string(b)
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 func (ds *DevServer) stopChild() {
@@ -448,12 +623,17 @@ func killProcesses(procs ...*exec.Cmd) {
 	for _, p := range procs {
 		if p != nil && p.Process != nil {
 			_ = p.Process.Kill()
-			_, _ = p.Process.Wait()
+			if exited, ok := processWaiters.LoadAndDelete(p); ok {
+				<-exited.(chan struct{}) // startAppProcess's goroutine waits for it
+			} else {
+				_, _ = p.Process.Wait()
+			}
 		}
 	}
 }
 
-func pickFreePort() (int, error) {
+// pickFreePort returns a loopback port that was free a moment ago (a variable for tests).
+var pickFreePort = func() (int, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err

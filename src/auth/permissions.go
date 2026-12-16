@@ -649,9 +649,12 @@ func (pm *PermissionManager) EnsureTables(ctx context.Context) error {
 		return err
 	}
 
-	pm.mu.Lock()
-	pm.tablesEnsured = true
-	pm.mu.Unlock()
+	// Inside a transaction the CREATEs can still be rolled back: only remember them once they can't be.
+	if !conn.InTransaction(ctx) {
+		pm.mu.Lock()
+		pm.tablesEnsured = true
+		pm.mu.Unlock()
+	}
 	return nil
 }
 

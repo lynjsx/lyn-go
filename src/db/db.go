@@ -51,7 +51,9 @@ func SetReadHook(fn func(ctx context.Context, ev ReadEvent)) {
 }
 
 // SetWriteHook installs (or clears when fn is nil) the global query write tracking hook.
-// When unset, mutations incur a single atomic nil check with zero allocations.
+// When unset, mutations incur a single atomic nil check with zero allocations. A write made inside a
+// Transaction reaches fn after the COMMIT (with the context the transaction was started with), and
+// never if it is rolled back.
 func SetWriteHook(fn func(ctx context.Context, ev WriteEvent)) {
 	if fn == nil {
 		writeHook.Store(nil)
@@ -350,6 +352,23 @@ type txState struct {
 	exec   sqlExecutor
 	depth  int
 	parent *txState
+
+	mu          sync.Mutex
+	afterCommit []func(ctx context.Context) // AfterCommit callbacks registered at this level
+}
+
+func (st *txState) addAfterCommit(fns ...func(ctx context.Context)) {
+	st.mu.Lock()
+	st.afterCommit = append(st.afterCommit, fns...)
+	st.mu.Unlock()
+}
+
+func (st *txState) takeAfterCommit() []func(ctx context.Context) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	fns := st.afterCommit
+	st.afterCommit = nil
+	return fns
 }
 
 type sqlExecutor interface {
@@ -385,9 +404,34 @@ func (c *Connection) InTransaction(ctx context.Context) bool {
 	return c.txFor(ctx) != nil
 }
 
-func (c *Connection) withTx(ctx context.Context, exec sqlExecutor, depth int) context.Context {
+// AfterCommit runs fn once the transaction of c that ctx carries has committed: after the outermost
+// COMMIT, with the context that transaction was started with. A rollback of the transaction, or of the
+// nested transaction (savepoint) fn was registered in, drops fn. Outside a transaction of c, fn runs now.
+//
+// The transaction is the one Transaction or TransactionWithOptions started (BEGIN, or BEGIN IMMEDIATE on
+// SQLite), however deeply nested; database/sql's own *sql.Tx values are not seen.
+func (c *Connection) AfterCommit(ctx context.Context, fn func(ctx context.Context)) {
+	if fn == nil {
+		return
+	}
+	if st := c.txFor(ctx); st != nil {
+		st.addAfterCommit(fn)
+		return
+	}
+	fn(ctx)
+}
+
+func (c *Connection) withTx(ctx context.Context, exec sqlExecutor, depth int) (context.Context, *txState) {
 	parent, _ := ctx.Value(txCtxKey{}).(*txState)
-	return context.WithValue(ctx, txCtxKey{}, &txState{owner: c, exec: exec, depth: depth, parent: parent})
+	st := &txState{owner: c, exec: exec, depth: depth, parent: parent}
+	return context.WithValue(ctx, txCtxKey{}, st), st
+}
+
+// runAfterCommit runs the callbacks of a committed top-level transaction.
+func runAfterCommit(ctx context.Context, st *txState) {
+	for _, fn := range st.takeAfterCommit() {
+		fn(ctx)
+	}
 }
 
 // Transaction executes fn inside a SQL transaction, using SAVEPOINTs for nested transactions.
@@ -420,13 +464,18 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 			_ = tx.Rollback()
 		}
 	}()
-	err = fn(c.withTx(ctx, tx, 0))
+	txCtx, st := c.withTx(ctx, tx, 0)
+	err = fn(txCtx)
 	finished = true
 	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	runAfterCommit(ctx, st)
+	return nil
 }
 
 func (c *Connection) savepoint(ctx context.Context, st *txState, fn func(ctx context.Context) error) error {
@@ -449,16 +498,20 @@ func (c *Connection) savepoint(ctx context.Context, st *txState, fn func(ctx con
 			_, _ = st.exec.ExecContext(cleanCtx, rollbackSQL)
 		}
 	}()
-	err := fn(c.withTx(ctx, st.exec, st.depth+1))
+	spCtx, child := c.withTx(ctx, st.exec, st.depth+1)
+	err := fn(spCtx)
 	finished = true
 	if err != nil {
 		_, _ = st.exec.ExecContext(cleanCtx, rollbackSQL)
 		return err
 	}
 	if releaseSQL != "" {
-		_, err := st.exec.ExecContext(ctx, releaseSQL)
-		return err
+		if _, err := st.exec.ExecContext(ctx, releaseSQL); err != nil {
+			return err
+		}
 	}
+	// The savepoint's work now stands or falls with the enclosing transaction, and so do its callbacks.
+	st.addAfterCommit(child.takeAfterCommit()...)
 	return nil
 }
 
@@ -489,7 +542,8 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 			rollback()
 		}
 	}()
-	err = fn(c.withTx(ctx, sqlConn, 0))
+	txCtx, st := c.withTx(ctx, sqlConn, 0)
+	err = fn(txCtx)
 	finished = true
 	if err != nil {
 		rollback()
@@ -500,6 +554,7 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 		rollback()
 		return err
 	}
+	runAfterCommit(ctx, st)
 	return nil
 }
 

@@ -130,7 +130,7 @@ func TestCronDomDowOrAndSunday7(t *testing.T) {
 func TestDSTFallBackOnceAndSpringForwardOnce(t *testing.T) {
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
-		t.Skip("tzdata unavailable")
+		t.Fatalf("America/New_York: %v", err) // time/tzdata is embedded (dst_test.go)
 	}
 	noop := func(context.Context) error { return nil }
 	count := func(task *schedule.Task, day time.Time) int {

@@ -842,6 +842,10 @@ Details:
   - SSE streams are capped per client IP and in total (`429` / `503` with `Retry-After`).
   - If a slow stream's in-process buffer overflows, the stream refetches from the transport (slightly behind its cursor, de-duplicated by event id) instead of silently skipping events; if the transport is unavailable it emits `event: resync`.
 
+### Writes inside transactions
+
+A write to a watched table inside `conn.Transaction` (or `TransactionWithOptions`, nested savepoints included) publishes after the outermost `COMMIT`, once per write; a rollback publishes nothing. Changing the transport (`UseTransport`, `UseDatabase`, ...) drops the cached cursor, which belonged to the old event store.
+
 ### Read tracking
 
 `TrackReads` attributes DB reads only to the call that made them (exact context, or a context carrying the same `*http.Request`); there is no "last tracker" fallback. Prefer `TrackReadsContext`, whose `fn` receives a context carrying the tracker, so reads through derived contexts (transactions, timeouts) are attributed exactly.

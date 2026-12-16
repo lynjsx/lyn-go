@@ -116,7 +116,11 @@ func (d *DatabaseDriver) ensureTables(ctx context.Context) error {
 		// queue still works, only PushUnique falls back to check-then-insert.
 		log.Printf("lyn/queue: could not create unique index %s (PushUnique is not race-free until duplicate unique keys are removed): %v", uniqueIndexName, err)
 	}
-	d.ready = true
+	// Inside a transaction the CREATEs can still be rolled back (SQLite and PostgreSQL DDL is
+	// transactional), so they are only remembered once they can't be.
+	if !d.Conn.InTransaction(ctx) {
+		d.ready = true
+	}
 	return nil
 }
 

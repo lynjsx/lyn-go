@@ -428,8 +428,18 @@ func TestRemapLyngBlocks(t *testing.T) {
 			t.Errorf("block %d = %d..%d (cols %d,%d), want %v", i, b.startLine, b.endLine, b.startCol, b.endCol, want[i])
 		}
 	}
+	// Go 1.26 and older apply the //line directives themselves: blocks with column 0 already carry
+	// `.lyng` lines and are left alone (remapping them again lost Twice from `lyn cover -func` on Go 1.24).
+	old := &coverFile{name: "app/ui/card.lyng", blocks: []coverBlock{
+		{startLine: 5, endLine: 11, stmts: 2, count: 1},
+		{startLine: 13, endLine: 14, stmts: 1, count: 1},
+	}}
+	remapLyngBlocks(old, gen)
+	if old.blocks[0].startLine != 5 || old.blocks[0].endLine != 11 || old.blocks[1].startLine != 13 || old.blocks[1].endLine != 14 {
+		t.Errorf("pre-1.27 profile remapped: %+v", old.blocks)
+	}
 	// Without the generated file the blocks are left alone.
-	g := &coverFile{name: "app/ui/x.lyng", blocks: []coverBlock{{startLine: 3, endLine: 4}}}
+	g := &coverFile{name: "app/ui/x.lyng", blocks: []coverBlock{{startLine: 3, startCol: 2, endLine: 4, endCol: 1}}}
 	remapLyngBlocks(g, filepath.Join(dir, "missing.go"))
 	if g.blocks[0].startLine != 3 {
 		t.Errorf("missing generated file changed blocks: %+v", g.blocks)

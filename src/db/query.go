@@ -323,22 +323,29 @@ func (q *Query) emitRead(ctx context.Context) {
 	}
 }
 
+// emitWrite reports a successful write to the write hook. A write inside a transaction is reported once
+// the transaction has committed, and not at all if it (or the savepoint it ran in) rolls back: the hook's
+// listeners (Live) must not announce rows other connections can't see yet, or never will.
 func (q *Query) emitWrite(ctx context.Context, action string, id any, values map[string]any) {
-	if fnPtr := writeHook.Load(); fnPtr != nil {
-		var cp map[string]any
-		if values != nil {
-			cp = make(map[string]any, len(values))
-			for k, v := range values {
-				cp[k] = v
-			}
-		}
-		(*fnPtr)(ctx, WriteEvent{
-			Table:  q.table,
-			Action: action,
-			ID:     id,
-			Values: cp,
-		})
+	fnPtr := writeHook.Load()
+	if fnPtr == nil {
+		return
 	}
+	var cp map[string]any
+	if values != nil {
+		cp = make(map[string]any, len(values))
+		for k, v := range values {
+			cp[k] = v
+		}
+	}
+	hook := *fnPtr
+	ev := WriteEvent{
+		Table:  q.table,
+		Action: action,
+		ID:     id,
+		Values: cp,
+	}
+	q.conn.AfterCommit(ctx, func(ctx context.Context) { hook(ctx, ev) })
 }
 
 // Get executes the SELECT query and returns all matching rows.

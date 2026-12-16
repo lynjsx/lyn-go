@@ -237,9 +237,12 @@ func (d *DatabaseTransport) ensureTable(ctx context.Context, c *db.Connection) e
 		return err
 	}
 
-	d.mu.Lock()
-	d.ensured = true
-	d.mu.Unlock()
+	// Inside a transaction the CREATE can still be rolled back: only remember it once it can't be.
+	if !c.InTransaction(ctx) {
+		d.mu.Lock()
+		d.ensured = true
+		d.mu.Unlock()
+	}
 	return nil
 }
 
