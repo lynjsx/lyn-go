@@ -1146,9 +1146,10 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	if name := m.Stats()["transport"]; name != "*live.errTransport" {
 		t.Fatalf("unexpected custom transport name: %v", name)
 	}
-	// LatestCursor falls back to m.lastCursor on non-cursorProvider transport
-	if cur := m.LatestCursor(ctx); cur != 4 {
-		t.Fatalf("expected fallback cursor 4, got %d", cur)
+	// LatestCursor falls back to m.lastCursor on non-cursorProvider transport; the memory transport's
+	// cursor (4) was dropped when the transport changed, and errTransport published nothing
+	if cur := m.LatestCursor(ctx); cur != 0 {
+		t.Fatalf("expected fallback cursor 0 after the transport change, got %d", cur)
 	}
 }
 

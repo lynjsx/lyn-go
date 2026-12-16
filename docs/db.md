@@ -904,6 +904,7 @@ func (c *Connection) CreateTable(ctx context.Context, name string, build func(t 
 func (c *Connection) DropTableIfExists(ctx context.Context, name string) error
 func (c *Connection) QuoteIdent(ident string) (string, error)
 func (c *Connection) InTransaction(ctx context.Context) bool
+func (c *Connection) AfterCommit(ctx context.Context, fn func(ctx context.Context)) // after the outermost COMMIT; dropped on rollback
 func (c *Connection) OnQuery(fn func(QueryLogEntry))                      // single legacy slot
 func (c *Connection) AddQueryHook(fn func(QueryLogEntry)) (remove func()) // additive, preferred
 func (c *Connection) QueryLog() []QueryLogEntry
@@ -927,6 +928,10 @@ connection; `EnableWAL`'s `synchronous=NORMAL` has the same per-connection scope
   the same `*sql.DB`). Passing it to an unrelated connection runs that query outside the transaction
   on that connection, and `other.Transaction(txCtx, ...)` opens a real transaction on `other`; both
   transactions stay reachable from the inner context.
+- `conn.AfterCommit(ctx, fn)` holds `fn` until the outermost `COMMIT` of `conn`'s transaction in `ctx`
+  (with `BEGIN`, `BEGIN IMMEDIATE` or savepoints), then runs it with the context the transaction began
+  with. A rollback, or a rolled-back savepoint `fn` was registered in, drops it. Outside a transaction
+  it runs at once. Query-builder writes reach the `SetWriteHook` hook (and so Live) the same way.
 
 #### Query log & hooks
 

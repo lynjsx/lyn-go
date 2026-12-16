@@ -604,7 +604,7 @@ func (m *Manager) ReportProgress(jobID string, percent int, message string, resu
 	}
 	info.UpdatedAt = time.Now().UTC()
 	m.progress[jobID] = info
-	m.pruneProgressLocked(info.UpdatedAt)
+	m.pruneProgressLocked(info.UpdatedAt, jobID)
 	cb := m.OnProgress
 	m.mu.Unlock()
 
@@ -615,7 +615,10 @@ func (m *Manager) ReportProgress(jobID string, percent int, message string, resu
 
 // pruneProgressLocked drops expired progress entries (at most once a minute, or whenever the map grows
 // past MaxTrackedProgress) and evicts the oldest entries beyond the cap. m.mu must be held.
-func (m *Manager) pruneProgressLocked(now time.Time) {
+//
+// keep, the entry just written, is never evicted by the cap: entries written within one clock tick share
+// an UpdatedAt, so "oldest" alone could pick it (seen with the coarser clocks of macOS and Windows).
+func (m *Manager) pruneProgressLocked(now time.Time, keep string) {
 	limit := m.MaxTrackedProgress
 	if limit <= 0 {
 		limit = 10000
@@ -643,8 +646,10 @@ func (m *Manager) pruneProgressLocked(now time.Time) {
 	}
 	if over := len(m.progress) - limit; over > 0 {
 		all := make([]ProgressInfo, 0, len(m.progress))
-		for _, info := range m.progress {
-			all = append(all, info)
+		for id, info := range m.progress {
+			if id != keep {
+				all = append(all, info)
+			}
 		}
 		sort.Slice(all, func(i, j int) bool { return all[i].UpdatedAt.Before(all[j].UpdatedAt) })
 		for _, info := range all[:over] {
@@ -672,7 +677,7 @@ func (m *Manager) finalizeProgress(jobID, status, errText string) {
 	}
 	info.UpdatedAt = time.Now().UTC()
 	m.progress[jobID] = info
-	m.pruneProgressLocked(info.UpdatedAt)
+	m.pruneProgressLocked(info.UpdatedAt, jobID)
 	cb := m.OnProgress
 	m.mu.Unlock()
 
