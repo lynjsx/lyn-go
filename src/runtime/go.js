@@ -54,6 +54,21 @@
     return global.__lynZ;
   }
 
+  /** cmp.Compare for Go's ordered types: numbers by value (int64s past 2^53 are decimal strings), strings by their bytes. */
+  function cmpOrdered(a, b) {
+    if (typeof a === 'number' && typeof b === 'number') {
+      if (a !== a) return b !== b ? 0 : -1; // NaN first, as cmp.Compare
+      if (b !== b) return 1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    }
+    if (typeof a === 'string' && typeof b === 'string') return go.cmpStr(a, b);
+    if (Number.isInteger(Number(a)) && Number.isInteger(Number(b))) {
+      const x = BigInt(a), y = BigInt(b); // an int64 beyond 2^53 (a decimal string) and a number
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+
   function permList() {
     if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
     if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
@@ -115,7 +130,7 @@
       return parts.join('.');
     },
     jsonEncode(v) {
-      return JSON.stringify(raw(v));
+      return go.json(v);
     },
     substr(s, start, length) {
       const arr = Array.from(String(s ?? ''));
@@ -193,7 +208,7 @@
           case 'T':
             return typeof val;
           default:
-            out = val === null || val === undefined ? '<nil>' : (typeof val === 'object' ? JSON.stringify(raw(val)) : String(val));
+            out = val === null || val === undefined ? '<nil>' : (typeof val === 'object' ? go.json(val) : String(val));
             return padStr(out, width, ' ', left);
         }
       });
@@ -202,7 +217,7 @@
       let out = '';
       for (let i = 0; i < args.length; i++) {
         if (i > 0 && typeof args[i - 1] !== 'string' && typeof args[i] !== 'string') out += ' ';
-        out += go.strval(args[i]);
+        out += typeof args[i] === 'number' ? String(args[i]) : go.strval(args[i]); // (fmt writes 1e+21, the markup 1000...)
       }
       return out;
     },
@@ -284,7 +299,8 @@
     strconv_FormatInt(n, base) { return Math.trunc(Number(n) || 0).toString(base || 10); },
     strconv_FormatFloat(f, fmt, prec) {
       const n = Number(f) || 0;
-      if (fmt === 'f' || fmt === 102) return n.toFixed(prec >= 0 ? prec : 6);
+      // precision -1: the fewest digits that read back the same number, as go.strval writes a float
+      if (fmt === 'f' || fmt === 102) return prec >= 0 ? n.toFixed(prec) : go.strval(n);
       return String(n);
     },
     strconv_FormatBool(b) { return go.bool(b) ? 'true' : 'false'; },
@@ -419,11 +435,16 @@
     slices_Index(s, v) { return valuesOf(s).findIndex((x) => go.eq(x, v)); },
     slices_Clone(s) { return go.copy(s); },
     slices_Reverse(s) { if (Array.isArray(s)) s.reverse(); },
-    slices_Sort(s) { if (Array.isArray(s)) s.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)); },
+    slices_Sort(s) { if (Array.isArray(s)) s.sort(cmpOrdered); },
+    slices_Sorted(s) { return valuesOf(s).sort(cmpOrdered); },
+    slices_Collect(s) { return valuesOf(s); },
     slices_Concat(...lists) { return lists.reduce((acc, l) => acc.concat(valuesOf(l)), []); },
-    maps_Keys(m) { return keysOf(m); },
+    // kind is the map's key type ('int', 'float', 'bool'; see goKey in lyn.js): a JS object's keys are strings
+    maps_Keys(m, kind) { return keysOf(m, kind); },
     maps_Values(m) { return valuesOf(m); },
     maps_Clone(m) { return go.copy(m); },
+    // lyn.Keys sorts the keys, as on the server
+    lyn_Keys(m, kind) { return keysOf(m, kind).sort(cmpOrdered); },
 
     // --- net/url
     url_QueryEscape(s) {

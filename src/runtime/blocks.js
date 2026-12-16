@@ -51,7 +51,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       v.el = value;
       out.push(v);
     } else if (isPlainObject(value)) {
-      for (const k of Object.keys(value)) add(out, value[k]);
+      for (const item of php.values(value)) add(out, item); // a map's values, in its key order
     } else {
       out.push(new VNode(null, null, null, undefined, php.strval(value), null));
     }
@@ -764,8 +764,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       return true;
     }
     if (!isPlainObject(a) || !isPlainObject(b)) return false; // (any other object: only itself)
-    const ka = Object.keys(a);
-    const kb = Object.keys(b);
+    const ka = php.ownKeys(a);
+    const kb = php.ownKeys(b);
     if (ka.length !== kb.length) return false;
     for (let i = 0; i < ka.length; i++) {
       if (ka[i] !== kb[i] || !equal(a[ka[i]], b[ka[i]])) return false;
@@ -816,7 +816,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
   function normalizeItems(listed) {
     const items = raw(listed);
     if (Array.isArray(items)) return items;
-    return isPlainObject(items) ? Object.values(items) : []; // a PHP array with keys, or nothing to list
+    return isPlainObject(items) ? php.values(items) : []; // a map's values (in its key order), or nothing to list
   }
 
   function listToVNodes(list) {

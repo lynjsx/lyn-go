@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strconv"
 	"strings"
 )
 
@@ -221,6 +222,25 @@ func typeKey(t string) string {
 		if end := matchBracket(t, 3); end >= 0 {
 			return t[4:end]
 		}
+	}
+	return ""
+}
+
+// mapKeyKind is how browser code turns the keys of map type t back into Go values: a JS object's keys are
+// strings, so a map[int]V key is "int" (a number), map[float64]V "float" and map[bool]V "bool"; "" for
+// string keys and for types the compiler can't see.
+func mapKeyKind(t string) string {
+	t = strings.TrimPrefix(t, "*")
+	if !strings.HasPrefix(t, "map[") {
+		return ""
+	}
+	switch k := typeKey(t); {
+	case isIntType(k):
+		return "int"
+	case isFloatType(k):
+		return "float"
+	case k == "bool":
+		return "bool"
 	}
 	return ""
 }
@@ -742,7 +762,7 @@ func (c *ClientCompileContext) callType(x *cCall) string {
 	switch q {
 	case "isAllowed", "is_allowed", "lyn.IsAllowed", "auth.IsAllowed":
 		return "bool"
-	case "lyn.Filter", "slices.Clone", "slices.Reverse", "slices.Concat":
+	case "lyn.Filter", "slices.Clone", "slices.Reverse", "slices.Concat", "slices.Sorted", "slices.Collect":
 		if len(x.Args) > 0 {
 			return c.typeOf(x.Args[0])
 		}
@@ -812,4 +832,67 @@ func jsonKey(k string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// literalKeyName is the JS property name a map literal key makes when the compiler can tell (a string,
+// integer or bool literal), "" otherwise.
+func literalKeyName(n cNode) string {
+	lit, ok := n.(*cLit)
+	if !ok {
+		return ""
+	}
+	switch lit.Kind {
+	case "num":
+		if len(lit.Raw) > 1 && lit.Raw[0] == '0' && lit.Raw[1] >= '0' && lit.Raw[1] <= '9' {
+			return "" // a legacy octal literal (010)
+		}
+		if v, err := strconv.ParseInt(lit.Raw, 0, 64); err == nil {
+			return strconv.FormatInt(v, 10)
+		}
+	case "str":
+		if v, err := strconv.Unquote(lit.Raw); err == nil {
+			return v
+		}
+	case "bool":
+		return lit.Raw
+	}
+	return ""
+}
+
+// inJSOrder reports whether a JS object literal with these property names lists them in this order: JS lists
+// integer-like names (array indexes) first, ascending, then the others in order. An unknown name ("") might be
+// either, so it isn't. Duplicates are left to the literal too (Go rejects duplicate constant keys).
+func inJSOrder(names []string) bool {
+	last := int64(-1)
+	others := false
+	for _, k := range names {
+		if k == "" || k == "__proto__" {
+			return false
+		}
+		if isJSIndexKey(k) {
+			v, _ := strconv.ParseInt(k, 10, 64)
+			if others || v <= last {
+				return false
+			}
+			last = v
+		} else {
+			others = true
+		}
+	}
+	return true
+}
+
+// isJSIndexKey reports whether JS lists property name k among an object's integer keys (an array index:
+// "0", "10", not "010" or "-1").
+func isJSIndexKey(k string) bool {
+	if k == "" || len(k) > 10 || (k[0] == '0' && k != "0") {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] < '0' || k[i] > '9' {
+			return false
+		}
+	}
+	v, _ := strconv.ParseUint(k, 10, 64)
+	return v < 4294967295
 }

@@ -738,7 +738,7 @@ func (p *clientParser) parsePostfix() (cNode, error) {
 					if pkg, ok := mem.Obj.(*cIdent); ok {
 						typeName = pkg.Name + "." + mem.Prop
 					}
-					obj, err := p.parseCompositeObject(typeName, mem.Offset)
+					obj, err := p.parseCompositeObject(typeName, mem.Offset, false)
 					if err != nil {
 						return nil, err
 					}
@@ -810,7 +810,7 @@ func (p *clientParser) parsePrimary() (cNode, error) {
 	if tok.Kind == tkIdent && tok.Val == "map" && p.peekAt(1).Val == "[" {
 		p.next() // 'map'
 		mt := "map" + p.parseTypeText()
-		obj, err := p.parseCompositeObject("", tok.Offset)
+		obj, err := p.parseCompositeObject("", tok.Offset, true)
 		if obj != nil {
 			obj.MapType = mt
 		}
@@ -843,7 +843,7 @@ func (p *clientParser) parsePrimary() (cNode, error) {
 		p.next()
 		// Struct composite literal `Type{Field: val}` (only when uppercase type name followed by `{` outside if/for headers)
 		if !p.noStructLit && len(tok.Val) > 0 && tok.Val[0] >= 'A' && tok.Val[0] <= 'Z' && p.peek().Val == "{" {
-			return p.parseCompositeObject(tok.Val, tok.Offset)
+			return p.parseCompositeObject(tok.Val, tok.Offset, false)
 		}
 		return &cIdent{Name: tok.Val, Offset: tok.Offset}, nil
 	}
@@ -1043,7 +1043,9 @@ func (p *clientParser) parseCompositeArray(off int) (*cArrayLit, error) {
 	return &cArrayLit{Elems: elems, Offset: off}, nil
 }
 
-func (p *clientParser) parseCompositeObject(typeName string, off int) (*cObjectLit, error) {
+// parseCompositeObject parses the {...} of a struct or map composite literal. In a map literal (isMap) a
+// key is an expression: {k: v} uses the value of k, where in a struct literal k names a field.
+func (p *clientParser) parseCompositeObject(typeName string, off int, isMap bool) (*cObjectLit, error) {
 	if err := p.expect("{"); err != nil {
 		return nil, err
 	}
@@ -1051,7 +1053,7 @@ func (p *clientParser) parseCompositeObject(typeName string, off int) (*cObjectL
 	for p.peek().Val != "}" && p.peek().Kind != tkEOF {
 		kTok := p.peek()
 		var kv cKV
-		if kTok.Kind == tkIdent && p.peekAt(1).Val == ":" {
+		if kTok.Kind == tkIdent && p.peekAt(1).Val == ":" && !isMap {
 			p.next()
 			p.next()
 			kv.Key = kTok.Val

@@ -263,7 +263,7 @@ globalThis.fetch = async (url, opts) => {
       return {
         ok: true, status: 200,
         headers: { get: (k) => k === 'ETag' ? '"v1"' : 'application/json' },
-        json: async () => ({
+        text: async () => JSON.stringify({
           cursor: 10,
           events: [{ id: 10, channel: 'orders', event: 'change', payload: ['order-1', 'order-2'] }]
         })
@@ -273,13 +273,13 @@ globalThis.fetch = async (url, opts) => {
       return {
         ok: false, status: 304,
         headers: { get: () => '' },
-        json: async () => ({})
+        text: async () => '{}'
       };
     }
     return {
       ok: true, status: 200,
       headers: { get: () => '"v2"' },
-      json: async () => ({ cursor: 11, hub: 'http://hub.test', token: 'tok123', events: [] })
+      text: async () => JSON.stringify({ cursor: 11, hub: 'http://hub.test', token: 'tok123', events: [] })
     };
   }
   return { ok: true, status: 204, headers: { get: () => '' }, text: async () => '' };

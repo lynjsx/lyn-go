@@ -1685,6 +1685,7 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | Expecting `href={user.Website}` to accept any URL | `javascript:`, `vbscript:` and `data:` URLs render as `about:invalid#lyn-unsafe-url`; use `lyn.TrustedURL(...)` only for URLs you control. |
 | Getting a 403 from a `//lyn:route POST` endpoint called from another site | Cross-site browser calls need an `Authorization` header or an entry in `app.TrustedOrigins`. |
 | Swapping a local handler (`if n > 10 { h = reset }`) | Local handlers are compiled once, so reassigning one is a compile error: branch inside a single handler instead. |
+| Expecting `for k, v := range m` to list a map in the same order on the server and in the browser | Go's map order is random. Range over `lyn.Keys(m)` (or `slices.Sorted(maps.Keys(m))`): both sort the keys the same way in Go and in the browser. See [Maps and numbers](docs/browser-code.md#maps-and-numbers). |
 | Writing `flags & 1` in browser code and expecting JavaScript's 32-bit behaviour | Bitwise operators follow Go: 64-bit `int`, and wrap-around for `uint8`, `int32` and other sized types. |
 | Giving a page a `[]int` or struct parameter | Page parameters come from the URL path: use `string`, `int`, `int64`, `float64` or `bool`. |
 | Passing `*http.Request` or `*sql.DB` to an RPC function | Pass `ctx context.Context` as the first param and read `lyn.Request(ctx)` / `lyn.ResponseWriter(ctx)` inside the Go function. |
