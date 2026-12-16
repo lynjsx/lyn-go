@@ -42,7 +42,7 @@ func TestHardeningMapKeysGuardedAgainstPrototypePollution(t *testing.T) {
 		<p>{m[k][k2]}</p>
 	</div>
 }
-`, "__s.m[__pe.go.k(__s.k)][__pe.go.k(__s.k2)]=\"x\"", "__pe.go.has(")
+`, "__pe.go.put(__s.m[__pe.go.k(__s.k)],__pe.go.k(__s.k2),\"x\")", "__pe.go.has(")
 	if strings.Count(js, "__pe.go.k(") < 5 {
 		t.Fatalf("expected every map key read/write to be guarded:\n%s", js)
 	}
@@ -56,7 +56,7 @@ func TestHardeningMapKeysGuardedAgainstPrototypePollution(t *testing.T) {
 		<button onClick={() => { list[i] = "b"; list[0] = "c"; m["count"] = 1 }}>a</button>
 	</div>
 }
-`, "__s.list[__s.i]=\"b\"", "__s.list[0]=\"c\"", "__s.m[\"count\"]=1")
+`, "__s.list[__s.i]=\"b\"", "__s.list[0]=\"c\"", "__pe.go.put(__s.m,\"count\",1)")
 	if strings.Contains(js, "__pe.go.k(") {
 		t.Fatalf("integer/literal keys must not be wrapped:\n%s", js)
 	}

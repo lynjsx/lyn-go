@@ -1029,7 +1029,7 @@ func Demo(xs []int) lyn.Node {
 	_ = other
 	return <p>{total}/{count}/{last}/{a}/{b}/{len(keep)}</p>
 }
-`, `count=__pe.go.i64("+",count,1)`, "last=x", "[a,b]=[b,a]", "continue;", "keep[__s.n]=true")
+`, `count=__pe.go.i64("+",count,1)`, "last=x", "[a,b]=[b,a]", "continue;", "__pe.go.put(keep,__s.n,true)")
 
 	// lyn.* collection helpers and methods are typed
 	a3MustJS(t, "type T struct {\n\tN int `json:\"n\"`\n}\n\n"+`func Demo(ts []T, m map[string]T) lyn.Node {

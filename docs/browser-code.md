@@ -609,7 +609,40 @@ in Go), and a new `h := ...` in an inner scope is a different variable.
   functions accept the strings for `int`/`int64`/`uint`/`uint64` parameters. Sized types (`int32`,
   `uint8`, ...) can't exceed 2^53 and use plain JavaScript numbers.
 - Strings index and slice by **UTF-8 byte**, as in Go: `s[1]` is a byte, `s[1:3]` a byte range.
-  `for i, r := range s` yields byte offsets and runes.
+  `for i, r := range s` yields byte offsets and runes. `<`, `>`, `slices.Sort` and `lyn.Keys` order
+  strings by their bytes, as Go does (JavaScript's own order differs past U+FFFF, e.g. for emoji).
+- Maps are covered in [Maps and numbers](#maps-and-numbers) below.
+
+### Maps and numbers
+
+A Go map is a JavaScript object in the browser. What that changes, and what Lyn does about it
+(the parity test in `src/compiler/parity_test.go` runs the same Go code both ways and compares):
+
+- **Order.** Ranging over a map has no set order in Go (it changes from run to run). In the browser a
+  map keeps the order its keys were added in, and a map from the server keeps the order the server
+  wrote it in (`encoding/json` sorts a map's keys as strings: `"10"` before `"2"`), also through
+  state, copies (`maps.Clone`) and JSON sent back. Where Go has an order, the browser has the same
+  one: `lyn.Keys(m)` and `slices.Sorted(maps.Keys(m))` sort the keys (numbers by value, strings by
+  their bytes), and `class={m}` / `style={m}` write the keys sorted, as the server does. To show a
+  map in the same order on both sides, range over `lyn.Keys(m)`.
+- **Key types.** A JavaScript object's keys are strings. For a `map[int]V` (any integer type),
+  `map[float64]V` or `map[bool]V`, `for k, v := range m`, `maps.Keys` and `lyn.Keys` give keys of the
+  map's type (`k + 1` is a sum, `k == 10` is true for key `10`), and `m[k]` finds the key whichever
+  way it was written. The compiler needs to see the map's type for this: a key of a named type
+  (`type ID int`) or of a map held in an `any` stays a string. An `int64` key beyond ±2^53 is its
+  exact decimal string, like other such integers.
+- **`maps.Keys(m)` and `maps.Values(m)`** are iterators in Go; in the browser they are slices.
+  `for k := range maps.Keys(m)` gives the keys, as in Go.
+- **Numbers.** JavaScript has one number type, so a whole `float64` and an `int` are the same value:
+  `any(1) == any(1.0)` is false in Go and true in the browser. The compiler uses the static type
+  where it matters: integer `/` truncates, `float64(7) / 2` is `3.5`, and arithmetic on number
+  literals is done exactly, as Go does for constants (`0.1 + 0.2` is `0.3`). Arithmetic on named
+  constants (`const k = 0.1`, then `k + 0.2`) is done in float64, so it can differ in the last digit.
+  Markup writes a float as the server does (`1e21` as `1000000000000000000000`), but `fmt.Sprint`
+  and `%v` write a float the JavaScript way (`1000000` where Go writes `1e+06`, `1e-7` for `1e-07`):
+  use `strconv.FormatFloat` or `fmt.Sprintf("%.2f", x)` for text that must match.
+- **Big numbers from the server.** An integer beyond ±2^53 in the server's JSON arrives as its exact
+  decimal string; that also holds for a whole-number `float64` that large (`1e20`).
 
 ### Standard library and Lyn helpers in the browser
 
@@ -620,7 +653,7 @@ Only these calls have a browser version. Anything else can run only on the serve
 - **`strings`:** `ToLower`, `ToUpper`, `TrimSpace`, `Trim`, `TrimLeft`, `TrimRight`, `TrimPrefix`, `TrimSuffix`, `Contains`, `HasPrefix`, `HasSuffix`, `Index`, `LastIndex`, `Count`, `ReplaceAll`, `Replace`, `Split`, `Join`, `Fields`, `Repeat`, `EqualFold`, `Compare`.
 - **`strconv`:** `Itoa`, `Atoi`, `FormatInt`, `FormatFloat`, `FormatBool`, `ParseFloat`, `ParseInt`, `ParseBool`, `Quote`.
 - **`math`:** `Abs`, `Ceil`, `Floor`, `Round`, `Trunc`, `Min`, `Max`, `Pow`, `Sqrt`, `Mod`, `Log`, `Log10`, `Sin`, `Cos`, `Tan`.
-- **`slices`:** `Contains`, `Index`, `Clone`, `Reverse`, `Sort`, `Concat`. **`maps`:** `Keys`, `Values`, `Clone`.
+- **`slices`:** `Contains`, `Index`, `Clone`, `Reverse`, `Sort`, `Sorted`, `Collect`, `Concat`. **`maps`:** `Keys`, `Values`, `Clone`.
 - **`net/url`:** `QueryEscape`, `QueryUnescape`, `PathEscape`. **`unicode/utf8`:** `RuneCountInString`.
 - **`lyn`:** `Map`, `MapIndexed`, `If`, `Filter`, `MapSlice`, `FindOr`, `Any`, `Count`, `Sum`, `SumSlice`, `SumBy`, `Keys`, `Values`, `FormatNumber`, `Float`, `Int`, `Str`, `Substr`, `Navigate`, `PagePath`, `PageTitle`, `PageHead`, `PageRedirect`, and the z-index helpers `ZIndex`, `ZIndexNext`, `ZIndexCurrent`, `ZIndexRelease` (see [ui.md](ui.md)).
 

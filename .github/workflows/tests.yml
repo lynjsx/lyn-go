@@ -63,9 +63,10 @@ jobs:
       matrix:
         go: ['1.25.x', 'stable']
     runs-on: ubuntu-latest
+    # The Docker official images, from Amazon's public mirror: Docker Hub rate-limits the runners' anonymous pulls
     services:
       postgres:
-        image: postgres:17
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_PASSWORD: lyn
           POSTGRES_DB: lyn_it
@@ -75,7 +76,7 @@ jobs:
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 3s --health-timeout 3s --health-retries 30
       mariadb:
-        image: mariadb:lts
+        image: public.ecr.aws/docker/library/mariadb:lts
         env:
           MARIADB_ROOT_PASSWORD: lyn
           MARIADB_DATABASE: lyn_it

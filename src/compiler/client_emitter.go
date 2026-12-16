@@ -145,6 +145,8 @@ var goStdlibMap = map[string]string{
 	"slices.Reverse":  "slices_Reverse",
 	"slices.Sort":     "slices_Sort",
 	"slices.Concat":   "slices_Concat",
+	"slices.Sorted":   "slices_Sorted",
+	"slices.Collect":  "slices_Collect",
 	"maps.Keys":       "maps_Keys",
 	"maps.Values":     "maps_Values",
 	"maps.Clone":      "maps_Clone",
@@ -162,7 +164,7 @@ var goStdlibMap = map[string]string{
 	"lyn.Int":           "intval",
 	"lyn.Str":           "strval",
 	"lyn.Substr":        "substr",
-	"lyn.Keys":          "maps_Keys",
+	"lyn.Keys":          "lyn_Keys",
 	"lyn.Values":        "maps_Values",
 	"lyn.ZIndex":        "zIndex",
 	"lyn.ZIndexNext":    "zIndexNext",
@@ -863,6 +865,12 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 				args, err := c.emitArgs(n.Args)
 				if err != nil {
 					return "", err
+				}
+				// the keys of a map[int]V (...) are numbers in Go, strings in a JS object
+				if (qual == "maps.Keys" || qual == "lyn.Keys") && len(n.Args) == 1 {
+					if kind := mapKeyKind(c.typeOf(n.Args[0])); kind != "" {
+						args = append(args, strconv.Quote(kind))
+					}
 				}
 				return fmt.Sprintf("__pe.go.%s(%s)", goFn, strings.Join(args, ",")), nil
 			}

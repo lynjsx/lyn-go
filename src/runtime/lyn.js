@@ -127,8 +127,78 @@
   const BUILTIN_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype]);
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
+  // Key order. A Go map is a plain JS object in the browser, and a JS object lists its integer-like keys ('0',
+  // '10') first, in ascending order, then its other keys in the order they were added: map[string]int{"b": 1,
+  // "10": 2} would list 10 before b, and JSON.parse would reorder the keys the server sent (Go's encoding/json
+  // writes a map's keys sorted as strings: "10" before "2"). A map given an integer-like key out of JS's order
+  // carries its real order in ORDER, a Map of its keys (as strings) kept by setOwn() and delKey(), and ownKeys()
+  // lists them by it. ORDER is a non-enumerable symbol: JSON.stringify, Object.keys and spreads don't see it,
+  // which is why maps are read, copied and serialized here, with ownKeys(), go.copy() and toJson().
+  const ORDER = Symbol('lyn.order');
+  /** Whether JS files key k (a string) among an object's integer keys, ahead of the others. */
+  const isIndexKey = (k) => INDEX.test(k) && (k.length < 10 || Number(k) < 4294967295);
+  const hide = (obj, sym, value) => Object.defineProperty(obj, sym, { value, writable: true, configurable: true, enumerable: false });
+
+  /** An object's own keys (strings), in the order they were added. */
+  function ownKeys(obj) {
+    const order = obj[ORDER];
+    if (!order) return Object.keys(obj);
+    const out = [];
+    for (const k of order.keys()) if (hasOwn(obj, k)) out.push(k);
+    const all = Object.keys(obj);
+    if (all.length !== out.length) {
+      for (const k of all) if (!order.has(k)) out.push(k); // keys written past setOwn() go last
+    }
+    return out;
+  }
+
+  /** Before obj gets the new key k: records where it goes, when JS would put it elsewhere. */
+  function track(obj, k) {
+    let order = obj[ORDER];
+    if (order) {
+      order.delete(k); // one deleted past delKey(): added again, it goes last
+      order.set(k, 1);
+      return;
+    }
+    if (!isIndexKey(k)) return; // a string key goes last in JS too
+    const keys = Object.keys(obj);
+    if (keys.length === 0 || (isIndexKey(keys[keys.length - 1]) && Number(keys[keys.length - 1]) < Number(k))) {
+      if (keys.length < 8) return; // still in JS's order; past a few keys, record the order from now on (it's cheaper than looking each time)
+    }
+    order = new Map();
+    for (const x of keys) order.set(x, 1);
+    order.set(k, 1);
+    hide(obj, ORDER, order);
+  }
+
+  /** delete obj[key] on a map: the key leaves its place in the order too. */
+  function delKey(obj, key) {
+    const order = obj[ORDER];
+    if (order) order.delete(String(key));
+    return delete obj[key];
+  }
+
+  /** A new object with [key, value] pairs, in their order (a key given twice keeps its first place). */
+  function orderedObject(pairs) {
+    const out = {};
+    for (const [k, v] of pairs) setOwn(out, k, v);
+    return out;
+  }
+
+  /** v as JSON, objects' keys in their order (see ORDER). replacer as JSON.stringify's, applied first. */
+  function toJson(v, space, replacer) {
+    return JSON.stringify(v, function (k, x) {
+      if (replacer) x = replacer.call(this, k, x);
+      if (x === null || typeof x !== 'object' || Array.isArray(x)) return x;
+      const r = raw(x);
+      // JSON.stringify lists a proxy's keys from its ownKeys trap
+      return r[ORDER] ? new Proxy(r, { ownKeys: () => ownKeys(r) }) : x;
+    }, space);
+  }
+
   /** Assigns obj[key] = val as an own data property, also for key "__proto__" (never re-prototypes obj). */
   function setOwn(obj, key, val) {
+    if (typeof key !== 'symbol' && isPlainObject(obj) && !allProxies.has(obj) && !hasOwn(obj, key)) track(obj, String(key)); // (a map only)
     if (key === '__proto__') {
       Object.defineProperty(obj, key, { value: val, writable: true, enumerable: true, configurable: true });
     } else {
@@ -188,7 +258,7 @@
         },
         deleteProperty(t, key) {
           if (!Object.prototype.hasOwnProperty.call(t, key)) return true;
-          const ok = Reflect.deleteProperty(t, key);
+          const ok = Array.isArray(t) ? Reflect.deleteProperty(t, key) : delKey(t, key);
           stamp(t, proxies);
           onChange();
           return ok;
@@ -209,11 +279,28 @@
     if (v === null || v === undefined) return [];
     const r = raw(v);
     if (Array.isArray(r)) return r.slice();
-    if (isPlainObject(r)) return Object.values(r);
+    if (isPlainObject(r)) return r[ORDER] ? ownKeys(r).map((k) => r[k]) : Object.values(r);
     return [];
   }
 
-  function entriesOf(v) {
+  /**
+   * A map key as Go has it: a JS object's keys are strings, so a map[int]V, map[float64]V or map[bool]V key is
+   * turned back into its type (kind 'int', 'float' or 'bool', which the compiler passes from the map's static
+   * type). An int key beyond ±2^53 stays its exact decimal string, as other such integers do. A key go.k() kept
+   * away from the prototype ("\u0000__proto__") is the key the program wrote ("__proto__").
+   */
+  function goKey(k, kind) {
+    if (k.charCodeAt(0) === 0 && PROTO_KEYS.has(k.slice(1))) return k.slice(1); // a key go.k() guarded
+    if (kind === 'int') {
+      const n = Number(k);
+      return Number.isSafeInteger(n) || !/^-?\d+$/.test(k) ? n : k;
+    }
+    if (kind === 'float') return Number(k);
+    if (kind === 'bool') return k === 'true';
+    return k;
+  }
+
+  function entriesOf(v, kind) {
     if (v === null || v === undefined) return [];
     if (typeof v === 'string') {
       // Go ranges over a string's runes, keyed by byte offset
@@ -233,15 +320,15 @@
     }
     const r = raw(v);
     if (Array.isArray(r)) return r.map((item, i) => [i, item]);
-    if (isPlainObject(r)) return Object.entries(r);
+    if (isPlainObject(r)) return ownKeys(r).map((k) => [goKey(k, kind), r[k]]);
     return [];
   }
 
-  function keysOf(v) {
+  function keysOf(v, kind) {
     if (v === null || v === undefined) return [];
     const r = raw(v);
     if (Array.isArray(r)) return r.map((_, i) => i);
-    if (isPlainObject(r)) return Object.keys(r);
+    if (isPlainObject(r)) return ownKeys(r).map((k) => goKey(k, kind));
     return [];
   }
 
@@ -269,7 +356,11 @@
       if (typeof v === 'string') return v;
       if (v === null || v === undefined) return '';
       if (typeof v === 'boolean') return v ? 'true' : 'false';
-      if (typeof v === 'number') return String(v);
+      if (typeof v === 'number') {
+        // as the server writes a float64 (strconv.FormatFloat(v, 'f', -1, 64)): 1e21 and 1e-7 without an exponent
+        const s = String(v);
+        return s.indexOf('e') < 0 ? s : plainDigits(s);
+      }
       return String(v);
     },
     // Integers beyond ±2^53 stay exact as decimal strings (see go.i64).
@@ -328,7 +419,9 @@
       if (Array.isArray(r)) return r.map((x) => go.copy(x));
       if (isPlainObject(r)) {
         const out = {};
-        for (const k of Object.keys(r)) setOwn(out, k, go.copy(r[k]));
+        const keys = ownKeys(r);
+        if (r[ORDER]) hide(out, ORDER, new Map(keys.map((k) => [k, 1])));
+        for (const k of keys) setOwn(out, k, go.copy(r[k]));
         return out;
       }
       return r;
@@ -339,12 +432,17 @@
       return typeof key === 'string' && PROTO_KEYS.has(key) ? '\u0000' + key : key;
     },
     put(obj, key, val) {
-      if (obj && typeof obj === 'object') setOwn(obj, go.k(key), val);
+      if (obj && typeof obj === 'object') setOwn(obj, go.k(key), val); // (through state's proxy, whose set trap keeps the order)
       return val;
     },
     del(obj, key) {
-      if (obj && typeof obj === 'object') delete obj[go.k(key)];
+      if (obj && typeof obj === 'object') {
+        if (raw(obj) !== obj || Array.isArray(obj)) delete obj[go.k(key)]; // through state's proxy, which re-renders
+        else delKey(obj, go.k(key));
+      }
     },
+    /** A composite literal whose keys JS would reorder: [[key, value], ...] in source order. */
+    object: orderedObject,
     has(obj, key) {
       const r = raw(obj);
       return r !== null && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, go.k(key));
@@ -362,10 +460,46 @@
     values: valuesOf,
     entries: entriesOf,
     keys: keysOf,
+    // For the other modules: maps in insertion order (see ORDER)
+    ownKeys: (obj) => ownKeys(raw(obj)),
+    setKey: (obj, key, val) => setOwn(obj, key, val),
+    delKey: (obj, key) => (raw(obj) !== obj ? delete obj[key] : delKey(obj, key)),
+    json: toJson,
+    parseJson: (text, where) => parseJSON(text, where),
     extend(factory) {
-      Object.assign(go, factory({ go, php: go, global, raw, isPlainObject, isArrayLike, valuesOf, entriesOf, keysOf, utf8Length }));
+      Object.assign(go, factory({ go, php: go, global, raw, isPlainObject, isArrayLike, valuesOf, entriesOf, keysOf, utf8Length, ownKeys, setKey: setOwn, delKey, orderedObject, toJson, parseJson: parseJSON, goKey, ORDER, hide }));
     }
   };
+
+  /**
+   * Go's order of two strings: by their UTF-8 bytes, which is code point order. JS's < compares UTF-16 code
+   * units, which puts U+10000 and above (surrogate pairs) before U+E000..U+FFFF.
+   */
+  function byBytes(a, b) {
+    if (a === b) return 0;
+    const n = Math.min(a.length, b.length);
+    for (let i = 0; i < n; i++) {
+      let x = a.charCodeAt(i);
+      let y = b.charCodeAt(i);
+      if (x === y) continue;
+      if (x >= 0xd800) x += x <= 0xdfff ? 0x2000 : -0x800;
+      if (y >= 0xd800) y += y <= 0xdfff ? 0x2000 : -0x800;
+      return x - y;
+    }
+    return a.length - b.length;
+  }
+  go.cmpStr = (a, b) => byBytes(String(a ?? ''), String(b ?? ''));
+
+  /** A number in exponent form ("1.5e-7", "1e+21") written out in full ("0.00000015", "1000000000000000000000"). */
+  function plainDigits(s) {
+    const m = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(s);
+    if (!m) return s; // Infinity, NaN
+    const digits = m[2] + (m[3] || '');
+    const point = 1 + Number(m[4]); // how many digits come before the point
+    if (point <= 0) return m[1] + '0.' + '0'.repeat(-point) + digits;
+    if (point >= digits.length) return m[1] + digits + '0'.repeat(point - digits.length);
+    return m[1] + digits.slice(0, point) + '.' + digits.slice(point);
+  }
 
   // ---------------------------------------------------------------------------------------------
   // URL safety (mirrors lyn.SafeURL / sanitizeURLAttr in lyn/node.go)
@@ -461,8 +595,10 @@
 
     if (attrName === 'style') {
       if (val && typeof val === 'object') {
-        el.setAttribute('style', Object.entries(val)
-          .filter(([, v]) => v !== null && v !== undefined && v !== false)
+        // as lyn.formatStyle writes it: keys sorted (Go's map order is random), empty values left out
+        const r = raw(val);
+        el.setAttribute('style', Object.keys(r).sort(byBytes).map((k) => [k, r[k]])
+          .filter(([, v]) => v !== null && v !== undefined && v !== false && v !== '')
           .map(([k, v]) => k + ':' + go.strval(v)).join(';'));
       } else if (val === null || val === undefined || val === false) {
         el.removeAttribute('style');
@@ -477,7 +613,9 @@
       if (Array.isArray(val)) {
         cls = val.filter((v) => go.bool(v)).map(go.strval).join(' ');
       } else if (val && typeof val === 'object') {
-        cls = Object.entries(val).filter(([, v]) => go.bool(v)).map(([k, v]) => (/^\d+$/.test(k) ? go.strval(v) : k)).join(' ');
+        // map[string]bool: the keys whose value is true, sorted as lyn.formatClass does
+        const r = raw(val);
+        cls = Object.keys(r).filter((k) => go.bool(r[k])).sort(byBytes).join(' ');
       } else {
         cls = val === null || val === undefined || val === false ? '' : go.strval(val);
       }
@@ -592,23 +730,95 @@
   }
 
   /**
-   * JSON.parse that keeps integers beyond ±2^53 (Go int64/uint64 IDs) as their exact decimal string instead of
-   * a rounded number, where the browser exposes the source text (JSON.parse source access). Arithmetic on such
-   * values is not supported; send them back to the server as they are (it accepts integer strings).
+   * JSON.parse that keeps the order the text gives each object's keys (Go's encoding/json writes a map's keys
+   * sorted as strings, "10" before "2"; JSON.parse would list "2" first, see ORDER), and keeps integers beyond
+   * ±2^53 (Go int64/uint64 IDs) as their exact decimal string instead of a rounded number, where the browser
+   * exposes the source text (JSON.parse source access). Arithmetic on such values is not supported; send them
+   * back to the server as they are (it accepts integer strings).
    */
   let bigWarned = false;
-  function parseJSON(text, where) {
-    return JSON.parse(text, function (key, value, ctx) {
-      if (typeof value === 'number' && !Number.isSafeInteger(value) && Number.isInteger(value) &&
-          ctx && typeof ctx.source === 'string' && /^-?\d+$/.test(ctx.source)) {
-        if (!bigWarned && typeof console !== 'undefined' && console.warn) {
-          bigWarned = true;
-          console.warn('[Lyn] ' + (where || 'data') + ': integer ' + ctx.source + ' exceeds JavaScript number precision; it is kept as a string');
-        }
-        return ctx.source;
+  /** A JSON.parse reviver that keeps integers beyond ±2^53 as their decimal string (see parseJSON). */
+  const bigInts = (where) => (key, value, ctx) => {
+    if (typeof value === 'number' && !Number.isSafeInteger(value) && Number.isInteger(value) &&
+        ctx && typeof ctx.source === 'string' && /^-?\d+$/.test(ctx.source)) {
+      if (!bigWarned && typeof console !== 'undefined' && console.warn) {
+        bigWarned = true;
+        console.warn('[Lyn] ' + (where || 'data') + ': integer ' + ctx.source + ' exceeds JavaScript number precision; it is kept as a string');
       }
-      return value;
-    });
+      return ctx.source;
+    }
+    return value;
+  };
+  // Only text with 16 digits in a row can hold an integer past 2^53, and only text with a "<digits>": key a map
+  // JSON.parse would reorder: other text takes the native fast path.
+  const LONG_DIGITS = /\d{16}/;
+  const INDEX_KEY_IN_JSON = /"(?:0|[1-9]\d*)"\s*:/;
+  function parseJSON(text, where) {
+    if (typeof text !== 'string') return JSON.parse(text);
+    const reviver = LONG_DIGITS.test(text) ? bigInts(where) : undefined;
+    if (!INDEX_KEY_IN_JSON.test(text)) return JSON.parse(text, reviver);
+    return unmark(JSON.parse(markKeys(text), reviver));
+  }
+
+  /** text with a \u0000 in front of each key that is an integer or starts with \u0000 (a scan: strings are skipped whole). */
+  function markKeys(text) {
+    let out = '';
+    let last = 0;
+    let i = text.indexOf('"');
+    while (i !== -1) {
+      let j = i;
+      for (;;) {
+        j = text.indexOf('"', j + 1);
+        if (j === -1) return text; // not JSON: JSON.parse says so
+        let b = j - 1;
+        while (text.charCodeAt(b) === 92) b--;
+        if ((j - 1 - b) % 2 === 0) break; // after an even number of backslashes: the string's end
+      }
+      let k = j + 1;
+      let c = text.charCodeAt(k);
+      while (c === 32 || c === 10 || c === 13 || c === 9) c = text.charCodeAt(++k);
+      if (c === 58) { // a key
+        const f = text.charCodeAt(i + 1);
+        let mark = false;
+        if (f >= 48 && f <= 57) {
+          mark = f !== 48 || j === i + 2; // digits, without a leading 0
+          for (let p = i + 2; mark && p < j; p++) {
+            const d = text.charCodeAt(p);
+            mark = d >= 48 && d <= 57;
+          }
+        } else if (f === 92) {
+          mark = text.startsWith('\\u0000', i + 1);
+        }
+        if (mark) {
+          out += text.slice(last, i + 1) + '\\u0000';
+          last = i + 1;
+        }
+      }
+      i = text.indexOf('"', j + 1);
+    }
+    return last === 0 ? text : out + text.slice(last);
+  }
+
+  /** parseJSON()'s second step: v with its objects' marked keys unmarked, in their order. */
+  function unmark(v) {
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const x = v[i];
+        if (x !== null && typeof x === 'object') v[i] = unmark(x);
+      }
+      return v;
+    }
+    let marks = false;
+    for (const k in v) {
+      if (k.charCodeAt(0) === 0) marks = true;
+      const x = v[k];
+      if (x !== null && typeof x === 'object') v[k] = unmark(x);
+    }
+    if (!marks) return v;
+    const out = {};
+    for (const k of Object.keys(v)) setOwn(out, k.charCodeAt(0) === 0 ? k.slice(1) : k, v[k]);
+    return out;
   }
 
   function findStateScript(id) {
@@ -662,7 +872,7 @@
     let liveSpec = initial.live || null;
     if (!liveSpec && typeof rootEl.hasAttribute === 'function' && rootEl.hasAttribute('data-pe-live')) {
       try {
-        liveSpec = JSON.parse(rootEl.getAttribute('data-pe-live'));
+        liveSpec = parseJSON(rootEl.getAttribute('data-pe-live'), compName);
       } catch (err) {
         report(err, compName, 'reading data-pe-live');
       }
@@ -935,7 +1145,7 @@
     unmount,
     extend(name, factory) {
       if (modules[name]) return;
-      modules[name] = factory({ global, lyn, php: go, go, modules, report, runHandler, applyAttr, urlIsSafe, parseJSON, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
+      modules[name] = factory({ global, lyn, php: go, go, modules, report, runHandler, applyAttr, urlIsSafe, parseJSON, toJson, ownKeys, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
     },
     urlIsSafe,
     safeUrl: (u) => (urlIsSafe(String(u), false) ? String(u) : UNSAFE_URL),

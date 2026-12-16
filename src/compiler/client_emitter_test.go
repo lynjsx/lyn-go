@@ -220,12 +220,12 @@ func TestClientEmitterStatementsAndOperators(t *testing.T) {
 		"(__p.items).slice(0,2)",
 		"(__p.items).slice(1)",
 		`{"title":"hi"}`,
-		`[e.target.Title]:2`,
+		`__pe.go.object([["a",1],[__pe.go.k(e.target.Title),2]])`, // a computed key: built in the literal's order
 		`window.Title`,
 		`obj.title`,
 		`(__p.lookup["k"]??"")`,
 		`(__s.counts["k"]??0)`,
-		`__s.counts["k"] = 5`,
+		`__pe.go.put(__s.counts,"k",5)`,
 		`"sq's"`,
 		`"raw"`,
 	} {

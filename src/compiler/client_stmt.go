@@ -3,6 +3,9 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
+	"go/token"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -171,9 +174,21 @@ func (c *ClientCompileContext) emitStmt(st cNode) (string, error) {
 		if kName == "" || kName == "_" {
 			kName = "_k"
 		}
+		// maps.Keys(m) and maps.Values(m) are iterators (iter.Seq) in Go: ranging over one yields its keys or
+		// values, not an index (the browser has them as an array)
+		seq := false
+		if call, ok := n.Iter.(*cCall); ok && (vName == "" || vName == "_") {
+			if q := qualName(call.Callee); (q == "maps.Keys" || q == "maps.Values") && !c.localVars["maps"] {
+				seq = true
+			}
+		}
 		sub := c.cloneScope(c.Mode)
 		sub.NeedAsync = false
-		sub.declare(kName, typeKey(iterType))
+		if seq {
+			sub.declare(kName, typeElem(iterType))
+		} else {
+			sub.declare(kName, typeKey(iterType))
+		}
 		if vName != "" && vName != "_" {
 			sub.declare(vName, typeRangeValue(iterType))
 		}
@@ -183,10 +198,17 @@ func (c *ClientCompileContext) emitStmt(st cNode) (string, error) {
 			return "", err
 		}
 		c.absorb(sub)
-		if vName == "" || vName == "_" {
-			return fmt.Sprintf("%sfor(const [%s] of __pe.go.entries(%s)){%s}", c.mark(n.Offset), jsName(kName), iterJS, bodyJS), nil
+		if seq {
+			return fmt.Sprintf("%sfor(const %s of %s){%s}", c.mark(n.Offset), jsName(kName), iterJS, bodyJS), nil
 		}
-		return fmt.Sprintf("%sfor(const [%s,%s] of __pe.go.entries(%s)){%s}", c.mark(n.Offset), jsName(kName), jsName(vName), iterJS, bodyJS), nil
+		entries := "__pe.go.entries(" + iterJS + ")"
+		if kind := mapKeyKind(iterType); kind != "" {
+			entries = "__pe.go.entries(" + iterJS + "," + strconv.Quote(kind) + ")" // a JS object's keys are strings
+		}
+		if vName == "" || vName == "_" {
+			return fmt.Sprintf("%sfor(const [%s] of %s){%s}", c.mark(n.Offset), jsName(kName), entries, bodyJS), nil
+		}
+		return fmt.Sprintf("%sfor(const [%s,%s] of %s){%s}", c.mark(n.Offset), jsName(kName), jsName(vName), entries, bodyJS), nil
 	case *cSwitch:
 		return c.emitSwitch(n)
 	case *cMultiAssign:
@@ -519,6 +541,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		return "(" + n.Op + x + ")", nil
 
 	case *cBinary:
+		if f, ok := constFloat(n); ok {
+			return f, nil
+		}
 		l, err := c.emitNode(n.Left, false)
 		if err != nil {
 			return "", err
@@ -537,6 +562,11 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 			return fmt.Sprintf("__pe.go.i64(%q,%s,%s)", op, l, r), nil
 		}
 		switch n.Op {
+		case "<", "<=", ">", ">=":
+			// Go orders strings by their bytes; JS's < by UTF-16 code units (which differs past U+FFFF)
+			if c.typeOf(n.Left) == "string" || c.typeOf(n.Right) == "string" {
+				return fmt.Sprintf("(__pe.go.cmpStr(%s,%s) %s 0)", l, r, n.Op), nil
+			}
 		case "==":
 			return fmt.Sprintf("__pe.go.eq(%s,%s)", l, r), nil
 		case "!=":
@@ -596,13 +626,7 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		key = c.safeMapKey(n.Key, key)
 		access := fmt.Sprintf("%s[%s]", obj, key)
 		if !isLValue {
-			zero := c.inferMapZero(n.Obj)
-			if zero == "" && strings.HasPrefix(objType, "map[") {
-				if z := c.zeroJS(typeElem(objType), 0); z != "null" {
-					zero = z
-				}
-			}
-			if zero != "" {
+			if zero := c.mapZero(n.Obj); zero != "" {
 				return fmt.Sprintf("(%s??%s)", access, zero), nil
 			}
 		}
@@ -650,13 +674,16 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		return "[" + strings.Join(elems, ",") + "]", nil
 
 	case *cObjectLit:
-		parts := make([]string, len(n.Pairs))
+		// pairs as JS source; known[i] is the property name pair i makes ("" when only known at run time)
+		keys := make([]string, 0, len(n.Pairs))
+		vals := make([]string, 0, len(n.Pairs))
+		var known []string
 		given := make(map[string]bool, len(n.Pairs))
 		structType := ""
 		if n.TypeName != "" {
 			structType = c.canonHere(n.TypeName)
 		}
-		for i, kv := range n.Pairs {
+		for _, kv := range n.Pairs {
 			v, err := c.emitNode(kv.Val, false)
 			if err != nil {
 				return "", err
@@ -666,7 +693,12 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 				if err != nil {
 					return "", err
 				}
-				parts[i] = fmt.Sprintf("[%s]:%s", k, v)
+				if n.MapType != "" {
+					k = c.safeMapKey(kv.KeyEx, k) // as m[k] reads it
+				}
+				keys = append(keys, k)
+				vals = append(vals, v)
+				known = append(known, literalKeyName(kv.KeyEx))
 				continue
 			}
 			key := kv.Key
@@ -675,18 +707,43 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 					key = f.JSON
 				}
 			}
-			parts[i] = fmt.Sprintf("%s:%s", jsonKey(key), v)
+			if n.MapType != "" && (key == "__proto__" || key == "constructor" || key == "prototype") {
+				keys = append(keys, "__pe.go.k("+jsonKey(key)+")") // as m[k] reads it
+				known = append(known, "")
+			} else {
+				keys = append(keys, jsonKey(key))
+				known = append(known, key)
+			}
+			vals = append(vals, v)
 			given[key] = true
 		}
 		// Go composite literals zero the fields they omit: T{} must still have T's JSON shape.
 		if st := c.lookupStruct(structType); st != nil && n.MapType == "" {
 			for _, name := range st.Order {
 				if f := st.Fields[name]; f.JSON != "" && !f.Embedded && !given[f.JSON] && !given[name] {
-					parts = append(parts, fmt.Sprintf("%s:%s", jsonKey(f.JSON), c.zeroJS(f.Type, 1)))
+					keys = append(keys, jsonKey(f.JSON))
+					vals = append(vals, c.zeroJS(f.Type, 1))
+					known = append(known, f.JSON)
 				}
 			}
 		}
-		return "{" + strings.Join(parts, ",") + "}", nil
+		parts := make([]string, len(keys))
+		if inJSOrder(known) {
+			for i := range keys {
+				if known[i] == "" || !strings.HasPrefix(keys[i], `"`) {
+					parts[i] = fmt.Sprintf("[%s]:%s", keys[i], vals[i])
+				} else {
+					parts[i] = fmt.Sprintf("%s:%s", keys[i], vals[i])
+				}
+			}
+			return "{" + strings.Join(parts, ",") + "}", nil
+		}
+		// A JS object literal would list integer-like keys first ({"b": 1, "10": 2} loops as 10, b): build it in
+		// the literal's order (see ORDER in runtime/lyn.js)
+		for i := range keys {
+			parts[i] = fmt.Sprintf("[%s,%s]", keys[i], vals[i])
+		}
+		return "__pe.go.object([" + strings.Join(parts, ",") + "])", nil
 
 	case *cAssign:
 		valType := c.typeOf(n.Value)
@@ -715,6 +772,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		if id, ok := n.Target.(*cIdent); ok && id.Name == "_" {
 			return val, nil
 		}
+		if put, ok, err := c.mapPut(n.Target, n.Op, n.Value, val); ok || err != nil {
+			return put, err
+		}
 		target, err := c.emitNode(n.Target, true)
 		if err != nil {
 			return "", err
@@ -738,6 +798,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		return fmt.Sprintf("%s %s %s", target, n.Op, val), nil
 
 	case *cIncDec:
+		if put, ok, err := c.mapPut(n.Target, n.Op[:1]+"=", &cLit{Kind: "num", Raw: "1"}, "1"); ok || err != nil {
+			return put, err
+		}
 		target, err := c.emitNode(n.Target, true)
 		if err != nil {
 			return "", err
@@ -766,6 +829,141 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 	default:
 		return "", fmt.Errorf("unsupported expression node %T", node)
 	}
+}
+
+// constFloat folds arithmetic on number literals that makes a float (0.1 + 0.2) as Go does: exactly, rounding
+// once to float64 (0.3), where JS rounds every step (0.30000000000000004).
+func constFloat(n *cBinary) (string, bool) {
+	v, ok := constValue(n)
+	if !ok || v.Kind() != constant.Float {
+		return "", false
+	}
+	f, _ := constant.Float64Val(v)
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return "", false
+	}
+	s := strconv.FormatFloat(f, 'g', -1, 64)
+	if f < 0 || (f == 0 && math.Signbit(f)) {
+		return "(" + s + ")", true
+	}
+	return s, true
+}
+
+// constValue is the value of a constant expression made of number literals, + - * / and unary minus.
+func constValue(n cNode) (constant.Value, bool) {
+	switch x := n.(type) {
+	case *cLit:
+		if x.Kind != "num" {
+			return nil, false
+		}
+		kind := token.INT
+		if strings.ContainsAny(x.Raw, ".eEpP") && !strings.HasPrefix(x.Raw, "0x") && !strings.HasPrefix(x.Raw, "0X") {
+			kind = token.FLOAT
+		}
+		v := constant.MakeFromLiteral(x.Raw, kind, 0)
+		return v, v.Kind() != constant.Unknown
+	case *cUnary:
+		if x.Op != "-" && x.Op != "+" {
+			return nil, false
+		}
+		v, ok := constValue(x.X)
+		if !ok {
+			return nil, false
+		}
+		if x.Op == "-" {
+			v = constant.UnaryOp(token.SUB, v, 0)
+		}
+		return v, true
+	case *cBinary:
+		ops := map[string]token.Token{"+": token.ADD, "-": token.SUB, "*": token.MUL, "/": token.QUO}
+		op, ok := ops[x.Op]
+		if !ok {
+			return nil, false
+		}
+		l, ok := constValue(x.Left)
+		if !ok {
+			return nil, false
+		}
+		r, ok := constValue(x.Right)
+		if !ok || (op == token.QUO && constant.Sign(r) == 0) {
+			return nil, false
+		}
+		if op == token.QUO && l.Kind() == constant.Int && r.Kind() == constant.Int {
+			op = token.QUO_ASSIGN // integer division of untyped integer constants
+		}
+		return constant.BinaryOp(l, op, r), true
+	}
+	return nil, false
+}
+
+// mapPut compiles an assignment to a map element (m[k] = v, m[k] += v, m[k]++) as __pe.go.put(m, k, value),
+// which files a new key in insertion order (a JS object would list an integer-like key first; see ORDER in
+// runtime/lyn.js) and a compound one reads a missing key as the zero value. ok is false when target isn't a
+// map element.
+func (c *ClientCompileContext) mapPut(target cNode, op string, value cNode, val string) (string, bool, error) {
+	idx, ok := target.(*cIndex)
+	if !ok || !strings.HasPrefix(strings.TrimPrefix(c.typeOf(idx.Obj), "*"), "map[") {
+		return "", false, nil
+	}
+	obj, err := c.emitNode(idx.Obj, false)
+	if err != nil {
+		return "", false, err
+	}
+	key, err := c.emitNode(idx.Key, false)
+	if err != nil {
+		return "", false, err
+	}
+	// A compound assignment reads and writes the element, but evaluates the map, the key and the value once each:
+	// when the map or the key is more than a name, a field or a literal, they go in as arguments
+	once := op != "=" && (strings.Contains(obj, "(") || strings.Contains(key, "("))
+	outerObj, outerKey, outerVal := obj, "", val
+	if once {
+		outerKey = c.safeMapKey(idx.Key, key)
+		obj, key, val = "__m", "__k", "__v"
+	} else {
+		key = c.safeMapKey(idx.Key, key)
+	}
+	rhs := val
+	if op != "=" {
+		cur := fmt.Sprintf("%s[%s]", obj, key) // m[k], or its zero value when missing
+		if zero := c.mapZero(idx.Obj); zero != "" {
+			cur = fmt.Sprintf("(%s??%s)", cur, zero)
+		}
+		o := strings.TrimSuffix(op, "=")
+		switch {
+		case bitwiseOps[o]:
+			rhs = fmt.Sprintf("__pe.go.bit(%q,%s,%s,%q)", o, cur, val, c.bitType(o, target, value))
+		default:
+			if i64, ok := c.int64Op(o, target, value); ok {
+				rhs = fmt.Sprintf("__pe.go.i64(%q,%s,%s)", i64, cur, val)
+			} else if o == "+" {
+				rhs = fmt.Sprintf("__pe.go.add(%s,%s)", cur, val)
+			} else if o == "/" && c.isIntDivision(target, value) {
+				rhs = fmt.Sprintf("__pe.go.idiv(%s,%s)", cur, val)
+			} else {
+				rhs = fmt.Sprintf("(%s%s%s)", cur, o, val)
+			}
+		}
+	}
+	put := fmt.Sprintf("__pe.go.put(%s,%s,%s)", obj, key, rhs)
+	if once {
+		put = fmt.Sprintf("((__m,__k,__v)=>%s)(%s,%s,%s)", put, outerObj, outerKey, outerVal)
+	}
+	return put, true, nil
+}
+
+// mapZero is the JS zero value m[k] reads as when the map expression obj has no such key, "" when the compiler
+// can't tell (or it is nil).
+func (c *ClientCompileContext) mapZero(obj cNode) string {
+	if zero := c.inferMapZero(obj); zero != "" {
+		return zero
+	}
+	if t := c.typeOf(obj); strings.HasPrefix(t, "map[") {
+		if z := c.zeroJS(typeElem(t), 0); z != "null" {
+			return z
+		}
+	}
+	return ""
 }
 
 // emitFuncLit compiles a nested func literal / arrow; hints give canonical types for untyped params.
