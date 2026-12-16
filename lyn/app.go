@@ -59,9 +59,11 @@ type App struct {
 	SPA        bool
 	Hot        bool
 	Debug      bool
-	NonceFunc  func(r *http.Request) string
-	Studio     http.Handler
-	HMR        http.Handler
+	NonceFunc   func(r *http.Request) string
+	Studio      http.Handler
+	Admin       http.Handler
+	AdminPrefix string
+	HMR         http.Handler
 	Broadcast  http.Handler
 	Live       http.Handler
 	OnRequest  ProfilerHook
@@ -269,6 +271,19 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 4b. Lyn Application Admin Console (`/_lyn/admin` or custom AdminPrefix)
+	if a.Admin != nil {
+		adminPrefix := a.AdminPrefix
+		if adminPrefix == "" {
+			adminPrefix = "/_lyn/admin"
+		}
+		if p == adminPrefix || strings.HasPrefix(p, adminPrefix+"/") {
+			kind = "admin"
+			a.Admin.ServeHTTP(sr, r)
+			return
+		}
+	}
+
 	// 5. Static files in public/
 	if a.servePublicFile(sr, r) {
 		kind = "static"
@@ -325,6 +340,21 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 
 	if matched && a.Enforcer != nil {
 		if err := a.Enforcer.Enforce(sr, r, route.Component, route.Auth, route.RateLimit, route.Middleware); err != nil {
+			status, msg := errorStatusAndMessage(err, a.Debug)
+			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
+				http.Redirect(sr, r, route.Auth.Redirect, http.StatusFound)
+				return
+			}
+			if acceptsHTML(r.Header.Get("Accept")) {
+				writeHTMLError(sr, status, msg)
+				return
+			}
+			writeEndpointError(sr, err, a.Debug)
+			return
+		}
+	}
+	if matched && len(route.Permissions) > 0 {
+		if err := EnforcePermissions(sr, r, route.Component, route.Permissions); err != nil {
 			status, msg := errorStatusAndMessage(err, a.Debug)
 			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
 				http.Redirect(sr, r, route.Auth.Redirect, http.StatusFound)

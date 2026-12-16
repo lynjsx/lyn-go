@@ -740,6 +740,8 @@ func (c *ClientCompileContext) callType(x *cCall) string {
 		return t
 	}
 	switch q {
+	case "isAllowed", "is_allowed", "lyn.IsAllowed", "auth.IsAllowed":
+		return "bool"
 	case "lyn.Filter", "slices.Clone", "slices.Reverse", "slices.Concat":
 		if len(x.Args) > 0 {
 			return c.typeOf(x.Args[0])

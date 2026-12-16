@@ -1,5 +1,6 @@
-# Lyn-Go
+# Lyn Go (.lyng · v0.2.1)
 
+> Version: v0.2.1 · Canonical: https://lynjsx.com/go/llms.txt · Pinned: https://lynjsx.com/go/v0.2.1/llms.txt
 > Interactive web apps in plain Go with JSX in `.lyng` files. Components are Go functions returning `lyn.Node`; plain/server functions return any other type. The server renders HTML with full Go static typing; reactive expressions/handlers compile to small JavaScript on top of an embedded 3.9 KB gzipped runtime; Go functions called from event handlers become typed RPC endpoints at `POST /_lyn/rpc`. Zero external Go dependencies; Node.js is not required.
 
 ## Verification Loop
@@ -78,6 +79,8 @@ func Index() lyn.Node {
   - `//lyn:route /products/{sku}` (page route) or `//lyn:route POST /api/orders` (JSON or multipart endpoint)
   - `//lyn:service <name>` (assign server RPC function to a split microservice group)
   - `//lyn:auth [ability] [redirect=/login]`
+  - `//lyn:permission <key> [label="..."] [group="..."] [fallback="..."]` (Granular RBAC Permission Object on endpoints, RPCs, or components; also `<div permission="key">`, `<Comp permission="key" />`, and `isAllowed("key")` / `is_allowed("key")` in SSR & reactive browser JS via `<meta name="lyn-permissions">`, stripping `permission=` from DOM HTML)
+  - `//lyn:admin group=<Tab> type=<stats|table|chart|log|detail|form|import|action|custom> [title="..."] [columns=a,b] [confirm="..."] [danger=true]` (exposes endpoints, public RPCs, or admin-only `.lyng` functions in `/_lyn/admin`)
   - `//lyn:ratelimit <max> <decay> [key=name]`
   - `//lyn:middleware Name1,Name2`
 - **File Uploads (`*lyn.UploadedFile`)**: Add a `file *lyn.UploadedFile` parameter on any `//lyn:route POST|PUT|PATCH` endpoint (or call `lyn.UploadedFileFromContext(ctx, "file")`). Validate with `file.Validate(lyn.UploadRules{MaxBytes, AllowedMIMEs, AllowedExtensions})` (returns HTTP 422 on failure); inspect with `file.Name`, `file.MIME`, `file.Size`, `file.Extension()`, `file.Hash()`. Read content with `file.Open()` (`multipart.File`), `file.Bytes()` or `file.SaveTo(path)`, never `file.Data` alone: files over `app.UploadMemoryLimit` (default 8 MiB per file, `lyn.DefaultUploadMemoryLimit`; negative = always on disk) stay in a temp file with `Data == nil`, deleted when the request ends.
@@ -93,6 +96,7 @@ func Index() lyn.Node {
 - **URLs**: `href`/`src`/`action`/… values with `javascript:`, `vbscript:` or `data:` (except `data:image/*` on `src`/`poster`/`srcset`) render as `about:invalid#lyn-unsafe-url`, both in SSR and in the browser. Use `lyn.TrustedURL(...)` only for intentional cases; check with `lyn.SafeURL(s)`.
 - **Panics**: `app.OnPanic` (e.g. `dev.PanicHook`) only runs when `app.Debug` or `app.Hot`; otherwise clients get a plain 500.
 - **Studio**: `dev.NewStudio(".", app)` is a no-op unless `app.Hot`/`app.Debug` or `LYN_STUDIO=1`; it only serves loopback clients with a loopback `Host` (`LYN_STUDIO_HOSTS` adds names) and its API needs the `X-Lyn-Studio: 1` header.
+- **Admin Console (`/_lyn/admin`) & Granular RBAC**: `dev.NewAdmin(".", app, opts)` / `dev.MustNewAdmin(...)` works in both dev and production (auto-mounted on localhost under `lyn serve` / `dev.NewStudio` with an `Admin` link in Studio's topbar). Fails closed in `APP_ENV=production` unless `Ability`, `Authenticate`, `Guard`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is set. Built-in rate-limited login (`/_lyn/admin/login`, 10/60s per IP) plus Localhost Dev Quick Admin Sign-In (`POST /_lyn/admin/api/dev-login`, dev + admin roles only). Every `/_lyn/admin/api/*` call requires `X-Lyn-Admin: 1`, same-origin `Origin`/`Sec-Fetch-Site`, allow-listed `Host` (`AllowedHosts`/`LYN_ADMIN_HOSTS`), strips CORS, and sets `X-Frame-Options: DENY` + `frame-ancestors 'none'`. Register groups/callables with `lyn.AdminGroup(...)` and `lyn.AdminRegister(...)`; manage Roles, User Groups, Permission Objects (`*`, `prefix.*`, `prefix:*`, `a|b`), and live access inspection under `/_lyn/admin#rbac/roles` (`auth.DefaultPermissions` persists to 7 `lyn_*` SQL tables or falls back in-memory; `auth.Manager.Can` delegates to `auth.DefaultPermissions.Allowed`).
 - **Auth**: tokens are type-tagged and domain-separated; with a `Provider` the user is re-loaded on every request; `RevokeUserTokens(id)` invalidates tokens and sessions; OAuth users should be keyed by `profile.Key()` (`github:123`) and linked by email only when `profile.EmailVerified`.
 - **Validation** fails closed: unknown rules return `*validate.RuleError` (HTTP 500), `Struct` recurses into nested structs, `min`/`max` compare numbers when `numeric`/`int` is present.
 - **Storage** keys containing `..`, `.`, `\`, `?`, `#` or control characters return `storage.ErrInvalidPath`.
@@ -116,7 +120,7 @@ Full-stack battery packages (zero external Go deps) follow the import path patte
 - [Language Server (LSP)](docs/lsp.md): `github.com/lynjsx/lyn-go/src/lsp` — `lyn lsp` (LSP 3.17 stdio) capabilities and Neovim/Zed/Helix/VS Code configs
 - [Config](docs/config.md): `github.com/lynjsx/lyn-go/src/config` — `.env` loading and dot-notation config
 - [Validation](docs/validate.md): `github.com/lynjsx/lyn-go/src/validate` — struct tags, map rules, HTTP 422 `ValidationError`
-- [Auth](docs/auth.md): `github.com/lynjsx/lyn-go/src/auth` — sessions (`Lookup`/`PruneExpired`), PBKDF2, HMAC tokens, OAuth 2.0 PKCE S256, gates, CSRF, per-session impersonation, rate limiting, CORS
+- [Auth](docs/auth.md): `github.com/lynjsx/lyn-go/src/auth` — sessions (`Lookup`/`PruneExpired`), PBKDF2, HMAC tokens, OAuth 2.0 PKCE S256, gates, Granular RBAC (`auth.DefaultPermissions`, `DefinePermission`, `CreateRole`, `CreateUserGroup`, `PermissionsAllowed`, `InspectUser`), CSRF, per-session impersonation, rate limiting, CORS
 - [Database](docs/db.md): `github.com/lynjsx/lyn-go/src/db` — SQLite/Postgres/MySQL/SQL Server (`sqlsrv`), lazy `Register`, `EnableWAL`, `LockForUpdate`, `Upsert`, read/write hooks, `Repo[T]`, eager loaders, migrations, seeders
 - [Cache](docs/cache.md): `github.com/lynjsx/lyn-go/src/cache` — Memory (`PutTagged`/`FlushTag`), SQL Database, pure-Go RESP2 Redis, `Remember[T]`
 - [Storage & Uploads](docs/storage.md): `github.com/lynjsx/lyn-go/src/storage` + `*lyn.UploadedFile` — Local, Memory/Fake, pure-Go SigV4 S3 (`PresignedURL`, `PutWithMeta`), `TemporaryURL`, multipart uploads & progress
@@ -133,3 +137,4 @@ Full-stack battery packages (zero external Go deps) follow the import path patte
 - [UI Kit guide](docs/ui-kit.md): per-component usage, props and customization for the five `lyn ui:add` components
 - [Testing](docs/lyntest.md): `github.com/lynjsx/lyn-go/src/lyntest` — feature HTTP/RPC/multipart/live test client, pure-Go `BrowserSession` (`c.Browser`), `FakeAll`, `RefreshDatabase`
 - [Dev & Studio](docs/dev.md): `github.com/lynjsx/lyn-go/src/dev` — HMR SSE hub, split dev server, profiler, `app.OnPanic`, Lyn Studio (`/_lyn/studio`, Queue Progress & `/_lyn/studio/api/live`)
+- [Admin Console (/_lyn/admin) & Granular RBAC](docs/admin.md): `github.com/lynjsx/lyn-go/src/dev` + `src/auth` — `dev.NewAdmin`/`MustNewAdmin`, `//lyn:admin`, `lyn.AdminGroup`/`AdminRegister`, 9 typed renderers (including CSV Import/Export), built-in login + localhost Quick Sign-In, fixed 9-guide Docs dock, Permission Objects (`<div permission="key">`, `//lyn:permission`, `isAllowed`/`is_allowed`), Roles, User Groups, and Effective Access Inspector

@@ -62,7 +62,8 @@ After that, pick features as you need them from the table below.
 | Store and query data in SQLite, Postgres or MySQL | [db.md](db.md) |
 | Check form input and show errors | [validate.md](validate.md) |
 | Read settings and secrets from `.env` | [config.md](config.md) |
-| Add login, roles, OAuth (GitHub/Google) or API tokens | [auth.md](auth.md) |
+| Add login, roles, granular permissions, OAuth (GitHub/Google) or API tokens | [auth.md](auth.md), [admin.md](admin.md) |
+| Build an Application Admin Console (`/_lyn/admin`), CSV import/export, and Roles/User Groups RBAC | [admin.md](admin.md) |
 | Make a slow page fast by remembering results | [cache.md](cache.md) |
 | Send emails | [mail.md](mail.md) |
 | Notify users by email, in-app or webhook | [notify.md](notify.md) |
@@ -84,7 +85,7 @@ After that, pick features as you need them from the table below.
 
 **Server and data:** [db.md](db.md) · [validate.md](validate.md) · [config.md](config.md) · [cache.md](cache.md) · [storage.md](storage.md)
 
-**Users and messages:** [auth.md](auth.md) · [mail.md](mail.md) · [notify.md](notify.md)
+**Users, admin and messages:** [auth.md](auth.md) · [admin.md](admin.md) (Application Admin Console `/_lyn/admin` & Granular RBAC) · [mail.md](mail.md) · [notify.md](notify.md)
 
 **Background and realtime:** [queue.md](queue.md) · [schedule.md](schedule.md) · [workflow.md](workflow.md) · [events.md](events.md) · [broadcast.md](broadcast.md)
 

@@ -26,11 +26,12 @@ type PageRoute struct {
 	SourceFile string                                                     `json:"sourceFile,omitempty"`
 	Pattern    string                                                     `json:"pattern"`
 	Params     []ParamMeta                                                `json:"params,omitempty"`
-	Layouts    []string                                                   `json:"layouts,omitempty"` // outermost -> innermost
-	Auth       *AuthMeta                                                  `json:"auth,omitempty"`
-	RateLimit  *RateLimitMeta                                             `json:"rateLimit,omitempty"`
-	Middleware []string                                                   `json:"middleware,omitempty"`
-	Render     func(rc *RenderContext, pathParams map[string]string) Node `json:"-"`
+	Layouts     []string                                                   `json:"layouts,omitempty"` // outermost -> innermost
+	Auth        *AuthMeta                                                  `json:"auth,omitempty"`
+	Permissions []PermissionMeta                                           `json:"permissions,omitempty"`
+	RateLimit   *RateLimitMeta                                             `json:"rateLimit,omitempty"`
+	Middleware  []string                                                   `json:"middleware,omitempty"`
+	Render      func(rc *RenderContext, pathParams map[string]string) Node `json:"-"`
 }
 
 // Response lets JSON endpoints return custom HTTP status codes, headers, and bodies.
@@ -62,15 +63,18 @@ func NoContentResponse() *Response {
 
 // EndpointRoute maps an HTTP method + URL pattern to a Go JSON endpoint function.
 type EndpointRoute struct {
-	Name       string                                                                                              `json:"name"`
-	SourceFile string                                                                                              `json:"sourceFile,omitempty"`
-	Method     string                                                                                              `json:"method"`
-	Pattern    string                                                                                              `json:"pattern"`
-	Params     []ParamMeta                                                                                         `json:"params,omitempty"`
-	Auth       *AuthMeta                                                                                           `json:"auth,omitempty"`
-	RateLimit  *RateLimitMeta                                                                                      `json:"rateLimit,omitempty"`
-	Middleware []string                                                                                            `json:"middleware,omitempty"`
-	Handle     func(ctx context.Context, pathParams map[string]string, query url.Values, body []byte) (any, error) `json:"-"`
+	Name        string                                                                                              `json:"name"`
+	SourceFile  string                                                                                              `json:"sourceFile,omitempty"`
+	Description string                                                                                              `json:"description,omitempty"`
+	Method      string                                                                                              `json:"method"`
+	Pattern     string                                                                                              `json:"pattern"`
+	Params      []ParamMeta                                                                                         `json:"params,omitempty"`
+	Auth        *AuthMeta                                                                                           `json:"auth,omitempty"`
+	Permissions []PermissionMeta                                                                                    `json:"permissions,omitempty"`
+	Admin       *AdminMeta                                                                                          `json:"admin,omitempty"`
+	RateLimit   *RateLimitMeta                                                                                      `json:"rateLimit,omitempty"`
+	Middleware  []string                                                                                            `json:"middleware,omitempty"`
+	Handle      func(ctx context.Context, pathParams map[string]string, query url.Values, body []byte) (any, error) `json:"-"`
 }
 
 // RouteTable stores all registered pages, layouts, NotFound handler, and JSON endpoints.
@@ -382,6 +386,15 @@ func (rt *RouteTable) RenderPage(route *PageRoute, pathParams map[string]string,
 	head.WriteString(fmt.Sprintf(`<meta name="lyn-layouts" content="%s">`, EscapeAttr(strings.Join(layoutNames, ","))))
 	head.WriteString(fmt.Sprintf(`<meta name="lyn-version" content="%s">`, EscapeAttr(rt.Version())))
 	head.WriteString(`<meta name="lyn-rpc" content="/_lyn/rpc">`)
+	if PermissionsActive() || session.HasPermissions() {
+		perms := EffectivePermissions(session.Ctx)
+		if perms == nil {
+			perms = []string{}
+		}
+		if b, err := json.Marshal(perms); err == nil {
+			head.WriteString(fmt.Sprintf(`<meta name="lyn-permissions" content="%s">`, EscapeAttr(string(b))))
+		}
+	}
 	if hot {
 		head.WriteString(`<meta name="lyn-hmr" content="/_lyn/hmr">`)
 	}
@@ -451,6 +464,12 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 
 	if opts.Enforcer != nil {
 		if err := opts.Enforcer.Enforce(w, r, ep.Name, ep.Auth, ep.RateLimit, ep.Middleware); err != nil {
+			writeEndpointError(w, err, debug)
+			return
+		}
+	}
+	if len(ep.Permissions) > 0 {
+		if err := EnforcePermissions(w, r, ep.Name, ep.Permissions); err != nil {
 			writeEndpointError(w, err, debug)
 			return
 		}

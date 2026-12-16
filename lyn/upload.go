@@ -486,3 +486,29 @@ func UploadedFileFromContext(ctx context.Context, field string) (*UploadedFile, 
 	}
 	return list[0], true
 }
+
+// FormValueFromContext reads a multipart/form-data text field from the active request bound to ctx,
+// ensuring lazy multipart parsing has completed first.
+func FormValueFromContext(ctx context.Context, field string) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	if l, ok := ctx.Value(uploadCtxKey{}).(*lazyUploads); ok && l != nil {
+		_ = l.get()
+	}
+	r := Request(ctx)
+	if r == nil {
+		return "", false
+	}
+	if r.MultipartForm != nil {
+		if vals, ok := r.MultipartForm.Value[field]; ok && len(vals) > 0 {
+			return vals[0], true
+		}
+	}
+	if r.Form != nil {
+		if vals, ok := r.Form[field]; ok && len(vals) > 0 {
+			return vals[0], true
+		}
+	}
+	return "", false
+}

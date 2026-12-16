@@ -54,6 +54,27 @@
     return global.__lynZ;
   }
 
+  function permList() {
+    if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      const meta = document.querySelector('meta[name="lyn-permissions"]');
+      const raw = meta ? (meta.getAttribute('content') || '') : '';
+      if (global.__lyn_perm_raw === raw && Array.isArray(global.__lyn_perm_cache)) {
+        return global.__lyn_perm_cache;
+      }
+      global.__lyn_perm_raw = raw;
+      try {
+        const parsed = raw ? JSON.parse(raw) : [];
+        global.__lyn_perm_cache = Array.isArray(parsed) ? parsed : [];
+        return global.__lyn_perm_cache;
+      } catch (_) {
+        global.__lyn_perm_cache = [];
+        return [];
+      }
+    }
+    return [];
+  }
+
   return {
     // --- Go builtins
     len(v) {
@@ -454,6 +475,27 @@
       if (idx === -1) return false;
       stack.splice(idx, 1);
       return true;
+    },
+
+    // --- Granular RBAC permissions
+    is_allowed(perm) {
+      const wanted = String(perm ?? '').split(/[|,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+      if (wanted.length === 0) return false;
+      const grants = permList();
+      if (!grants || grants.length === 0) return false;
+      for (const needle of wanted) {
+        for (const rawGrant of grants) {
+          const g = String(rawGrant ?? '').trim().toLowerCase();
+          if (!g) continue;
+          if (g === '*' || g === needle) return true;
+          if (g.endsWith('.*') && needle.startsWith(g.slice(0, -1))) return true;
+          if (g.endsWith(':*') && needle.startsWith(g.slice(0, -1))) return true;
+        }
+      }
+      return false;
+    },
+    isAllowed(perm) {
+      return go.is_allowed(perm);
     }
   };
 });

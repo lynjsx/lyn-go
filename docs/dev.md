@@ -29,6 +29,7 @@ lyn serve
 ```text
 2026/12/16 12:35:52 Lyn listening on http://127.0.0.1:61004
 2026/12/16 12:35:52 Lyn dev server running at http://127.0.0.1:8080 (Studio: http://127.0.0.1:8080/_lyn/studio)
+2026/12/16 12:35:52 Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin
 ```
 
 Open `http://127.0.0.1:8080/hello/Ada`. The first line is your app itself, on a random port; the dev server on port 8080 sits in front of it and passes requests through. Always use the 8080 address. If port 8080 is taken, pick another one: `lyn serve --port=3000`.
@@ -42,7 +43,7 @@ Open `http://127.0.0.1:8080/hello/Ada`. The first line is your app itself, on a 
 
 The browser tab now shows `Hi, Ada!` without a reload. Change it back.
 
-**Step 3. Open Studio.** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Auth & Middleware, Database, Live Hub, Jobs & Queue, Profiler and Diagnostics. Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
+**Step 3. Open Studio (and jump to Admin).** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Auth & Middleware, Database, Live Hub, Jobs & Queue, Profiler and Diagnostics, plus an `Admin ↗` button in the topbar that opens the built-in Application Admin Console at `/_lyn/admin` (see [admin.md](admin.md)). Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
 
 **Step 4. Cause an error and read it.** In `Greeting`, replace `return "Hello, " + name + "!"` with `return 42` and save. The terminal prints:
 
@@ -461,7 +462,9 @@ type ServeOptions struct {
 }
 
 func Serve(ctx context.Context, opts ServeOptions) error
-func NewStudio(rootDir string, app *lyn.App) *Studio       // disabled no-op outside Hot/Debug (or LYN_STUDIO=0)
+func NewStudio(rootDir string, app *lyn.App) *Studio       // disabled no-op outside Hot/Debug (or LYN_STUDIO=0); auto-mounts /_lyn/admin in local dev
+func NewAdmin(rootDir string, app *lyn.App, opts ...AdminOptions) (*Admin, error) // mounts /_lyn/admin (dev + production; fail-closed in production)
+func MustNewAdmin(rootDir string, app *lyn.App, opts ...AdminOptions) *Admin
 func StudioEnabled(app *lyn.App) bool
 func (s *Studio) Enabled() bool
 func (s *Studio) Close()                                     // detach the SQL profiler hook
@@ -498,6 +501,12 @@ If you only want the rich `.lyng`-mapped panic error page without mounting Lyn S
 ```go
 app.OnPanic = dev.PanicHook(rootDir)
 ```
+
+### Application Admin Console (`/_lyn/admin`)
+
+When `dev.NewStudio(".", app)` runs in local development (`app.Hot` or `app.Debug` outside `APP_ENV=production`) and `app.Admin` is not already configured, Studio automatically mounts the built-in **Application Admin Console** at `/_lyn/admin` (with `AllowLoopbackDev: true`) and displays an `Admin ↗` button in the Studio topbar linking directly to it.
+
+Unlike Studio (which is strictly development-only and loopback-only), `/_lyn/admin` is built for **both development and production** — providing 9 typed endpoint/RPC renderers, CSV import & export, built-in rate-limited Login + Localhost Dev Quick Admin Picker, SVG-only icons, a fixed 9-guide Docs dock, and a Granular RBAC **Access Control** tab (`/_lyn/admin#rbac/roles`). For production deployments or custom options, mount it explicitly with `dev.NewAdmin` or `dev.MustNewAdmin` (fail-closed in production unless `Ability`, `Authenticate`, `Guard`, or `LYN_ADMIN_PASSWORD*` is set). See [admin.md](admin.md) for the complete reference.
 
 `app.OnPanic` (for example `dev.PanicHook`) only runs when `app.Debug` or `app.Hot` is set; `lyn.App` enforces that. Even then, the detailed page (panic message, stack trace, redacted headers, SQL log) is rendered only for local developer requests (`dev.IsLocalDevRequest`); other clients get a generic `500` and the details go to the server log. Sensitive headers (anything containing `auth`, `cookie`, `token`, `secret`, `key`, `password`, `session`, `csrf`, `xsrf`, `signature`, `credential`, ...) and sensitive query parameters (`token`, `key`, `secret`, `password`, `signature`, `code`, `state`, `otp`, `nonce`, ...) are masked.
 

@@ -165,6 +165,7 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 	}()
 
 	log.Printf("Lyn dev server running at http://%s (Studio: http://%s/_lyn/studio)", addr, addr)
+	log.Printf("Lyn Admin UI:  http://%s/_lyn/admin", addr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}

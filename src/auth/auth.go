@@ -458,7 +458,7 @@ func (m *Manager) Can(u *User, ability string) bool {
 			return true
 		}
 	}
-	return false
+	return DefaultPermissions.Allowed(ability, u)
 }
 
 // Impersonate sets a process-wide impersonated user.

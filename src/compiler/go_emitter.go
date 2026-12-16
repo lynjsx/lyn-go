@@ -90,6 +90,7 @@ func compileUnit(unit *SourceUnit, symbols SymbolLookup, extraRPCFuncs map[strin
 		res:           res,
 		extraRPCFuncs: extraRPCFuncs,
 		ownRPCFuncs:   make(map[string]*FuncInfo),
+		ownAdminFuncs: make(map[string]*FuncInfo),
 	}
 
 	goCode, err := e.emit()
@@ -109,14 +110,16 @@ func compileUnit(unit *SourceUnit, symbols SymbolLookup, extraRPCFuncs map[strin
 }
 
 type goFileEmitter struct {
-	unit          *SourceUnit
-	symbols       SymbolLookup
-	res           *CompiledFile
-	extraRPCFuncs map[string]bool
-	ownRPCFuncs   map[string]*FuncInfo
-	needContext   bool
-	needJSON      bool
-	needLyn       bool
+	unit           *SourceUnit
+	symbols        SymbolLookup
+	res            *CompiledFile
+	extraRPCFuncs  map[string]bool
+	ownRPCFuncs    map[string]*FuncInfo
+	ownAdminFuncs  map[string]*FuncInfo
+	ownPermissions []lyn.PermissionMeta
+	needContext    bool
+	needJSON       bool
+	needLyn        bool
 }
 
 type compEmitState struct {
@@ -226,7 +229,36 @@ func (e *goFileEmitter) emit() (string, error) {
 		}
 	}
 
-	// Emit init() if we have interactive components or server RPC functions
+	// Register admin-only `.lyng` functions (annotated //lyn:admin without //lyn:route and without browser callers)
+	for _, fn := range e.unit.Functions {
+		if fn.Directives.Admin != nil && !fn.Directives.Admin.Hidden && fn.Directives.Route == "" {
+			if _, isPublicRPC := e.ownRPCFuncs[fn.FQN]; !isPublicRPC {
+				e.ownAdminFuncs[fn.FQN] = fn
+			}
+		}
+	}
+
+	// Collect compiled //lyn:permission declarations from components & functions for init() registration
+	for _, c := range e.unit.Components {
+		for _, p := range c.Directives.Permissions {
+			cp := p
+			cp.SourceFile = c.File
+			cp.Component = c.Name
+			cp.Kind = "component_attr"
+			e.ownPermissions = append(e.ownPermissions, cp)
+		}
+	}
+	for _, fn := range e.unit.Functions {
+		for _, p := range fn.Directives.Permissions {
+			cp := p
+			cp.SourceFile = fn.File
+			cp.Component = fn.Name
+			cp.Kind = "function_attr"
+			e.ownPermissions = append(e.ownPermissions, cp)
+		}
+	}
+
+	// Emit init() if we have interactive components, server RPCs, admin-only functions, or permissions
 	initCode := e.emitInit()
 	if initCode != "" {
 		declsBuf.WriteString(genLineMarker + "\n")
@@ -553,6 +585,16 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 	// Internal RenderContext-aware implementation
 	out.WriteString(fmt.Sprintf("%sfunc %s__lyn(%s) lyn.Node {\n", fnMark, comp.Name, internalParams))
 	out.WriteString("\t" + fnMark + "_ = __lyn\n")
+	for _, perm := range comp.Directives.Permissions {
+		if !perm.Enforce || perm.Key == "" {
+			continue
+		}
+		if perm.Fallback != "" {
+			out.WriteString(fmt.Sprintf("\tif !__lyn.IsAllowed(%q) {\n\t\treturn lyn.RawHTML(%q)\n\t}\n", perm.Key, perm.Fallback))
+		} else {
+			out.WriteString(fmt.Sprintf("\tif !__lyn.IsAllowed(%q) {\n\t\treturn nil\n\t}\n", perm.Key))
+		}
+	}
 	if st.isIsland {
 		out.WriteString(fmt.Sprintf("\t%s__lyn = __lyn.BeginIsland(%q)\n", fnMark, comp.FQN))
 	}
@@ -582,10 +624,15 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 
 	// HTML Element
 	var attrsGo []string
+	var permAttr *JsxAttributeNode
 	needsElID := false
 
 	// First scan attributes to see if this element has reactive attrs or inline events
 	for _, a := range el.Attrs {
+		if a.Name == "permission" {
+			permAttr = a
+			continue
+		}
 		if domEv, isEv := isEventAttr(a.Name); isEv {
 			if a.Kind != JsxAttrExpr {
 				return "", NewError(e.unit.File, e.unit.Original, a.Offset, fmt.Sprintf("%s expects an expression handler", a.Name))
@@ -677,10 +724,30 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 	if len(attrsGo) > 0 {
 		attrSlice = "[]lyn.Attr{" + strings.Join(attrsGo, ", ") + "}"
 	}
+	var elGo string
 	if len(childExprs) == 0 {
-		return fmt.Sprintf("lyn.Element(%q, %s)", el.Tag, attrSlice), nil
+		elGo = fmt.Sprintf("lyn.Element(%q, %s)", el.Tag, attrSlice)
+	} else {
+		elGo = fmt.Sprintf("lyn.Element(%q, %s, %s)", el.Tag, attrSlice, strings.Join(childExprs, ", "))
 	}
-	return fmt.Sprintf("lyn.Element(%q, %s, %s)", el.Tag, attrSlice, strings.Join(childExprs, ", ")), nil
+	if permAttr != nil {
+		guarded, err := e.wrapWithPermissionGuard(elGo, permAttr, st)
+		if err != nil {
+			return "", err
+		}
+		if permAttr.Kind == JsxAttrExpr && !st.inReactiveBlock && st.comp != nil && st.client != nil && ExprHasReactivity(permAttr.Value, st.comp) {
+			jsExpr, err := st.client.EmitBrowserJSX(el)
+			if err != nil {
+				return "", err
+			}
+			slot := st.nextBlkSlot
+			st.nextBlkSlot++
+			st.bindings.Blocks[slot] = jsExpr
+			return fmt.Sprintf("__lyn.ReactiveBlock(%d, %s)", slot, guarded), nil
+		}
+		return guarded, nil
+	}
+	return elGo, nil
 }
 
 func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitState) ([]string, error) {
@@ -796,9 +863,14 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 	}
 
 	// Build prop map from JSX attributes
+	var permAttr *JsxAttributeNode
 	passed := make(map[string]*JsxAttributeNode, len(el.Attrs))
 	for _, a := range el.Attrs {
 		if a.Name == "key" {
+			continue
+		}
+		if a.Name == "permission" {
+			permAttr = a
 			continue
 		}
 		passed[a.Name] = a
@@ -813,7 +885,7 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 			paramMap[p.Name] = p
 		}
 		for _, a := range el.Attrs {
-			if a.Name == "key" {
+			if a.Name == "key" || a.Name == "permission" {
 				continue
 			}
 			if _, ok := paramMap[a.Name]; !ok {
@@ -898,7 +970,7 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 	} else {
 		// Unresolved external component: pass attribute values in declaration order
 		for _, a := range el.Attrs {
-			if a.Name == "key" {
+			if a.Name == "key" || a.Name == "permission" {
 				continue
 			}
 			argGo, err := e.emitComponentPropArg(a, ParamInfo{Name: a.Name}, st)
@@ -917,6 +989,13 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 	}
 
 	goCall := fmt.Sprintf("%s(%s)", callee, strings.Join(callArgs, ", "))
+	if permAttr != nil {
+		var err error
+		goCall, err = e.wrapWithPermissionGuard(goCall, permAttr, st)
+		if err != nil {
+			return "", err
+		}
+	}
 
 	if hasReactiveProp && st.client != nil {
 		jsExpr, err := st.client.EmitBrowserJSX(el)
@@ -1022,6 +1101,19 @@ func (e *goFileEmitter) emitBrowserComponentDef(comp *ComponentInfo, parent *Cli
 	if err != nil {
 		return "", err
 	}
+	for i := len(comp.Directives.Permissions) - 1; i >= 0; i-- {
+		perm := comp.Directives.Permissions[i]
+		if !perm.Enforce || perm.Key == "" {
+			continue
+		}
+		keyJSON, _ := json.Marshal(perm.Key)
+		fbJS := "null"
+		if perm.Fallback != "" {
+			fbJSON, _ := json.Marshal(perm.Fallback)
+			fbJS = fmt.Sprintf(`__pe.h("span",{"style":"display:contents","html":%s})`, string(fbJSON))
+		}
+		renderJS = fmt.Sprintf("(__pe.go.is_allowed(%s)?(%s):(%s))", string(keyJSON), renderJS, fbJS)
+	}
 	if parent != nil {
 		for fqn, fn := range ctx.ServerCalls {
 			parent.ServerCalls[fqn] = fn
@@ -1098,7 +1190,7 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func (e *goFileEmitter) emitInit() string {
-	if len(e.res.ComponentJS) == 0 && len(e.ownRPCFuncs) == 0 {
+	if len(e.res.ComponentJS) == 0 && len(e.ownRPCFuncs) == 0 && len(e.ownAdminFuncs) == 0 && len(e.ownPermissions) == 0 {
 		return ""
 	}
 	e.needLyn = true
@@ -1122,7 +1214,21 @@ func (e *goFileEmitter) emitInit() string {
 	sort.Strings(rpcNames)
 	for _, fqn := range rpcNames {
 		fn := e.ownRPCFuncs[fqn]
-		b.WriteString(e.emitServerFuncRegistration(fn))
+		b.WriteString(e.emitServerFuncRegistrationWith(fn, "lyn.RegisterServerFunc"))
+	}
+
+	adminNames := make([]string, 0, len(e.ownAdminFuncs))
+	for k := range e.ownAdminFuncs {
+		adminNames = append(adminNames, k)
+	}
+	sort.Strings(adminNames)
+	for _, fqn := range adminNames {
+		fn := e.ownAdminFuncs[fqn]
+		b.WriteString(e.emitServerFuncRegistrationWith(fn, "lyn.RegisterAdminFunc"))
+	}
+
+	for _, p := range e.ownPermissions {
+		b.WriteString(fmt.Sprintf("\tlyn.RegisterPermission(%s)\n", emitPermissionMetaLiteral(p)))
 	}
 
 	b.WriteString("}\n")
@@ -1130,6 +1236,10 @@ func (e *goFileEmitter) emitInit() string {
 }
 
 func (e *goFileEmitter) emitServerFuncRegistration(fn *FuncInfo) string {
+	return e.emitServerFuncRegistrationWith(fn, "lyn.RegisterServerFunc")
+}
+
+func (e *goFileEmitter) emitServerFuncRegistrationWith(fn *FuncInfo, regCall string) string {
 	e.needContext = true
 	e.needJSON = true
 	e.needLyn = true
@@ -1193,9 +1303,18 @@ func (e *goFileEmitter) emitServerFuncRegistration(fn *FuncInfo) string {
 	if svc != "" {
 		extraFields.WriteString(fmt.Sprintf("\t\tService: %q,\n", svc))
 	}
+	if fn.Directives.Description != "" {
+		extraFields.WriteString(fmt.Sprintf("\t\tDescription: %q,\n", fn.Directives.Description))
+	}
 	if fn.Directives.Auth != nil {
 		extraFields.WriteString(fmt.Sprintf("\t\tAuth: &lyn.AuthMeta{Required: %v, Ability: %q, Redirect: %q},\n",
 			fn.Directives.Auth.Required, fn.Directives.Auth.Ability, fn.Directives.Auth.Redirect))
+	}
+	if len(fn.Directives.Permissions) > 0 {
+		extraFields.WriteString(fmt.Sprintf("\t\tPermissions: %s,\n", emitPermissionsSliceLiteral(fn.Directives.Permissions)))
+	}
+	if fn.Directives.Admin != nil {
+		extraFields.WriteString(fmt.Sprintf("\t\tAdmin: %s,\n", emitAdminMetaLiteral(fn.Directives.Admin)))
 	}
 	if fn.Directives.RateLimit != nil {
 		extraFields.WriteString(fmt.Sprintf("\t\tRateLimit: &lyn.RateLimitMeta{Max: %d, DecaySeconds: %d, Key: %q},\n",
@@ -1216,8 +1335,8 @@ func (e *goFileEmitter) emitServerFuncRegistration(fn *FuncInfo) string {
 		checkExact = "\t\t\tif err := lyn.CheckExactArgs(pos, named); err != nil { return nil, err }\n"
 	}
 
-	return fmt.Sprintf("\tlyn.RegisterServerFunc(%q, lyn.ServerFuncMeta{\n\t\tSourceFile: %q,\n\t\tParams: []lyn.ParamMeta{%s},\n%s\t\tCall: func(ctx context.Context, pos []json.RawMessage, named map[string]json.RawMessage) (any, error) {\n%s%s%s\t\t},\n\t})\n",
-		fn.FQN, fn.File, strings.Join(metaParams, ", "), extraFields.String(), checkExact, decodeLines.String(), invokeStmt)
+	return fmt.Sprintf("\t%s(%q, lyn.ServerFuncMeta{\n\t\tSourceFile: %q,\n\t\tParams: []lyn.ParamMeta{%s},\n%s\t\tCall: func(ctx context.Context, pos []json.RawMessage, named map[string]json.RawMessage) (any, error) {\n%s%s%s\t\t},\n\t})\n",
+		regCall, fn.FQN, fn.File, strings.Join(metaParams, ", "), extraFields.String(), checkExact, decodeLines.String(), invokeStmt)
 }
 
 func (st *compEmitState) allocElID(el *JsxElementNode) int {
@@ -1242,8 +1361,9 @@ func rewriteComponentBody(body string, comp *ComponentInfo, st *compEmitState) s
 	out := reStateAssign.ReplaceAllString(body, `$1 := lyn.RenderState(__lyn, "$1", `)
 	// 2. Rewrite context declarations: `x := lyn.Context(key, init)` -> `x := lyn.RenderContextVar(__lyn, "x", key, init)`
 	out = reContextAssign.ReplaceAllString(out, `$1 := lyn.RenderContextVar(__lyn, "$1", `)
-	// 3. Rewrite lyn.Page* and lyn.Query* calls to __lyn.*
+	// 3. Rewrite lyn.Page*, lyn.Query*, and isAllowed/is_allowed/lyn.IsAllowed calls to __lyn.*
 	out = reLynPageCall.ReplaceAllString(out, `__lyn.$1(`)
+	out = rewritePermCalls(out)
 
 	// 4. Mark all state variables, call triggers, & local handlers as used (`_ = x`) so Go never errors on browser-only vars
 	var prefixLines strings.Builder

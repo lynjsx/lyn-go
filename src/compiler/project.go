@@ -870,6 +870,7 @@ func generateAppWiring(res *ProjectResult) (string, error) {
 		isBodyMethod := ep.Method == "POST" || ep.Method == "PUT" || ep.Method == "PATCH"
 		rewrittenTypes := make([]string, len(ep.Func.Params))
 		isUploadFlags := make([]bool, len(ep.Func.Params))
+		hasAnyUpload := false
 		var bodyParamIdxs []int
 		for idx, pm := range ep.Func.Params {
 			if pm.IsContext {
@@ -879,6 +880,9 @@ func generateAppWiring(res *ProjectResult) (string, error) {
 			rewrittenTypes[idx] = rt
 			isUp := pm.IsUploadedFile || rt == "*lyn.UploadedFile"
 			isUploadFlags[idx] = isUp
+			if isUp {
+				hasAnyUpload = true
+			}
 			if isBodyMethod && !pathParamsSet[pm.Name] && !isUp {
 				bodyParamIdxs = append(bodyParamIdxs, idx)
 			}
@@ -954,7 +958,32 @@ func generateAppWiring(res *ProjectResult) (string, error) {
 				needJSON = true
 				needHTTP = true
 				parseLines.WriteString(fmt.Sprintf("\t\t\tvar %s %s\n", vName, rewrittenTypes[idx]))
-				parseLines.WriteString(fmt.Sprintf("\t\t\tif raw, ok := bodyMap[%q]; ok {\n\t\t\t\tif err := json.Unmarshal(raw, &%s); err != nil {\n\t\t\t\t\treturn nil, lyn.InvalidBodyError(%q, err)\n\t\t\t\t}\n\t\t\t}\n", pm.Name, vName, pm.Name))
+				parseLines.WriteString(fmt.Sprintf("\t\t\tif raw, ok := bodyMap[%q]; ok {\n\t\t\t\tif err := json.Unmarshal(raw, &%s); err != nil {\n\t\t\t\t\treturn nil, lyn.InvalidBodyError(%q, err)\n\t\t\t\t}\n\t\t\t}", pm.Name, vName, pm.Name))
+				if hasAnyUpload {
+					fvName := fmt.Sprintf("fv%d", idx)
+					parseLines.WriteString(fmt.Sprintf(" else if %s, ok := lyn.FormValueFromContext(ctx, %q); ok {\n", fvName, pm.Name))
+					switch pm.Type {
+					case "int":
+						needStrconv = true
+						parseLines.WriteString(fmt.Sprintf("\t\t\t\t%s, _ = strconv.Atoi(%s)\n", vName, fvName))
+					case "int64":
+						needStrconv = true
+						parseLines.WriteString(fmt.Sprintf("\t\t\t\t%s, _ = strconv.ParseInt(%s, 10, 64)\n", vName, fvName))
+					case "float64":
+						needStrconv = true
+						parseLines.WriteString(fmt.Sprintf("\t\t\t\t%s, _ = strconv.ParseFloat(%s, 64)\n", vName, fvName))
+					case "bool":
+						needStrconv = true
+						parseLines.WriteString(fmt.Sprintf("\t\t\t\t%s, _ = strconv.ParseBool(%s)\n", vName, fvName))
+					case "string":
+						parseLines.WriteString(fmt.Sprintf("\t\t\t\t%s = %s\n", vName, fvName))
+					default:
+						parseLines.WriteString(fmt.Sprintf("\t\t\t\t_ = json.Unmarshal([]byte(%s), &%s)\n", fvName, vName))
+					}
+					parseLines.WriteString("\t\t\t}\n")
+				} else {
+					parseLines.WriteString("\n")
+				}
 			}
 			callArgs = append(callArgs, vName)
 		}
@@ -974,7 +1003,7 @@ func generateAppWiring(res *ProjectResult) (string, error) {
 			retStmt = fmt.Sprintf("\t\t\treturn %s\n", call)
 		}
 
-		extra := emitDirectiveFields(ep.Func.Directives)
+		extra := emitEndpointDirectiveFields(ep.Func.Directives)
 		regBuf.WriteString(fmt.Sprintf("\tlyn.RegisterEndpoint(lyn.EndpointRoute{\n\t\tName: %q,\n\t\tSourceFile: %q,\n\t\tMethod: %q,\n\t\tPattern: %q,\n\t\tParams: []lyn.ParamMeta{%s},\n%s\t\tHandle: func(ctx context.Context, pathParams map[string]string, query url.Values, body []byte) (any, error) {\n\t\t\t_, _, _, _ = ctx, pathParams, query, body\n%s%s\t\t},\n\t})\n",
 			ep.Func.FQN, ep.Func.File, ep.Method, ep.Pattern, strings.Join(paramMeta, ", "), extra, parseLines.String(), retStmt))
 	}
@@ -1029,6 +1058,9 @@ func emitDirectiveFields(d Directives) string {
 		b.WriteString(fmt.Sprintf("\t\tAuth: &lyn.AuthMeta{Required: %v, Ability: %q, Redirect: %q},\n",
 			d.Auth.Required, d.Auth.Ability, d.Auth.Redirect))
 	}
+	if len(d.Permissions) > 0 {
+		b.WriteString(fmt.Sprintf("\t\tPermissions: %s,\n", emitPermissionsSliceLiteral(d.Permissions)))
+	}
 	if d.RateLimit != nil {
 		b.WriteString(fmt.Sprintf("\t\tRateLimit: &lyn.RateLimitMeta{Max: %d, DecaySeconds: %d, Key: %q},\n",
 			d.RateLimit.Max, d.RateLimit.DecaySeconds, d.RateLimit.Key))
@@ -1039,6 +1071,18 @@ func emitDirectiveFields(d Directives) string {
 			mws[i] = strconv.Quote(m)
 		}
 		b.WriteString(fmt.Sprintf("\t\tMiddleware: []string{%s},\n", strings.Join(mws, ", ")))
+	}
+	return b.String()
+}
+
+func emitEndpointDirectiveFields(d Directives) string {
+	var b strings.Builder
+	if d.Description != "" {
+		b.WriteString(fmt.Sprintf("\t\tDescription: %q,\n", d.Description))
+	}
+	b.WriteString(emitDirectiveFields(d))
+	if d.Admin != nil {
+		b.WriteString(fmt.Sprintf("\t\tAdmin: %s,\n", emitAdminMetaLiteral(d.Admin)))
 	}
 	return b.String()
 }

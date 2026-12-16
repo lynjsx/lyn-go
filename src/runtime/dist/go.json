@@ -5,7 +5,8 @@
   "utf8Bytes": "function utf8Bytes(t){const n=[];for(const o of String(t??\"\")){const t=o.codePointAt(0);t<128?n.push(t):t<2048?n.push(192|t>>6,128|63&t):t<65536?n.push(224|t>>12,128|t>>6&63,128|63&t):n.push(240|t>>18,128|t>>12&63,128|t>>6&63,128|63&t)}return n}",
   "utf8Decode": "function utf8Decode(t){let e=\"\";for(let n=0;n<t.length;){const o=t[n],l=o<128?1:o>=240?4:o>=224?3:o>=192?2:0;let r=1===l?o:2===l?31&o:3===l?15&o:7&o,f=l>0&&n+l<=t.length;for(let e=1;f&&e<l;e++)128!=(192&t[n+e])?f=!1:r=r<<6|63&t[n+e];f?(e+=String.fromCodePoint(r),n+=l):(e+=\"�\",n++)}return e}",
   "numError": "function numError(r,n,i){return go.err(new Error(\"strconv.\"+r+\": parsing \"+JSON.stringify(String(n??\"\"))+\": \"+i))}",
-  "zState": "function zState(){return global.__lynZ||(global.__lynZ={layers:{base:0,sticky:100,dropdown:200,overlay:300,drawer:400,modal:500,popover:600,toast:700,tooltip:800},stacks:{}}),global.__lynZ}"
+  "zState": "function zState(){return global.__lynZ||(global.__lynZ={layers:{base:0,sticky:100,dropdown:200,overlay:300,drawer:400,modal:500,popover:600,toast:700,tooltip:800},stacks:{}}),global.__lynZ}",
+  "permList": "function permList(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(\"undefined\"!=typeof document&&\"function\"==typeof document.querySelector){const r=document.querySelector('meta[name=\"lyn-permissions\"]'),e=r&&r.getAttribute(\"content\")||\"\";if(global.__lyn_perm_raw===e&&Array.isArray(global.__lyn_perm_cache))return global.__lyn_perm_cache;global.__lyn_perm_raw=e;try{const r=e?JSON.parse(e):[];return global.__lyn_perm_cache=Array.isArray(r)?r:[],global.__lyn_perm_cache}catch(r){return global.__lyn_perm_cache=[],[]}}return[]}"
  },
  "functions": {
   "len": "len(r){if(null==r)return 0;if(\"string\"==typeof r)return utf8Length(r);const t=raw(r);return Array.isArray(t)?t.length:isPlainObject(t)?Object.keys(t).length:0}",
@@ -89,7 +90,9 @@
   "zIndex": "zIndex(r,e){const o=zState(),t=String(void 0===r?\"base\":r).trim().toLowerCase();if(!Object.prototype.hasOwnProperty.call(o.layers,t))throw new Error(\"Unknown z-index layer '\"+r+\"'\");return o.layers[t]+(void 0===e?0:go.intval(e))}",
   "zIndexNext": "zIndexNext(t){const a=String(void 0===t?\"modal\":t).trim().toLowerCase(),e=go.zIndex(a,0),o=zState(),s=o.stacks[a]||(o.stacks[a]=[]),n=(s.length?Math.max(...s):e)+1;return s.push(n),n}",
   "zIndexCurrent": "zIndexCurrent(t){const e=String(void 0===t?\"modal\":t).trim().toLowerCase(),r=go.zIndex(e,0),a=zState().stacks[e];return a&&a.length?Math.max(...a):r}",
-  "zIndexRelease": "zIndexRelease(e,t){const n=String(e).trim().toLowerCase();go.zIndex(n,0);const o=zState().stacks[n];if(!o)return!1;const r=o.indexOf(go.intval(t));return-1!==r&&(o.splice(r,1),!0)}"
+  "zIndexRelease": "zIndexRelease(e,t){const n=String(e).trim().toLowerCase();go.zIndex(n,0);const o=zState().stacks[n];if(!o)return!1;const r=o.indexOf(go.intval(t));return-1!==r&&(o.splice(r,1),!0)}",
+  "is_allowed": "is_allowed(t){const r=String(t??\"\").split(/[|,]+/).map(t=>t.trim().toLowerCase()).filter(Boolean);if(0===r.length)return!1;const e=permList();if(!e||0===e.length)return!1;for(const t of r)for(const r of e){const e=String(r??\"\").trim().toLowerCase();if(e){if(\"*\"===e||e===t)return!0;if(e.endsWith(\".*\")&&t.startsWith(e.slice(0,-1)))return!0;if(e.endsWith(\":*\")&&t.startsWith(e.slice(0,-1)))return!0}}return!1}",
+  "isAllowed": "isAllowed:l=>go.is_allowed(l)"
  },
  "needs": {
   "padStr": [],
@@ -97,6 +100,7 @@
   "utf8Decode": [],
   "numError": [],
   "zState": [],
+  "permList": [],
   "len": [],
   "append": [],
   "min": [],
@@ -206,6 +210,12 @@
   "zIndexRelease": [
    "zIndex",
    "zState"
+  ],
+  "is_allowed": [
+   "permList"
+  ],
+  "isAllowed": [
+   "is_allowed"
   ]
  }
 }

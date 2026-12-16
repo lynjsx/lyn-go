@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -156,4 +157,45 @@ func TestLoadAssetsErrors(t *testing.T) {
 		m["dist/go.json"] = &fstest.MapFile{Data: []byte("{invalid json")}
 		loadAssets(m)
 	})
+}
+
+func TestGoPermissionsHelperInRuntime(t *testing.T) {
+	names := GoStdlibNames()
+	if !names["is_allowed"] || !names["isAllowed"] {
+		t.Fatalf("expected is_allowed and isAllowed in GoStdlibNames")
+	}
+	bundle := GoFunctionsFor(`__pe.go.is_allowed("tasks.delete")`)
+	if !strings.Contains(bundle, "is_allowed") || !strings.Contains(bundle, "lyn-permissions") {
+		t.Fatalf("expected tree-shaken bundle to include is_allowed and permList, got:\n%s", bundle)
+	}
+
+	if _, err := exec.LookPath("node"); err != nil {
+		return
+	}
+	script := `
+globalThis.window = globalThis;
+globalThis.__pe = { go: {} };
+globalThis.__pe.go.extend = (fn) => Object.assign(globalThis.__pe.go, fn({ go: globalThis.__pe.go, global: globalThis }));
+let metaContent = '["tasks.*","billing.view"]';
+globalThis.document = {
+  querySelector(sel) {
+    if (sel === 'meta[name="lyn-permissions"]') {
+      return { getAttribute: () => metaContent };
+    }
+    return null;
+  }
+};
+` + bundle + `
+const assert = (cond, msg) => { if (!cond) { console.error("FAIL:", msg); process.exit(1); } };
+assert(__pe.go.is_allowed("tasks.delete") === true, "wildcard tasks.*");
+assert(__pe.go.is_allowed("billing.view") === true, "exact billing.view");
+assert(__pe.go.is_allowed("users.ban|billing.view") === true, "OR match");
+assert(__pe.go.is_allowed("users.ban") === false, "denied users.ban");
+metaContent = '["*"]';
+assert(__pe.go.is_allowed("anything.here") === true, "cache updates when meta changes");
+`
+	cmd := exec.Command("node", "-e", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node runtime is_allowed check failed: %v\n%s", err, string(out))
+	}
 }

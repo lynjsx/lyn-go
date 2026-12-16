@@ -6,7 +6,7 @@ Read it after [USERGUIDE §3](../USERGUIDE.md#3-tiny-ui-examples-one-concept-at-
 
 Every snippet below is a complete file. Put pages in `ui/pages/`, shared components in `ui/components/`, and JSON endpoints in `ui/api/`. Imports of your own packages start with the module name from your `go.mod`; it is `app` here (as in an app made with `lyn new app`).
 
-**Contents:** [The rules](#the-rules) · [A full example](#a-full-example) · [What reaches the browser](#what-reaches-the-browser) · [Go functions the browser can't run](#go-functions-the-browser-cant-run) · [Conditions](#conditions) · [Lists and keys](#lists-and-keys) · [Components inside re-rendered markup](#components-inside-re-rendered-markup) · [Attribute values](#attribute-values) · [Trusted HTML](#trusted-html-html) · [onMount](#when-an-element-appears-onmount) · [Local handler functions](#local-handler-functions) · [Derived values](#derived-values) · [Passing state to child components](#passing-state-to-child-components) · [Children and optional props](#children-and-optional-props) · [Forms](#controlled-forms-text-select-checkbox-submit) · [List state patterns](#list-state-patterns-add-toggle-filter-remove) · [Tabs and stacked modals](#tabs-and-stacked-modals) · [Context](#context-state-shared-between-components) · [lyn.Call](#calling-apis-and-uploading-files-lyncall) · [Drag and drop](#drag-and-drop) · [Pre-built components](#using-the-pre-built-components) · [Not available in Go yet](#not-available-in-go-yet)
+**Contents:** [The rules](#the-rules) · [A full example](#a-full-example) · [What reaches the browser](#what-reaches-the-browser) · [Go functions the browser can't run](#go-functions-the-browser-cant-run) · [Conditions](#conditions) · [Lists and keys](#lists-and-keys) · [Components inside re-rendered markup](#components-inside-re-rendered-markup) · [Attribute values](#attribute-values) · [Trusted HTML](#trusted-html-html) · [onMount](#when-an-element-appears-onmount) · [Local handler functions](#local-handler-functions) · [Derived values](#derived-values) · [Passing state to child components](#passing-state-to-child-components) · [Children and optional props](#children-and-optional-props) · [Forms](#controlled-forms-text-select-checkbox-submit) · [List state patterns](#list-state-patterns-add-toggle-filter-remove) · [Tabs and stacked modals](#tabs-and-stacked-modals) · [Context](#context-state-shared-between-components) · [lyn.Call](#calling-apis-and-uploading-files-lyncall) · [Drag and drop](#drag-and-drop) · [Permission-gated UI](#permission-gated-ui-permission-isallowed--is_allowed-lynpermission) · [Pre-built components](#using-the-pre-built-components) · [Not available in Go yet](#not-available-in-go-yet)
 
 ## The rules
 
@@ -1379,6 +1379,43 @@ func Board() lyn.Node {
 ```
 
 Drag "Ship v1" over the "done" column: the column gets the `drop-active` class (style it in your CSS). Drop it there: the card moves to "done". To save the move, call a server function in `onDrop` (`cards = MoveCard(dragging, col)`).
+
+## Permission-gated UI (`permission`, `isAllowed` / `is_allowed`, `//lyn:permission`)
+
+You can gate HTML elements, child components, and whole components or server endpoints with **Granular RBAC Permission Objects** directly inside `.lyng` files:
+
+- **JSX `permission="..."` attribute**: works on any HTML element or component tag. The `.lyng` compiler guards rendering on both SSR and compiled browser JS and **strips the `permission` attribute** so it never appears in the DOM:
+  ```go
+  <div permission="catalog.manage" class="admin-tools">
+  	<a href="/_lyn/admin#catalog">Manage Catalog</a>
+  </div>
+  <components.PricingEditor permission="catalog.pricing" />
+  ```
+- **`isAllowed("key")` / `is_allowed("key")` (or `lyn.IsAllowed("key")`)**: check permissions in component bodies and inline JSX expressions (supports OR expressions like `"catalog.export|catalog.admin"` and wildcards like `"catalog.*"`). When RBAC is active, Lyn injects `<meta name="lyn-permissions" content='[...]'>` into rendered pages so browser updates evaluate the same grants:
+  ```go
+  func ProductsToolbar() lyn.Node {
+  	canManage := isAllowed("catalog.manage")
+  	return (
+  		<section>
+  			{canManage ? <a href="/_lyn/admin#catalog">Edit</a> : nil}
+  			{is_allowed("catalog.export|catalog.admin") && <a href="/api/catalog">Export JSON</a>}
+  		</section>
+  	)
+  }
+  ```
+- **Component & endpoint directive (`//lyn:permission`)**: put `//lyn:permission` above a component to hide it (or render fallback HTML) when denied, or above a `//lyn:route` endpoint / RPC to enforce HTTP `401` (signed out) / `403` (forbidden) on the server:
+  ```go
+  // Hides the component (or renders fallback HTML) when denied:
+  //lyn:permission billing.view label="View Billing" group="Billing" fallback="<p>Upgrade plan</p>"
+  func BillingCard() lyn.Node { ... }
+
+  // Enforces HTTP 401/403 on the server:
+  //lyn:permission catalog.manage
+  //lyn:route POST /api/admin/products
+  func AdminCreateProduct(...) ...
+  ```
+
+Always guard mutating endpoints and RPCs on the server with `//lyn:permission` or `//lyn:auth` — hiding a button in JSX only affects the UI. All declared permission keys are automatically discovered and managed through Roles and User Groups in `/_lyn/admin#rbac/roles` (see [admin.md](admin.md#granular-rbac--permission-objects) and [auth.md](auth.md#granular-rbac-permission-objects-roles--user-groups)).
 
 ## Using the pre-built components
 

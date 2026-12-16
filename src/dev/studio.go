@@ -83,6 +83,14 @@ func NewStudio(rootDir string, app *lyn.App) *Studio {
 	}
 	if app != nil {
 		app.Studio = s
+		if app.Admin == nil && !isProductionEnv() {
+			_, _ = NewAdmin(rootDir, app, AdminOptions{
+				Auth:             s.Auth,
+				DB:               s.DB,
+				AllowLoopbackDev: lyn.BoolPtr(true),
+				StudioURL:        "/_lyn/studio",
+			})
+		}
 	}
 	return s
 }
@@ -577,6 +585,7 @@ const studioHTML = `<!doctype html>
     <button class="pill" id="tb-live" onclick="switchTab('live','subscriptions')" title="Live Hub">Live: —</button>
     <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
     <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
+    <a class="pill" href="/_lyn/admin">Admin ↗</a>
     <a class="pill" href="/">App ↗</a>
   </div>
 </header>

@@ -39,6 +39,11 @@ func Index() lyn.Node {
 			<div class="tabs">
 				<a href={lyn.PageURL("products.Index", map[string]any{"q": q})}>By name</a>
 				<a href={lyn.PageURL("products.Index", map[string]any{"sort": "price", "q": q})}>By price</a>
+				{isAllowed("catalog.export") ? <a href="/api/catalog">Export JSON</a> : nil}
+				{is_allowed("catalog.import") ? <a href="/_lyn/admin#catalog">Import CSV</a> : nil}
+			</div>
+			<div permission="catalog.manage" class="admin-tools">
+				<a href="/_lyn/admin#catalog">Manage Catalog in Admin Console</a>
 			</div>
 			<ul class="products">
 				{lyn.Map(items, func(p ui.Product) lyn.Node {

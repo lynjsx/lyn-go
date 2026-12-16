@@ -62,16 +62,19 @@ type AuthMeta struct {
 	Redirect string `json:"redirect,omitempty"`
 }
 
-// ServerFuncMeta registers a server function exposed to `/_lyn/rpc`.
+// ServerFuncMeta registers a server function exposed to `/_lyn/rpc` (or `/_lyn/admin/api/invoke` for admin-only funcs).
 type ServerFuncMeta struct {
-	Name       string                                                                                                  `json:"name"`
-	Service    string                                                                                                  `json:"service,omitempty"`
-	SourceFile string                                                                                                  `json:"sourceFile,omitempty"`
-	Params     []ParamMeta                                                                                             `json:"params"`
-	Auth       *AuthMeta                                                                                               `json:"auth,omitempty"`
-	RateLimit  *RateLimitMeta                                                                                          `json:"rateLimit,omitempty"`
-	Middleware []string                                                                                                `json:"middleware,omitempty"`
-	Call       func(ctx context.Context, posArgs []json.RawMessage, namedArgs map[string]json.RawMessage) (any, error) `json:"-"`
+	Name        string                                                                                                  `json:"name"`
+	Service     string                                                                                                  `json:"service,omitempty"`
+	SourceFile  string                                                                                                  `json:"sourceFile,omitempty"`
+	Description string                                                                                                  `json:"description,omitempty"`
+	Params      []ParamMeta                                                                                             `json:"params"`
+	Auth        *AuthMeta                                                                                               `json:"auth,omitempty"`
+	Permissions []PermissionMeta                                                                                        `json:"permissions,omitempty"`
+	Admin       *AdminMeta                                                                                              `json:"admin,omitempty"`
+	RateLimit   *RateLimitMeta                                                                                          `json:"rateLimit,omitempty"`
+	Middleware  []string                                                                                                `json:"middleware,omitempty"`
+	Call        func(ctx context.Context, posArgs []json.RawMessage, namedArgs map[string]json.RawMessage) (any, error) `json:"-"`
 }
 
 // PolicyEnforcer enforces Auth, RateLimit, and Middleware directives on RPC calls and routes.
@@ -351,6 +354,11 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 	// calls alike; forwarded calls have no local directives, so meta is empty.
 	if enforcer != nil {
 		if err := enforcer.Enforce(w, r, fnName, meta.Auth, meta.RateLimit, meta.Middleware); err != nil {
+			return nil, s.mapError(fnName, err)
+		}
+	}
+	if ok && len(meta.Permissions) > 0 {
+		if err := EnforcePermissions(w, r, fnName, meta.Permissions); err != nil {
 			return nil, s.mapError(fnName, err)
 		}
 	}

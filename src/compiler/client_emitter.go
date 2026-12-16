@@ -685,6 +685,8 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 			return "__pe.go.strval(" + strings.Join(args, ",") + ")", nil
 		case "bool":
 			return "__pe.go.bool(" + strings.Join(args, ",") + ")", nil
+		case "isAllowed", "is_allowed":
+			return "__pe.go.is_allowed(" + strings.Join(args, ",") + ")", nil
 		}
 		if c.localVars[id.Name] {
 			if c.localTypes[id.Name] == typeAsyncFunc {
@@ -801,6 +803,13 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 			}
 			if qual == "lyn.Navigate" {
 				return c.emitNavigateCall(n.Args)
+			}
+			if qual == "lyn.IsAllowed" || qual == "auth.IsAllowed" {
+				args, err := c.emitArgs(n.Args)
+				if err != nil {
+					return "", err
+				}
+				return "__pe.go.is_allowed(" + strings.Join(args, ",") + ")", nil
 			}
 			if qual == "lyn.PagePath" {
 				if len(n.Args) != 0 {
@@ -1097,9 +1106,14 @@ func (c *ClientCompileContext) EmitBrowserJSX(el *JsxElementNode) (string, error
 				fmt.Sprintf("<%s> is re-rendered in the browser here, but it isn't a .lyng component of this project", el.Tag),
 				"Render it outside reactive markup, or write it as a .lyng component.")
 		}
+		var permAttr *JsxAttributeNode
 		propsParts := make([]string, 0, len(el.Attrs)+1)
 		passed := make(map[string]bool, len(el.Attrs))
 		for _, a := range el.Attrs {
+			if a.Name == "permission" {
+				permAttr = a
+				continue
+			}
 			passed[a.Name] = true
 			valJS, err := c.emitBrowserAttrVal(a)
 			if err != nil {
@@ -1118,14 +1132,27 @@ func (c *ClientCompileContext) EmitBrowserJSX(el *JsxElementNode) (string, error
 		propsParts = append(propsParts, c.optionalPropZeros(comp, passed)...)
 		target := SafeJSName(comp.FQN)
 		c.BrowserComps[target] = comp
-		return fmt.Sprintf("__pe.c(__pe.fn.%s,{%s})", target, strings.Join(propsParts, ",")), nil
+		compCall := fmt.Sprintf("__pe.c(__pe.fn.%s,{%s})", target, strings.Join(propsParts, ","))
+		if permAttr != nil {
+			permJS, err := c.emitBrowserAttrVal(permAttr)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("(__pe.go.is_allowed(%s)?(%s):null)", permJS, compCall), nil
+		}
+		return compCall, nil
 	}
 
 	tagJSON, _ := json.Marshal(el.Tag)
+	var permAttr *JsxAttributeNode
 	attrsJS := "null"
 	if len(el.Attrs) > 0 {
 		parts := make([]string, 0, len(el.Attrs))
 		for _, a := range el.Attrs {
+			if a.Name == "permission" {
+				permAttr = a
+				continue
+			}
 			valJS, err := c.emitBrowserAttrVal(a)
 			if err != nil {
 				return "", err
@@ -1136,17 +1163,29 @@ func (c *ClientCompileContext) EmitBrowserJSX(el *JsxElementNode) (string, error
 			kb, _ := json.Marshal(key)
 			parts = append(parts, fmt.Sprintf("%s:%s", string(kb), valJS))
 		}
-		attrsJS = "{" + strings.Join(parts, ",") + "}"
+		if len(parts) > 0 {
+			attrsJS = "{" + strings.Join(parts, ",") + "}"
+		}
 	}
 
 	childrenJS, err := c.emitBrowserChildren(el.Children)
 	if err != nil {
 		return "", err
 	}
+	var nodeJS string
 	if len(childrenJS) == 0 {
-		return fmt.Sprintf("__pe.h(%s,%s)", string(tagJSON), attrsJS), nil
+		nodeJS = fmt.Sprintf("__pe.h(%s,%s)", string(tagJSON), attrsJS)
+	} else {
+		nodeJS = fmt.Sprintf("__pe.h(%s,%s,%s)", string(tagJSON), attrsJS, strings.Join(childrenJS, ","))
 	}
-	return fmt.Sprintf("__pe.h(%s,%s,%s)", string(tagJSON), attrsJS, strings.Join(childrenJS, ",")), nil
+	if permAttr != nil {
+		permJS, err := c.emitBrowserAttrVal(permAttr)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(__pe.go.is_allowed(%s)?(%s):null)", permJS, nodeJS), nil
+	}
+	return nodeJS, nil
 }
 
 func (c *ClientCompileContext) emitBrowserAttrVal(a *JsxAttributeNode) (string, error) {
@@ -1386,6 +1425,9 @@ func containsTernary(n cNode) bool {
 	case *cUnary:
 		return containsTernary(x.X)
 	case *cBinary:
+		if x.Op == "&&" && containsJSX(x.Right) {
+			return true
+		}
 		return containsTernary(x.Left) || containsTernary(x.Right)
 	case *cCall:
 		if containsTernary(x.Callee) {
@@ -1453,6 +1495,13 @@ func emitDesugaredGo(n cNode, isNode bool, jsxEmitter func(id int) (string, erro
 		if err != nil {
 			return "", err
 		}
+		if x.Op == "&&" && containsJSX(x.Right) {
+			r, err := emitDesugaredGo(x.Right, true, jsxEmitter)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("func() lyn.Node { if %s { return %s }; return nil }()", l, wrapAsNode(x.Right, r)), nil
+		}
 		r, err := emitDesugaredGo(x.Right, false, jsxEmitter)
 		if err != nil {
 			return "", err
@@ -1504,6 +1553,8 @@ func containsJSX(n cNode) bool {
 		return true
 	case *cTernary:
 		return containsJSX(x.Then) || containsJSX(x.Else)
+	case *cBinary:
+		return containsJSX(x.Left) || containsJSX(x.Right)
 	}
 	return false
 }

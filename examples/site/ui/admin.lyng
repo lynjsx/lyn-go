@@ -1,0 +1,165 @@
+package ui
+
+import (
+	"bytes"
+	"encoding/csv"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/validate"
+)
+
+// Live store overview metrics for the Tea Shop Admin Console.
+//lyn:admin group=Dashboard type=stats title="Store KPIs" order=10
+//lyn:route GET /api/admin/stats
+func AdminStoreStats() map[string]any {
+	items := Catalog()
+	totalCents := 0
+	for _, p := range items {
+		totalCents += p.Price
+	}
+	avgCents := 0
+	if len(items) > 0 {
+		avgCents = totalCents / len(items)
+	}
+	distinctCartSKUs, totalCartQty := cartSummary()
+	return map[string]any{
+		"products":        len(items),
+		"averagePrice":    Money(avgCents),
+		"activeCartSkus":  distinctCartSKUs,
+		"totalCartItems":  totalCartQty,
+	}
+}
+
+// Product price distribution chart (in cents).
+//lyn:admin group=Dashboard type=chart title="Catalog Price Breakdown (Cents)" order=20
+//lyn:route GET /api/admin/chart
+func AdminPriceChart() []map[string]any {
+	items := Catalog()
+	list := make([]Product, 0, len(items))
+	for _, p := range items {
+		list = append(list, p)
+	}
+	slices.SortFunc(list, func(a, b Product) int { return b.Price - a.Price })
+	out := make([]map[string]any, 0, len(list))
+	for _, p := range list {
+		out = append(out, map[string]any{"label": p.Name, "value": p.Price})
+	}
+	return out
+}
+
+// Browse and search tea shop products.
+//lyn:admin group=Catalog type=table title="Products Catalog" order=10 columns=sku,name,price,about
+//lyn:permission catalog.view
+//lyn:route GET /api/admin/products
+func AdminListProducts(search string) map[string]any {
+	q := strings.ToLower(strings.TrimSpace(search))
+	items := Catalog()
+	list := make([]Product, 0, len(items))
+	for _, p := range items {
+		if q == "" || strings.Contains(strings.ToLower(p.SKU+" "+p.Name+" "+p.About), q) {
+			list = append(list, p)
+		}
+	}
+	slices.SortFunc(list, func(a, b Product) int { return strings.Compare(a.SKU, b.SKU) })
+	return map[string]any{"items": list}
+}
+
+// Create or update a product in the Tea Shop catalog.
+//lyn:admin group=Catalog type=form title="Add Product" order=20 submitLabel="Save Product"
+//lyn:permission catalog.manage
+//lyn:route POST /api/admin/products
+func AdminCreateProduct(sku string, name string, price int, about string) (map[string]any, error) {
+	if _, err := validate.Validate(map[string]any{
+		"sku":   sku,
+		"name":  name,
+		"price": price,
+	}, map[string]string{
+		"sku":   "required|min:2",
+		"name":  "required|min:2",
+		"price": "required|min:1",
+	}); err != nil {
+		return nil, err
+	}
+	p := Product{
+		SKU:   strings.TrimSpace(sku),
+		Name:  strings.TrimSpace(name),
+		Price: price,
+		About: strings.TrimSpace(about),
+	}
+	UpsertProduct(p)
+	return map[string]any{"saved": true, "product": p}, nil
+}
+
+// Bulk import products from a UTF-8 CSV file (supports Dry Run validation).
+//lyn:admin group=Catalog type=import title="Import Products CSV" columns=sku,name,price,about order=30
+//lyn:permission catalog.import
+//lyn:route POST /api/admin/products/import
+func AdminImportProductsCSV(file *lyn.UploadedFile, dryRun bool) (map[string]any, error) {
+	if file == nil || len(file.Data) == 0 {
+		return nil, lyn.NewRpcError("Upload a .csv file or paste CSV rows", 422)
+	}
+	raw := bytes.TrimPrefix(file.Data, []byte{0xEF, 0xBB, 0xBF})
+	records, err := csv.NewReader(bytes.NewReader(raw)).ReadAll()
+	if err != nil {
+		return nil, lyn.NewRpcError("Invalid CSV: "+err.Error(), 422)
+	}
+	if len(records) < 2 {
+		return nil, lyn.NewRpcError("CSV must contain a header row and at least one data row", 422)
+	}
+
+	colIdx := map[string]int{}
+	for i, h := range records[0] {
+		colIdx[strings.ToLower(strings.TrimSpace(h))] = i
+	}
+	cell := func(row []string, key string) string {
+		if i, ok := colIdx[key]; ok && i < len(row) {
+			return strings.TrimSpace(row[i])
+		}
+		return ""
+	}
+
+	imported := 0
+	skipped := 0
+	var rowErrors []map[string]any
+	for idx, row := range records[1:] {
+		sku := cell(row, "sku")
+		name := cell(row, "name")
+		priceRaw := cell(row, "price")
+		about := cell(row, "about")
+		price, pErr := strconv.Atoi(priceRaw)
+		if sku == "" || name == "" || pErr != nil || price <= 0 {
+			skipped++
+			rowErrors = append(rowErrors, map[string]any{
+				"row":   idx + 2,
+				"sku":   sku,
+				"error": "Requires non-empty sku, name, and positive integer price (cents)",
+			})
+			continue
+		}
+		if !dryRun {
+			UpsertProduct(Product{SKU: sku, Name: name, Price: price, About: about})
+		}
+		imported++
+	}
+
+	out := map[string]any{
+		"dryRun":   dryRun,
+		"imported": imported,
+		"skipped":  skipped,
+		"total":    len(records) - 1,
+	}
+	if len(rowErrors) > 0 {
+		out["rowErrors"] = rowErrors
+	}
+	return out, nil
+}
+
+// Clear all server-side shopping carts (admin-only action, never exposed on /_lyn/rpc).
+//lyn:admin group=Operations type=action title="Reset Active Carts" danger=true confirm="Clear all active shopping carts?" order=10
+//lyn:permission ops.reset_carts
+func AdminResetCarts() map[string]any {
+	return map[string]any{"clearedSkus": clearCarts()}
+}

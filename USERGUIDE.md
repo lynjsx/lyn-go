@@ -41,7 +41,7 @@
    - [7.1 Config & `.env` (`src/config`)](#71-config--env-srcconfig)
    - [7.2 Validation & HTTP 422 (`src/validate`)](#72-validation--http-422-srcvalidate)
    - [7.3 Auth, Passwords, Sessions, Bearer Tokens, Gates & OAuth 2.0 PKCE (`src/auth`)](#73-auth-passwords-sessions-bearer-tokens-gates--oauth-20-pkce-srcauth)
-   - [7.4 Route Directives (`//lyn:auth`, `//lyn:ratelimit`, `//lyn:middleware`)](#74-route-directives-lynauth-lynratelimit-lynmiddleware)
+   - [7.4 Route Directives (`//lyn:auth`, `//lyn:permission`, `//lyn:admin`, `//lyn:ratelimit`, `//lyn:middleware`)](#74-route-directives-lynauth-lynpermission-lynadmin-lynratelimit-lynmiddleware)
    - [7.5 Database, Query Builder, `Repo[T]` & Migrations (`src/db`)](#75-database-query-builder-repot--migrations-srcdb)
    - [7.6 Caching & Tags (`src/cache`)](#76-caching--tags-srccache)
    - [7.7 File Storage & Signed Temporary URLs (`src/storage`)](#77-file-storage--signed-temporary-urls-srcstorage)
@@ -55,6 +55,7 @@
    - [7.15 OpenTelemetry Tracing (`src/trace`)](#715-opentelemetry-tracing-srctrace)
    - [7.16 Microservice RPC Mesh, `//lyn:service` & `lyn split:plan` (`src/service`)](#716-microservice-rpc-mesh-lynservice--lyn-splitplan-srcservice)
    - [7.17 Z-Index Manager & UI Kit Components (`src/ui`)](#717-z-index-manager--ui-kit-components-srcui)
+   - [7.18 Application Admin Console (`/_lyn/admin`) & Granular RBAC](#718-application-admin-console-_lynadmin--granular-rbac)
 8. [Testing Your App & Pure-Go `BrowserSession` (`src/lyntest`)](#8-testing-your-app--pure-go-browsersession-srclyntest)
 9. [Lyn Studio, `lyn lsp`, VS Code Extension & CLI Cheat Sheet](#9-lyn-studio-lyn-lsp-vs-code-extension--cli-cheat-sheet)
 10. [Common Mistakes & Quick Fixes](#10-common-mistakes--quick-fixes)
@@ -100,6 +101,7 @@ hello-lyn/
 
 Open **http://127.0.0.1:8080** in your browser.
 Open **http://127.0.0.1:8080/_lyn/studio** for the built-in developer console (routes, RPC playground, profiler, DB browser, traces).
+Open **http://127.0.0.1:8080/_lyn/admin** for the built-in Application Admin Console (typed endpoint/RPC panels, CSV import/export, built-in 9-guide Docs dock, and Granular RBAC Access Control).
 
 ### Step 4: Check, compile, and build a single binary
 
@@ -987,9 +989,9 @@ func FinishGitHubLogin(w http.ResponseWriter, r *http.Request) {
 
 ---
 
-### 7.4 Route Directives (`//lyn:auth`, `//lyn:ratelimit`, `//lyn:middleware`)
+### 7.4 Route Directives (`//lyn:auth`, `//lyn:permission`, `//lyn:admin`, `//lyn:ratelimit`, `//lyn:middleware`)
 
-Add doc-comment directives on any page, endpoint, or RPC function:
+Add doc-comment directives on any page, component, endpoint, or RPC function:
 
 ```go
 // Register a named middleware once in main.go
@@ -1004,13 +1006,17 @@ auth.RegisterMiddleware("AuditLog", func(w http.ResponseWriter, r *http.Request)
 //lyn:auth manager redirect=/login
 func ManagerDashboard() lyn.Node { ... }
 
-// On an RPC or JSON endpoint (60 requests per 60s + auth + custom middleware)
+// On an RPC or JSON endpoint (60 requests per 60s + auth + granular permission + admin table panel + custom middleware)
 //lyn:route POST /api/v1/wires
 //lyn:auth manager
+//lyn:permission wires.approve
+//lyn:admin group=Operations type=action title="Approve Wire" confirm="Approve this wire?"
 //lyn:ratelimit 60 60
 //lyn:middleware AuditLog
 func ApproveWire(ctx context.Context, wireID string) (string, error) { ... }
 ```
+
+*(See [§7.18](#718-application-admin-console-_lynadmin--granular-rbac) and [`docs/admin.md`](docs/admin.md) for all `//lyn:admin` and `//lyn:permission` options.)*
 
 ---
 
@@ -1488,6 +1494,58 @@ lyn ui:add Modal .      # Copies into ui/components/modal.lyng
 
 ---
 
+### 7.18 Application Admin Console (`/_lyn/admin`) & Granular RBAC
+
+Mount `/_lyn/admin` to give your team a zero-dependency admin UI with 9 typed renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), CSV import/export, rate-limited built-in Login + Localhost Dev Quick Admin Picker, SVG-only icons, a fixed 9-guide Docs dock, and an interactive **Access Control** tab (`/_lyn/admin#rbac/roles`). In development `dev.NewStudio(".", app)` auto-mounts `/_lyn/admin`; for production or custom options call `dev.MustNewAdmin` (fail-closed unless `Ability`, `Authenticate`, `Guard`, or `LYN_ADMIN_PASSWORD*` is set):
+
+**1. Mount in `main.go` and configure group tabs / RBAC roles:**
+```go
+lyn.AdminGroup("Catalog", "database", 10, "Products and bulk CSV import")
+
+_ = auth.DefinePermission("catalog.manage", "Manage Catalog", "Catalog", "Create or edit products")
+role, _ := auth.CreateRole(ctx, "Catalog Manager", "catalog_manager", "Catalog access", []string{"catalog.*"})
+_, _ = auth.CreateUserGroup(ctx, "Merchandising", "merchandising", "Merch team", []int64{role.ID}, []string{"2"})
+
+dev.MustNewAdmin(".", app, dev.AdminOptions{
+	Title:        "Store Admin",
+	Ability:      "admin.access",
+	AllowedHosts: []string{"admin.example.com"},
+})
+```
+
+**2. Annotate endpoints/functions with `//lyn:admin` and gate UI with Granular RBAC Permission Objects in `.lyng`:**
+```go
+//lyn:admin group=Catalog type=table title="Products" order=10 columns=sku,name,price
+//lyn:permission catalog.view
+//lyn:route GET /api/admin/products
+func AdminListProducts(search string) map[string]any {
+	return map[string]any{"items": loadProducts(search)}
+}
+
+//lyn:permission billing.view fallback="<p>Upgrade plan</p>"
+func BillingSummary() lyn.Node {
+	return <p>Active billing summary</p>
+}
+
+func CatalogToolbar() lyn.Node {
+	canManage := isAllowed("catalog.manage")
+	return (
+		<section>
+			<div permission="catalog.manage" class="admin-tools">
+				<a href="/_lyn/admin#catalog">Manage Catalog</a>
+			</div>
+			<PricingEditor permission="catalog.pricing" />
+			{canManage ? <span>Admin controls enabled</span> : nil}
+			{is_allowed("catalog.export|catalog.admin") && <a href="/api/catalog">Export JSON</a>}
+		</section>
+	)
+}
+```
+
+Permission attributes (`permission="..."`) are enforced in both SSR and browser JS and stripped from the DOM, while `<meta name="lyn-permissions" content='[...]'>` keeps browser `isAllowed` / `is_allowed` checks synced with server RBAC. Roles, User Groups, and custom Permission Objects persist automatically to 7 `lyn_*` SQL tables when a database is connected (or fall back to a thread-safe in-memory store). Full guide: [`docs/admin.md`](docs/admin.md).
+
+---
+
 ## 8. Testing Your App & Pure-Go `BrowserSession` (`src/lyntest`)
 
 Test SSR pages, redirects, JSON endpoints, multipart uploads, `/_lyn/live` streams, RPCs, auth gates, emails, queues, workflows, and multi-page browser journeys in milliseconds with zero external dependencies!
@@ -1565,6 +1623,8 @@ app.MustRun()
 ```
 
 Studio only answers loopback clients whose `Host` is `localhost`, `*.localhost`, `127.0.0.0/8` or `[::1]` (add names with `LYN_STUDIO_HOSTS`), which blocks DNS-rebinding attacks. Its API requires the `X-Lyn-Studio: 1` header, ignores your app's CORS headers, impersonates per browser session only, and runs SQL in a read-only transaction. The detailed panic page is likewise only shown in Hot/Debug mode; production gets a plain 500.
+
+In local development, `dev.NewStudio(".", app)` also auto-mounts `/_lyn/admin` (if `app.Admin` is not already configured) and shows an `Admin ↗` button in Studio's topbar. For production deployments, mount `/_lyn/admin` explicitly with `dev.NewAdmin` or `dev.MustNewAdmin` (see [`docs/admin.md`](docs/admin.md)).
 
 ### Debugging Server Code at `.lyng` Lines
 

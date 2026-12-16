@@ -208,8 +208,21 @@ func TestCompileExampleSiteProject(t *testing.T) {
 	if len(res.Pages) != 4 {
 		t.Errorf("expected 4 pages, got %d", len(res.Pages))
 	}
-	if len(res.Endpoints) != 1 || res.Endpoints[0].Pattern != "/api/catalog" {
-		t.Errorf("expected 1 endpoint /api/catalog, got %+v", res.Endpoints)
+	epPatterns := map[string]bool{}
+	for _, ep := range res.Endpoints {
+		epPatterns[ep.Method+" "+ep.Pattern] = true
+	}
+	for _, want := range []string{
+		"GET /api/catalog",
+		"GET /api/admin/stats",
+		"GET /api/admin/chart",
+		"GET /api/admin/products",
+		"POST /api/admin/products",
+		"POST /api/admin/products/import",
+	} {
+		if !epPatterns[want] {
+			t.Errorf("expected endpoint %q, got %+v", want, epPatterns)
+		}
 	}
 	if len(res.RPCFuncs) != 1 || res.RPCFuncs[0].Name != "AddToCart" {
 		t.Errorf("expected 1 RPC func AddToCart, got %+v", res.RPCFuncs)

@@ -81,6 +81,7 @@ type RenderSession struct {
 	usedComponents []string
 	usedSet        map[string]bool
 	hasLive        bool
+	hasPermissions bool
 	Page           *PageState
 	ContextStore   *ContextStore
 	Components     *ComponentRegistry
@@ -153,6 +154,16 @@ func (s *RenderSession) MarkLive() {
 // HasLive reports whether any component rendered during this session registered a live subscription.
 func (s *RenderSession) HasLive() bool {
 	return s.hasLive
+}
+
+// MarkPermissionsUsed records that at least one component on the page checked permissions.
+func (s *RenderSession) MarkPermissionsUsed() {
+	s.hasPermissions = true
+}
+
+// HasPermissions reports whether any component on the page checked permissions.
+func (s *RenderSession) HasPermissions() bool {
+	return s.hasPermissions
 }
 
 // LiveBinding describes a single reactive live() state variable's subscription metadata.
@@ -669,4 +680,13 @@ func (rc *RenderContext) Request() *http.Request {
 		return rc.Session.Page.Request
 	}
 	return nil
+}
+
+// IsAllowed evaluates a granular Permission Object against the active request user,
+// marking the session so `<meta name="lyn-permissions">` is hydrated for browser JS.
+func (rc *RenderContext) IsAllowed(key string) bool {
+	if rc != nil && rc.Session != nil {
+		rc.Session.MarkPermissionsUsed()
+	}
+	return IsAllowedContext(rc.PageContext(), key)
 }

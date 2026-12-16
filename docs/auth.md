@@ -7,8 +7,8 @@ import "github.com/lynjsx/lyn-go/src/auth"
 `src/auth` answers two questions on every request: **who is this?** (authentication) and **may they do
 this?** (authorization). It gives you password sign-up and sign-in with browser
 [sessions](glossary.md#session), API tokens for scripts and mobile apps, "Sign in with GitHub/Google"
-([OAuth](glossary.md#oauth)), role and permission checks, [rate limits](glossary.md#rate-limit) against
-password guessing, plus CORS and security headers.
+([OAuth](glossary.md#oauth)), role, gate, and **Granular RBAC Permission Objects** (Roles & User Groups)
+checks, [rate limits](glossary.md#rate-limit) against password guessing, plus CORS and security headers.
 
 Use it for any app where people have accounts. You don't need it for a fully public site with no
 sign-in. If your company already has a single sign-on gateway that puts the user in a trusted header,
@@ -504,8 +504,11 @@ auth.Default.DefineGate("moderate", func(u *auth.User) bool {
 })
 ```
 
-If no gate has that name, `Can(u, "admin")` is true when `u.Role == "admin"` or `u.Abilities` contains
-`"admin"` or `"*"`. A gate is the clearer choice once a rule involves more than one role.
+If no gate has that name, `Can(u, ability)` checks `u.Role == ability`, then `u.Abilities` (exact match or `"*"`),
+and finally delegates to `auth.DefaultPermissions.Allowed(ability, u)` (Granular RBAC Roles & User Groups, supporting
+wildcards like `catalog.*` and OR expressions like `catalog.edit|catalog.admin`). A gate is the clearer choice for
+custom Go logic across roles; for fine-grained UI and endpoint permissions manageable at runtime, use Granular RBAC
+below.
 
 **File: `users/delete.go`**
 
@@ -635,8 +638,63 @@ func Users() lyn.Node {
 ```
 
 To show a button only to people who may use it, compute a flag on the server, for example
-`canDelete := u != nil && auth.Default.Can(u, "admin")`, and render the button when it's true. That
-only changes the looks; the check inside `DeletePost` is what protects the data.
+`canDelete := u != nil && auth.Default.Can(u, "admin")`, and render the button when it's true — or use a
+Granular RBAC permission attribute (`<button permission="posts.delete">`). That only changes the looks; the
+check inside `DeletePost` (or `//lyn:permission`) is what protects the data.
+
+### Granular RBAC: Permission Objects, Roles & User Groups
+
+When flat roles are too coarse, use `auth.DefaultPermissions` (`*auth.PermissionManager`) to declare fine-grained
+**Permission Objects**, group them into **Roles**, assign Roles to **User Groups** (or directly to users), and
+manage everything interactively in the [Application Admin Console (`/_lyn/admin#rbac/roles`)](admin.md#granular-rbac--permission-objects).
+
+**1. Enforce permissions on endpoints, RPCs, components, and JSX in `.lyng`:**
+
+```go
+// Enforces HTTP 401 (guest) / 403 (forbidden) on endpoints and server RPCs:
+//lyn:permission catalog.manage
+//lyn:route POST /api/admin/products
+func AdminCreateProduct(...) ...
+
+// Hides a component (or renders fallback HTML) when denied:
+//lyn:permission billing.view fallback="<p>Upgrade plan</p>"
+func BillingCard() lyn.Node { ... }
+
+// Gate individual HTML tags, components, or inline JSX (stripped from DOM HTML):
+func Toolbar() lyn.Node {
+	return (
+		<section>
+			<div permission="catalog.manage"><a href="/_lyn/admin#catalog">Manage</a></div>
+			{isAllowed("catalog.export|catalog.admin") && <a href="/api/catalog">Export JSON</a>}
+		</section>
+	)
+}
+```
+
+**2. Define Permission Objects, Roles, and User Groups in Go:**
+
+When a database is attached (`db.SetDefault(conn)` or `auth.DefaultPermissions.SetDB(conn)`), `src/auth`
+auto-creates and persists to 7 SQL tables (`lyn_permission_objects`, `lyn_roles`, `lyn_role_permissions`,
+`lyn_user_groups`, `lyn_user_group_members`, `lyn_group_roles`, `lyn_user_roles`). Without a database, it
+uses a thread-safe in-memory store automatically.
+
+```go
+ctx := context.Background()
+_ = auth.DefinePermission("catalog.manage", "Manage Catalog", "Catalog", "Create or edit products")
+
+role, _ := auth.CreateRole(ctx, "Catalog Manager", "catalog_manager", "Catalog access", []string{"catalog.*"})
+_, _ = auth.CreateUserGroup(ctx, "Merchandising", "merchandising", "Merch team", []int64{role.ID}, []string{"2"})
+
+allowed := auth.PermissionsAllowed("catalog.manage", user) // true (matched by catalog.*)
+allOK := auth.PermissionsAllowedAll([]string{"catalog.view", "catalog.manage"}, user)
+report, _ := auth.InspectUser(ctx, "2") // Groups, Roles, and effective Permissions
+```
+
+- **Wildcards & OR expressions**: `*` matches everything; `catalog.*` and `billing:*` match prefixes; `a|b` allows either key.
+- **`Manager.Can` delegation**: `auth.Default.Can(u, ability)` checks explicit `DefineGate` rules, `u.Role`, and `u.Abilities` first, then delegates to `auth.DefaultPermissions.Allowed(ability, u)`. Both `//lyn:auth <ability>` and `//lyn:permission <key>` therefore work seamlessly with RBAC Roles and User Groups.
+- **Testing overrides**: use `auth.GrantPermissions([]string{"catalog.*"})` / `auth.ClearPermissionGrants()`, or `auth.SetPermissionResolver(fn)` for custom permission sources.
+
+See [admin.md](admin.md) for the full `/_lyn/admin` Access Control UI and discovery guide.
 
 ### Sign in with GitHub
 
@@ -1382,8 +1440,9 @@ Behaviour worth knowing:
   user. An invalid bearer token falls through to the session.
 - Without a `Provider`, a token's user comes from the token claims (role and abilities as they were when
   the token was issued). With a `Provider`, the user is reloaded by ID.
-- `Can(nil, x)` is false; `Can(u, "")` is true. A gate defined with `DefineGate` wins; otherwise `Role`
-  or `Abilities` (including `"*"`) must match.
+- `Can(nil, x)` is false; `Can(u, "")` is true. A gate defined with `DefineGate` wins; otherwise `u.Role == ability`,
+  `u.Abilities` (exact match or `"*"`), or `auth.DefaultPermissions.Allowed(ability, u)` (Granular RBAC Roles &
+  User Groups) must match.
 - `Enforce` order: rate limit (key `name + ":" + ClientIP(r)` unless `key=` is given) → auth → named
   middleware. An unknown middleware name is a 500. Return a `*lyn.RpcError` from a middleware to choose
   the status code.
@@ -1398,6 +1457,7 @@ Behaviour worth knowing:
 | `//lyn:auth` | Must be signed in (401 otherwise). |
 | `//lyn:auth <ability>` | Must be signed in and `Can(u, ability)` (403 otherwise). |
 | `//lyn:auth [ability] redirect=/login` | On pages: send guests (401) to `/login` with a 302. A 403 is not redirected. |
+| `//lyn:permission <key> [label=...] [group=...] [fallback=...]` | Granular RBAC check: enforces 401/403 on endpoints & RPCs, or hides/replaces a `.lyng` component with `fallback` when denied (see [admin.md](admin.md#granular-rbac--permission-objects)). |
 | `//lyn:ratelimit <max> <window>` | At most `max` calls per window per client IP. Window: seconds (`60`, `60s`) or `5m`, `1h`. Defaults: `60 60`. |
 | `//lyn:ratelimit <max> <window> key=<name>` | One shared bucket called `<name>` for **all** clients. |
 | `//lyn:middleware A,B` | Run named middlewares registered with `auth.RegisterMiddleware`. |
