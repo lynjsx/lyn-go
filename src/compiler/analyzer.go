@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -487,6 +490,9 @@ func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
 		})
 	}
 
+	// Pass 1b: `rows := lyn.Map(...)` used once as `{rows}` in the markup becomes that inline child (F2-48)
+	u.inlineMapLocals(comp, handledStmts)
+
 	// Pass 2: check illegal direct state/trigger mutation outside handlers & record locals/localHandlers
 	var bodyStmts []ast.Stmt
 	handlerDecls := make(map[*ast.Ident]bool) // the identifiers declaring local handlers
@@ -564,6 +570,238 @@ func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
 
 	// Pass 3: collect reactive lyn.PageTitle / lyn.PageHead / lyn.PageRedirect effects
 	comp.PageEffects = collectPageEffects(comp, goSrc, fset)
+}
+
+// inlineMapLocals moves `rows := lyn.Map(xs, func(x T) lyn.Node { ... })` (also MapIndexed and
+// MapSlice), declared at the top level of a component and used exactly once, as a whole `{rows}`
+// child of its markup, into that child. The inline form is the one the browser can hydrate item by
+// item (handlers and reactive text bound to the loop variable), so both spellings behave alike.
+// It only does so when Go's evaluation order can't tell the difference: nothing after the
+// declaration assigns to, takes the address of, or passes on a variable the call reads.
+func (u *SourceUnit) inlineMapLocals(comp *ComponentInfo, handled map[ast.Stmt]bool) {
+	fset := u.Fset
+	body := comp.FuncDecl.Body
+	trees := componentTrees(body, u.Extracted.Trees)
+	for i, stmt := range body.List {
+		as, ok := stmt.(*ast.AssignStmt)
+		if !ok || handled[stmt] || as.Tok != token.DEFINE || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+			continue
+		}
+		id, ok := as.Lhs[0].(*ast.Ident)
+		call, isCall := as.Rhs[0].(*ast.CallExpr)
+		if !ok || id.Obj == nil || !isCall || !isLynMapCall(call) || identUsedElsewhere(body, id) {
+			continue
+		}
+		child := singleMarkupUse(trees, id.Name)
+		if child == nil || mutatedAfter(body.List[i+1:], readsOf(call)) {
+			continue
+		}
+		goSrc := u.Extracted.GoSource
+		start, end := fset.Position(stmt.Pos()).Offset, fset.Position(stmt.End()).Offset
+		child.Expr = goSrc[fset.Position(call.Pos()).Offset:fset.Position(call.End()).Offset]
+		// Blank the declaration (keeping newlines, so offsets and line numbers stay exact).
+		blank := []byte(goSrc[start:end])
+		for j, c := range blank {
+			if c != '\n' {
+				blank[j] = ' '
+			}
+		}
+		u.Extracted.GoSource = goSrc[:start] + string(blank) + goSrc[end:]
+		handled[stmt] = true
+	}
+}
+
+// isLynMapCall reports whether call is lyn.Map, lyn.MapIndexed or lyn.MapSlice with a func literal.
+func isLynMapCall(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || len(call.Args) != 2 {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || pkg.Name != "lyn" || (sel.Sel.Name != "Map" && sel.Sel.Name != "MapIndexed" && sel.Sel.Name != "MapSlice") {
+		return false
+	}
+	_, ok = call.Args[1].(*ast.FuncLit)
+	return ok
+}
+
+// identUsedElsewhere reports whether the variable declared by decl is referenced in Go code.
+func identUsedElsewhere(body *ast.BlockStmt, decl *ast.Ident) bool {
+	used := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id != decl && id.Obj == decl.Obj {
+			used = true
+		}
+		return !used
+	})
+	return used
+}
+
+var jsxPlaceholderRE = regexp.MustCompile(`__lyn_jsx\((\d+)\)`)
+
+// componentTrees returns the JSX trees of a component body: those its Go code places, and the
+// trees nested in their expressions.
+func componentTrees(body *ast.BlockStmt, all map[int]*JsxElementNode) []*JsxElementNode {
+	var out []*JsxElementNode
+	seen := make(map[int]bool)
+	var add func(src string)
+	var walk func(el *JsxElementNode)
+	add = func(src string) {
+		for _, m := range jsxPlaceholderRE.FindAllStringSubmatch(src, -1) {
+			id, _ := strconv.Atoi(m[1])
+			if el := all[id]; el != nil && !seen[id] {
+				seen[id] = true
+				walk(el)
+			}
+		}
+	}
+	walk = func(el *JsxElementNode) {
+		out = append(out, el)
+		for _, a := range el.Attrs {
+			if a.Kind == JsxAttrExpr {
+				add(a.Value)
+			}
+		}
+		for _, ch := range el.Children {
+			switch ch.Kind {
+			case JsxChildElement:
+				walk(ch.Element)
+			case JsxChildExpr:
+				add(ch.Expr)
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "__lyn_jsx" && len(call.Args) == 1 {
+				if lit, ok := call.Args[0].(*ast.BasicLit); ok {
+					add("__lyn_jsx(" + lit.Value + ")")
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// singleMarkupUse returns the child expression `{name}` when it is the only place the markup
+// mentions name, else nil.
+func singleMarkupUse(trees []*JsxElementNode, name string) *JsxChildNode {
+	var found *JsxChildNode
+	count := 0
+	for _, el := range trees {
+		for _, a := range el.Attrs {
+			if a.Kind == JsxAttrExpr {
+				count += countIdent(a.Value, name)
+			}
+		}
+		for _, ch := range el.Children {
+			if ch.Kind != JsxChildExpr {
+				continue
+			}
+			if n := countIdent(ch.Expr, name); n > 0 {
+				count += n
+				if strings.TrimSpace(ch.Expr) == name {
+					found = ch
+				}
+			}
+		}
+	}
+	if count != 1 {
+		return nil
+	}
+	return found
+}
+
+// countIdent counts the identifier tokens equal to name in src (not field selectors like x.name).
+func countIdent(src, name string) int {
+	var sc scanner.Scanner
+	fs := token.NewFileSet()
+	sc.Init(fs.AddFile("", -1, len(src)), []byte(src), nil, 0)
+	n := 0
+	prev := token.ILLEGAL
+	for {
+		_, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			return n
+		}
+		if tok == token.IDENT && lit == name && prev != token.PERIOD {
+			n++
+		}
+		prev = tok
+	}
+}
+
+// readsOf returns the variables (resolved objects) an expression reads, excluding ones it declares.
+func readsOf(e ast.Expr) map[*ast.Object]bool {
+	out := make(map[*ast.Object]bool)
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Obj != nil && id.Obj.Kind == ast.Var {
+			if d, ok := id.Obj.Decl.(ast.Node); !ok || d.Pos() < e.Pos() || d.Pos() >= e.End() {
+				out[id.Obj] = true
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// mutatedAfter reports whether stmts (outside func literals, which don't run during render) may
+// change one of vars: an assignment, ++/--, &x, a method call on it, or passing it to a function
+// other than len/cap.
+func mutatedAfter(stmts []ast.Stmt, vars map[*ast.Object]bool) bool {
+	hit := func(e ast.Expr) bool {
+		for {
+			switch x := e.(type) {
+			case *ast.Ident:
+				return x.Obj != nil && vars[x.Obj]
+			case *ast.SelectorExpr:
+				e = x.X
+			case *ast.IndexExpr:
+				e = x.X
+			case *ast.StarExpr:
+				e = x.X
+			case *ast.ParenExpr:
+				e = x.X
+			default:
+				return false
+			}
+		}
+	}
+	found := false
+	for _, st := range stmts {
+		ast.Inspect(st, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.AssignStmt:
+				for _, l := range x.Lhs {
+					found = found || hit(l)
+				}
+			case *ast.IncDecStmt:
+				found = found || hit(x.X)
+			case *ast.RangeStmt:
+				found = found || (x.Key != nil && hit(x.Key)) || (x.Value != nil && hit(x.Value))
+			case *ast.UnaryExpr:
+				found = found || (x.Op == token.AND && hit(x.X))
+			case *ast.CallExpr:
+				if fn, ok := x.Fun.(*ast.Ident); ok && (fn.Name == "len" || fn.Name == "cap") {
+					return true
+				}
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+					found = found || hit(sel.X)
+				}
+				for _, a := range x.Args {
+					found = found || hit(a)
+				}
+			}
+			return !found
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // checkLocalHandlerReassign reports assignments to a local handler other than its declaration and

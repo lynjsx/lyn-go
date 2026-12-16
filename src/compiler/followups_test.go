@@ -171,7 +171,7 @@ func TestLocalHandlerReassignment(t *testing.T) {
 	h = func() { n = n + 2 }
 	return <button onClick={h}>{n}</button>
 }
-`, `__s.n=__pe.go.add(__s.n,2)`)
+`, `__s.n=__pe.go.i64("+",__s.n,2)`)
 	// a shadowing h in an inner scope is a different variable
 	a3MustJS(t, `func Demo(items []string) lyn.Node {
 	n := lyn.State(0)
@@ -183,7 +183,7 @@ func TestLocalHandlerReassignment(t *testing.T) {
 	}
 	return <button onClick={() => { h := 1; h = h + 1; n = h }}>{n}<span onClick={h}>+</span></button>
 }
-`, `let h=1;h=__pe.go.add(h,1);__s.n=h;`)
+`, `let h=1;h=__pe.go.i64("+",h,1);__s.n=h;`)
 }
 
 // Go's bitwise operators compile to __pe.go.bit with Go's precedence and the operand's integer type.
@@ -225,7 +225,7 @@ func TestBitwiseOperators(t *testing.T) {
 		`__s.n=__pe.go.bit("<<",__s.n,2,"int")`,
 		`__s.n=__pe.go.bit(">>",__s.n,1,"int")`,
 		`__s.n=__pe.go.bit("&^",__s.n,4,"int")`,
-		`__s.n%=7`,
+		`__s.n=__pe.go.i64("%",__s.n,7)`,
 		`let f=__pe.go.bit("&",6,3,"int")`, // untyped constants work in int
 		`m=__pe.go.bit("<<",m,1,"uint8")`,
 	)
@@ -269,4 +269,137 @@ func Item(id int, slug string, ids []int) lyn.Node {
 	if strings.Contains(err.Error(), `"id"`) || strings.Contains(err.Error(), `"slug"`) {
 		t.Errorf("int and string page parameters are supported: %v", err)
 	}
+}
+
+// Go's int and uint are 64-bit: browser code keeps values beyond ±2^53 exact (as decimal strings),
+// as it already did for int64/uint64.
+func TestPlainIntIs64BitInBrowser(t *testing.T) {
+	js := a3MustJS(t, `func Next(id int) int { return id + 1 }
+
+func Neg(id int) int { return -id }
+
+func Big(on bool) int {
+	if on {
+		return 9007199254740993
+	}
+	return 0
+}
+
+func MaxU(on bool) uint64 {
+	if on {
+		return 0xFFFFFFFFFFFFFFFF
+	}
+	return 0
+}
+
+func Less(a, b int) bool { return a < b }
+
+func Conv(v int64) int { return int(v) }
+
+func Half(v uint) uint { return v / 2 }
+
+func Demo() lyn.Node {
+	id := lyn.State(1)
+	return <p onClick={() => id = Next(id)}>{Next(id)} {Neg(id)} {Big(id > 0)} {MaxU(id > 0)} {Less(id, 2)} {Conv(int64(id))} {Half(uint(id))}</p>
+}
+`, `__pe.go.i64("+",id,1)`, `__pe.go.i64("-",0,id)`, `"9007199254740993"`, `"18446744073709551615"`, `__pe.go.i64("/u",v,2)`)
+	runCompiledJS(t, js, `
+const f = __pe.fn;
+eq(f.demo_Next(1), 2, "small values stay numbers");
+eq(f.demo_Next("9007199254740993"), "9007199254740994", "Next beyond 2^53");
+eq(f.demo_Next(9007199254740991), "9007199254740992", "crossing 2^53");
+eq(f.demo_Neg("9007199254740993"), "-9007199254740993", "unary minus");
+eq(f.demo_Big(true), "9007199254740993", "big literal");
+eq(f.demo_MaxU(true), "18446744073709551615", "uint64 literal");
+eq(f.demo_Less("9007199254740993", "9007199254740994"), true, "ordering");
+eq(f.demo_Conv("9007199254740993"), "9007199254740993", "int(int64) keeps the value");
+eq(f.demo_Half("18446744073709551615"), "9223372036854775807", "unsigned division");`)
+}
+
+// F2-48: `rows := lyn.Map(...)` used once as `{rows}` compiles exactly like the inline form;
+// when moving it could change what Go computes, the old diagnostic stays.
+func TestMapLocalInlinedIntoMarkup(t *testing.T) {
+	const head = "type Todo struct {\n\tID    int    `json:\"id\"`\n\tTitle string `json:\"title\"`\n}\n\n"
+	inline, _, err := a3Compile(t, head+`func Demo(todos []Todo) lyn.Node {
+	picked := lyn.State(0)
+	return <div><p>{picked}</p><ul>{lyn.MapIndexed(todos, func(i int, t Todo) lyn.Node {
+		return <li onClick={() => picked = t.ID}>{i}: {t.Title}</li>
+	})}</ul></div>
+}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, cf, err := a3Compile(t, head+`func Demo(todos []Todo) lyn.Node {
+	picked := lyn.State(0)
+	count := len(todos)
+	rows := lyn.MapIndexed(todos, func(i int, t Todo) lyn.Node {
+		return <li onClick={() => picked = t.ID}>{i}: {t.Title}</li>
+	})
+	h := func() { picked = count }
+	total := len(todos) + cap(todos) // reading the slice afterwards is fine
+	return <div><p>{picked}</p><ul>{rows}</ul><b onClick={h}>{count}{total}</b></div>
+}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inline, "blocks:") || !strings.Contains(local, strings.Split(strings.Split(inline, "blocks:")[1], "}});")[0]) {
+		t.Errorf("expected the local to compile like the inline lyn.MapIndexed:\ninline: %s\nlocal:  %s", inline, local)
+	}
+	if strings.Contains(cf.GoCode, "rows :=") {
+		t.Errorf("the inlined declaration must not be emitted:\n%s", cf.GoCode)
+	}
+
+	const want = `captures loop variable "t"`
+	for name, body := range map[string]string{
+		"used twice": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	return <div><ul>{rows}</ul><ol>{rows}</ol></div>`,
+		"used in Go code": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	all := []lyn.Node{rows}
+	return <div>{all[0]}</div>`,
+		"not a whole child": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	return <ul>{lyn.If(picked > 0, rows, nil)}</ul>`,
+		"slice reassigned later": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	todos = append(todos, Todo{})
+	return <ul>{rows}</ul>`,
+		"slice changed in place": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	slices.Reverse(todos)
+	return <ul>{rows}</ul>`,
+		"element changed": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	todos[0].Title = "x"
+	return <ul>{rows}</ul>`,
+		"element incremented": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	todos[0].ID++
+	return <ul>{rows}</ul>`,
+		"changed through a pointer": `	tp := &todos
+	rows := lyn.Map(*tp, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	(*tp)[0].Title = "x"
+	return <ul>{rows}</ul>`,
+		"address taken": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	p := &todos
+	_ = p
+	return <ul>{rows}</ul>`,
+		"method call": `	rows := lyn.Map(todos, func(t Todo) lyn.Node { return <li onClick={() => picked = t.ID}>{t.Title}</li> })
+	for i := range todos {
+		_ = i
+	}
+	todos.Sort()
+	return <ul>{rows}</ul>`,
+	} {
+		src := head + "type Todos []Todo\n\nfunc (Todos) Sort() {}\n\nfunc Demo(todos Todos) lyn.Node {\n\tpicked := lyn.State(0)\n" + body + "\n}\n"
+		_, _, err := a3Compile(t, src)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %q, got %v", name, want, err)
+		}
+	}
+}
+
+// Sized integer types (int32, uint8, ...) can't exceed 2^53, so they keep plain JS numbers.
+func TestSizedIntsStayNumbers(t *testing.T) {
+	a3MustJS(t, a3Handler(`var a int32 = 7
+		a /= 2
+		b := a / 2
+		a++
+		n = int(a + b)`), "a=__pe.go.idiv(a,2)", "let b=__pe.go.idiv(a,2)", "a++")
 }

@@ -60,6 +60,9 @@ func LeaseOwner(ctx context.Context) string // lease token of the executing run 
 - **Fencing.** `DatabaseJournal.SaveRun` (and `MemoryJournal.SaveRun`) refuse writes from an executor
   whose lease was taken over (`ErrLeaseLost`) instead of overwriting newer state.
 - Final journal writes are no longer ignored: a failing `SaveRun` is returned from Start/Resume/Signal.
+- The `DatabaseJournal` lease (exclusive holder, same-owner renewal, expiry takeover) and concurrent
+  Tick/Signal from 8 engines on separate pools are verified on real PostgreSQL and MySQL/MariaDB by the
+  integration suite in [`integration/`](../integration/README.md).
 
 ## Schema
 

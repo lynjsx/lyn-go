@@ -414,6 +414,27 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, sub string) {
 	case "live":
 		writeStudioJSON(w, http.StatusOK, live.Default.Stats())
 
+	case "live/notify":
+		if !s.verifyMutate(w, r) {
+			return
+		}
+		var req struct {
+			Channel string `json:"channel"`
+			Payload any    `json:"payload"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		ch := strings.TrimSpace(req.Channel)
+		if ch == "" {
+			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": "Channel required"})
+			return
+		}
+		cursor, err := live.Default.Publish(r.Context(), ch, req.Payload)
+		if err != nil {
+			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": ch, "cursor": cursor})
+
 	case "queues/retry":
 		if !s.verifyMutate(w, r) {
 			return
@@ -458,194 +479,850 @@ func writeStudioJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-const studioHTML = `<!DOCTYPE html>
+const studioHTML = `<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lyn Studio (Go)</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyn Studio — Developer Management UI</title>
+<script>(function(){try{var t=localStorage.getItem('lyn_studio_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark');document.documentElement.dataset.theme=t;}catch(e){}})();</script>
 <style>
-:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--fg:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--green:#3fb950;--red:#f85149;--amber:#d29922}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;display:flex;min-height:100vh}
-nav{width:230px;background:var(--panel);border-right:1px solid var(--border);padding:18px 12px;flex-shrink:0}
-.brand{font-weight:800;font-size:17px;padding:0 10px 16px;border-bottom:1px solid var(--border);margin-bottom:12px;display:flex;align-items:center;gap:8px}
-.pill{font-size:10px;background:#1f6feb;color:#fff;padding:2px 6px;border-radius:999px;font-weight:700}
-nav button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--muted);padding:9px 12px;border-radius:7px;cursor:pointer;font:inherit;margin-bottom:3px}
-nav button:hover{background:#21262d;color:var(--fg)}
-nav button.active{background:#1f6feb22;color:var(--accent);font-weight:600}
-main{flex:1;padding:26px 32px;max-width:1180px}
-h1{margin:0 0 18px;font-size:22px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:20px}
-.stat{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
-.stat .num{font-size:26px;font-weight:700}
-.stat .lbl{font-size:12px;color:var(--muted)}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:16px}
-.card h2{margin:0 0 12px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #21262d}
-th{color:var(--muted);font-weight:600}
-code,textarea,input,select{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.badge{display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;background:#21262d;color:var(--fg);margin-right:4px}
-.badge.ok{background:#23863633;color:var(--green)}
-.badge.err{background:#f8514933;color:var(--red)}
-.badge.warn{background:#d2992233;color:var(--amber)}
-.btn{background:#238636;color:#fff;border:0;border-radius:7px;padding:7px 14px;font:inherit;font-weight:600;cursor:pointer}
-.btn.sec{background:#21262d;color:var(--fg);border:1px solid var(--border)}
-textarea,select,input{background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:8px 10px;width:100%}
-pre{background:#0d1117;border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;font-size:12.5px}
-.row{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+  :root{--bg:#262626;--panel:#303030;--panel2:#3a3a3a;--code-bg:#1c1c1c;--border:#444444;--border-hover:#5c6385;--th-bg:rgba(255,255,255,.04);--text:#e6e6e6;--muted:#a6a6a6;--group:#8c8c8c;--accent:#8892bf;--accent2:#4f5b93;--accent-text:#c8cff0;--accent-soft:rgba(136,146,191,.2);--accent-border:rgba(136,146,191,.45);--btn-text:#ffffff;--link:#99a7e0;--ok:#34d399;--ok-text:#6ee7b7;--warn:#f59e0b;--warn-text:#fcd34d;--err:#f43f5e;--err-text:#fda4af;--info-text:#93c5fd;--teal-text:#c8cff0;--h1-border:#4f5b93;--tb-bg:#4f5b93;--tb-border:#353d66;--tb-active:#353d66;--tb-text:#eef0fa;--tb-pill-bg:rgba(0,0,0,.22);--tb-pill-border:rgba(255,255,255,.22);--side-bg:#222222;--side-border:#383838;--side-text:#cccccc;--side-muted:#8f8f8f;--side-hover:#2e2e2e;--side-active:#3d4775;--side-active-text:#ffffff;--topbar-h:52px;color-scheme:dark}
+  :root[data-theme="light"]{--bg:#f2f2f2;--panel:#ffffff;--panel2:#e6e8f2;--code-bg:#f7f7f7;--border:#cccccc;--border-hover:#8892bf;--th-bg:#eceef6;--text:#333333;--muted:#666666;--group:#999999;--accent:#4f5b93;--accent2:#8892bf;--accent-text:#364070;--accent-soft:rgba(79,91,147,.12);--accent-border:rgba(79,91,147,.35);--btn-text:#ffffff;--link:#336699;--ok:#059669;--ok-text:#047857;--warn:#d97706;--warn-text:#b45309;--err:#cc2244;--err-text:#b91c1c;--info-text:#336699;--teal-text:#4f5b93;--h1-border:#c4c9df;--tb-bg:#8892bf;--tb-border:#4f5b93;--tb-active:#4f5b93;--tb-text:#ffffff;--tb-pill-bg:rgba(53,61,102,.32);--tb-pill-border:rgba(255,255,255,.28);--side-bg:#333333;--side-border:#444444;--side-text:#d4d4d4;--side-muted:#999999;--side-hover:#404040;--side-active:#4f5b93;--side-active-text:#ffffff;color-scheme:light}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Fira Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column;overflow-x:hidden}
+  .topbar{position:sticky;top:0;z-index:30;height:var(--topbar-h);background:var(--tb-bg);border-bottom:4px solid var(--tb-border);display:flex;align-items:stretch;justify-content:space-between;gap:8px;padding:0 14px;color:var(--tb-text);box-shadow:0 2px 6px rgba(0,0,0,.18)}
+  .tb-left,.tb-center,.tb-right{display:flex;align-items:center;gap:6px;min-width:0}
+  .tb-center{align-items:stretch;gap:0;overflow-x:auto;scrollbar-width:none}
+  .tb-center::-webkit-scrollbar{display:none}
+  .tb-right{flex-shrink:0}
+  .tb-brand{display:flex;align-items:center;gap:7px;font-weight:700;font-size:15px;white-space:nowrap;padding-right:6px;color:#ffffff;letter-spacing:-.01em}
+  .php-mark{display:inline-flex;align-items:center;justify-content:center;padding:2px 12px 4px;border-radius:999px;background:#4f5b93;border:2px solid rgba(255,255,255,.8);color:#ffffff;font:italic 800 20px/1.05 ui-sans-serif,system-ui,sans-serif;letter-spacing:-.02em;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+  .icon-btn{background:var(--tb-pill-bg);border:1px solid var(--tb-pill-border);color:#ffffff;width:28px;height:28px;padding:0;line-height:1;border-radius:3px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:13px;flex-shrink:0}
+  .icon-btn:hover{background:rgba(0,0,0,.34)}
+  .top-nav{background:none;border:none;color:var(--tb-text);padding:0 11px;border-radius:0;cursor:pointer;font:500 13px/1 "Fira Sans",ui-sans-serif,system-ui;white-space:nowrap;display:inline-flex;align-items:center;opacity:.92;transition:background .12s,opacity .12s}
+  .top-nav:hover{background:rgba(0,0,0,.14);opacity:1;color:#ffffff}
+  .top-nav.active{background:var(--tb-active);color:#ffffff;opacity:1;box-shadow:inset 0 3px 5px rgba(0,0,0,.22)}
+  .pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:3px;font-size:12px;line-height:1;background:var(--panel2);border:1px solid var(--border);color:var(--text);white-space:nowrap;cursor:pointer;text-decoration:none}
+  .pill:hover{border-color:var(--border-hover)}
+  .topbar .pill{height:28px;padding:0 9px;line-height:1;background:var(--tb-pill-bg);border-color:var(--tb-pill-border);color:#ffffff;font-family:inherit}
+  .topbar .pill:hover{background:rgba(0,0,0,.34);border-color:rgba(255,255,255,.45)}
+  .topbar #tb-user{max-width:145px;overflow:hidden;text-overflow:ellipsis;display:inline-block;line-height:26px}
+  .pill.imp{background:#883b5d;border-color:rgba(255,255,255,.35);color:#ffffff}
+  .shell{display:flex;flex:1;min-height:calc(100vh - var(--topbar-h));min-width:0}
+  aside.sidebar{width:228px;background:var(--side-bg);color:var(--side-text);border-right:1px solid var(--side-border);padding:14px 10px;display:flex;flex-direction:column;gap:3px;flex-shrink:0;position:sticky;top:var(--topbar-h);height:calc(100vh - var(--topbar-h));overflow-y:auto;transition:width .15s ease,padding .15s ease}
+  body.sidebar-collapsed aside.sidebar{width:0;padding:0;border-right:none;overflow:hidden}
+  .side-group{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--side-muted);padding:12px 10px 4px;border-bottom:1px dotted rgba(255,255,255,.12);margin-bottom:4px}
+  .side-group:first-child{padding-top:2px}
+  .nav{background:none;border:none;color:var(--side-text);text-align:left;padding:7px 10px;border-radius:3px;cursor:pointer;font:500 13px/1.3 "Fira Sans",ui-sans-serif,system-ui;display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%}
+  .nav:hover{background:var(--side-hover);color:#ffffff}
+  .nav.active{background:var(--side-active);color:var(--side-active-text)}
+  .nav-count{font:600 11px/1 ui-monospace,monospace;padding:2px 6px;border-radius:3px;background:rgba(255,255,255,.1);color:var(--side-text)}
+  .nav.active .nav-count{background:rgba(255,255,255,.22);color:#ffffff}
+  .side-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--side-border);display:flex;flex-direction:column;gap:6px}
+  main{flex:1;padding:20px 24px;overflow-x:hidden;min-width:0;max-width:100%}
+  h1{margin:0 0 18px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px;margin-bottom:20px}
+  .stat{background:var(--panel);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:3px;padding:14px 16px}
+  .stat .label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  .stat .val{font-size:24px;font-weight:700;margin-top:4px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:3px;margin-bottom:18px;overflow-x:auto}
+  .card-head{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--th-bg);font-weight:600;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;gap:10px;flex-wrap:wrap}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:9px 14px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12px;background:var(--th-bg)}
+  tr:last-child td{border-bottom:none}
+  code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+  pre{margin:0;padding:14px;background:var(--code-bg);overflow:auto;max-height:340px;border-radius:3px;border:1px solid var(--border)}
+  .badge{display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;font-family:ui-monospace,monospace}
+  .b-get{background:rgba(16,185,129,.15);color:var(--ok-text)}
+  .b-post{background:rgba(59,130,246,.16);color:var(--info-text)}
+  .b-err{background:rgba(244,63,94,.18);color:var(--err-text)}
+  .b-warn{background:rgba(245,158,11,.18);color:var(--warn-text)}
+  .b-attr{background:var(--accent-soft);color:var(--teal-text);margin-right:4px}
+  .btn{background:var(--accent);color:var(--btn-text);border:none;padding:7px 13px;border-radius:3px;font:600 12px/1 "Fira Sans",ui-sans-serif,system-ui;cursor:pointer}
+  .btn:hover{filter:brightness(1.08)}
+  .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
+  .btn.danger{background:var(--err);color:#fff}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  input,textarea,select{background:var(--code-bg);border:1px solid var(--border);color:var(--text);border-radius:3px;padding:7px 10px;font:13px ui-monospace,monospace}
+  textarea{width:100%;min-height:84px;resize:vertical}
+  .pad{padding:16px}
+  .muted{color:var(--muted)}
+  a{color:var(--link);text-decoration:none}
+  a:hover{text-decoration:underline}
+  @media (max-width: 960px){.tb-center{display:none}}
 </style>
 </head>
 <body>
-<nav>
-  <div class="brand">Lyn Studio <span class="pill">GO</span></div>
-  <button data-tab="overview" class="active">Overview</button>
-  <button data-tab="routes">Routes &amp; RPC Playground</button>
-  <button data-tab="auth">Auth &amp; Middleware</button>
-  <button data-tab="db">Database &amp; Migrations</button>
-  <button data-tab="queues">Queues &amp; Workflows</button>
-  <button data-tab="live">Live Subscriptions</button>
-  <button data-tab="traces">Traces (OTel)</button>
-  <button data-tab="runtime">Mail, Cache &amp; WS</button>
-  <button data-tab="profiler">Request &amp; SQL Profiler</button>
-  <button data-tab="diagnostics">Diagnostics (lyn check)</button>
-</nav>
-<main id="view">Loading Studio...</main>
+<header class="topbar">
+  <div class="tb-left">
+    <button class="icon-btn" id="toggle-sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
+    <div class="tb-brand"><span class="php-mark">lyn</span> Studio</div>
+  </div>
+  <nav class="tb-center" aria-label="Primary sections">
+    <button class="top-nav active" data-tab="overview">Overview</button>
+    <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
+    <button class="top-nav" data-tab="auth">Auth &amp; Middleware</button>
+    <button class="top-nav" data-tab="db">Database</button>
+    <button class="top-nav" data-tab="live">Live Hub</button>
+    <button class="top-nav" data-tab="queues">Jobs &amp; Queue</button>
+    <button class="top-nav" data-tab="profiler">Profiler</button>
+    <button class="top-nav" data-tab="diagnostics">Diagnostics</button>
+  </nav>
+  <div class="tb-right">
+    <button class="pill" id="tb-go" onclick="switchTab('overview','summary')" title="Go runtime">Go</button>
+    <button class="pill" id="tb-user" onclick="switchTab('auth','impersonation')" title="Account Impersonation">Guest</button>
+    <button class="pill" id="tb-db" onclick="switchTab('db','tables')" title="Database status">DB: —</button>
+    <button class="pill" id="tb-live" onclick="switchTab('live','subscriptions')" title="Live Hub">Live: —</button>
+    <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
+    <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
+    <a class="pill" href="/">App ↗</a>
+  </div>
+</header>
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Section menu"></aside>
+  <main id="studio-main"></main>
+</div>
 <script>
-const api = (path, opts) => fetch('/_lyn/studio/api/' + path, Object.assign({ headers: { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' } }, opts)).then(r => r.json());
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let currentTab = 'overview';
-
-document.querySelectorAll('nav button').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    currentTab = btn.dataset.tab;
-    render();
-  };
-});
-
-async function render() {
-  const el = document.getElementById('view');
-  if (currentTab === 'overview') {
-    const d = await api('overview');
-    const envRows = Object.entries(d.env || {}).map(([k,v]) => '<tr><td><code>'+esc(k)+'</code></td><td><code>'+esc(v)+'</code></td></tr>').join('') || '<tr><td colspan="2" class="muted">No .env keys loaded</td></tr>';
-    el.innerHTML = '<h1>Overview</h1><div class="grid">' +
-      '<div class="stat"><div class="num">'+d.counts.pages+'</div><div class="lbl">Pages</div></div>' +
-      '<div class="stat"><div class="num">'+d.counts.endpoints+'</div><div class="lbl">JSON Endpoints</div></div>' +
-      '<div class="stat"><div class="num">'+d.counts.rpcs+'</div><div class="lbl">Server RPCs</div></div>' +
-      '<div class="stat"><div class="num">'+d.counts.components+'</div><div class="lbl">Reactive Islands</div></div>' +
-      '<div class="stat"><div class="num">'+((d.live&&d.live.subscribers)||0)+'</div><div class="lbl">Live Subscribers</div></div></div>' +
-      '<div class="card"><h2>Runtime</h2><table><tr><td>Go Toolchain</td><td><code>'+esc(d.goVersion)+'</code></td></tr><tr><td>Navigation</td><td><span class="badge ok">'+(d.spa?'SPA':'SSR')+'</span></td></tr><tr><td>Hot Reload</td><td><span class="badge '+(d.hot?'ok':'warn')+'">'+(d.hot?'Active':'Off')+'</span></td></tr><tr><td>Live Transport</td><td><code>'+esc((d.live&&d.live.transport)||'memory')+'</code> ('+((d.live&&d.live.published)||0)+' published)</td></tr></table></div>' +
-      '<div class="card"><h2>Environment (secrets masked)</h2><table>'+envRows+'</table></div>';
-  } else if (currentTab === 'routes') {
-    const d = await api('routes');
-    const pageRows = (d.pages||[]).map(p => '<tr><td><a style="color:var(--accent)" href="'+esc(p.pattern)+'" target="_blank"><code>'+esc(p.pattern)+'</code></a></td><td><code>'+esc(p.component)+'</code></td><td>'+esc((p.layouts||[]).join(' → '))+'</td></tr>').join('') || '<tr><td colspan="3">None</td></tr>';
-    const epRows = (d.endpoints||[]).map(e => '<tr><td><span class="badge ok">'+esc(e.method)+'</span></td><td><code>'+esc(e.pattern)+'</code></td><td><code>'+esc(e.name)+'</code></td></tr>').join('') || '<tr><td colspan="3">None</td></tr>';
-    const rpcOpts = (d.rpcs||[]).map(r => '<option value="'+esc(r.name)+'">'+esc(r.name)+'('+(r.params||[]).map(p=>p.name+': '+p.type).join(', ')+')</option>').join('');
-    el.innerHTML = '<h1>Routes &amp; RPC Playground</h1>' +
-      '<div class="card"><h2>RPC Playground</h2>' +
-      (rpcOpts ? '<div class="row"><select id="rpcFn">'+rpcOpts+'</select><button class="btn" id="rpcRun">Run RPC</button></div><textarea id="rpcArgs" rows="3" placeholder=\'["arg1", 2]\'>[]</textarea><pre id="rpcOut" style="margin-top:10px">Click "Run RPC" to call /_lyn/rpc live.</pre>' : '<p>No server RPC functions registered yet.</p>') +
-      '</div>' +
-      '<div class="card"><h2>Pages</h2><table><tr><th>Pattern</th><th>Component</th><th>Layouts</th></tr>'+pageRows+'</table></div>' +
-      '<div class="card"><h2>JSON Endpoints</h2><table><tr><th>Method</th><th>Pattern</th><th>Handler</th></tr>'+epRows+'</table></div>';
-    const runBtn = document.getElementById('rpcRun');
-    if (runBtn) runBtn.onclick = async () => {
-      const fn = document.getElementById('rpcFn').value;
-      const out = document.getElementById('rpcOut');
-      let args;
-      try { args = JSON.parse(document.getElementById('rpcArgs').value || '[]'); } catch (e) { out.textContent = 'Invalid JSON: ' + e.message; return; }
-      const t0 = performance.now();
-      const res = await fetch('/_lyn/rpc', { method: 'POST', headers: {'Content-Type':'application/json','X-Lyn-Rpc':'1'}, body: JSON.stringify({fn, args}) });
-      const text = await res.text();
-      out.textContent = 'HTTP ' + res.status + ' (' + (performance.now()-t0).toFixed(1) + ' ms)\n' + text;
-    };
-  } else if (currentTab === 'auth') {
-    const [imp, mw] = await Promise.all([api('impersonation'), api('middlewares')]);
-    const userBtns = (imp.users||[]).map(u => '<button class="btn sec" data-imp="'+esc(u.id)+'">Impersonate '+esc(u.email||u.name||u.id)+'</button>').join(' ');
-    el.innerHTML = '<h1>Auth &amp; Middleware</h1>' +
-      '<div class="card"><h2>Account Impersonation</h2>' +
-      (imp.active ? '<p>Active impersonation: <span class="badge warn">'+esc(imp.active.email||imp.active.id)+'</span> <button class="btn sec" id="stopImp">Stop</button></p>' : '<p>Not impersonating.</p>') +
-      '<div class="row">' + (userBtns || '<span style="color:var(--muted)">Configure auth.Default.Provider to enable one-click impersonation.</span>') + '</div></div>' +
-      '<div class="card"><h2>Registered Named Middlewares</h2><p>' + ((mw.named||[]).map(n=>'<span class="badge">'+esc(n)+'</span>').join(' ') || 'None') + '</p></div>';
-    document.querySelectorAll('[data-imp]').forEach(b => b.onclick = async () => { await api('impersonation/start', {method:'POST', body: JSON.stringify({id: b.dataset.imp})}); render(); });
-    const stop = document.getElementById('stopImp');
-    if (stop) stop.onclick = async () => { await api('impersonation/stop', {method:'POST'}); render(); };
-  } else if (currentTab === 'db') {
-    const [d, m] = await Promise.all([api('db/tables'), api('migrations')]);
-    const tBtns = (d.tables||[]).map(t => '<button class="btn sec" data-tbl="'+esc(t)+'">'+esc(t)+'</button>').join(' ');
-    const mRows = (m.migrations||[]).map(x => '<tr><td><code>'+esc(x.name)+'</code></td><td><span class="badge '+(x.applied?'ok':'warn')+'">'+(x.applied?'Applied (batch '+x.batch+')':'Pending')+'</span></td></tr>').join('') || '<tr><td colspan="2">No migrations configured</td></tr>';
-    el.innerHTML = '<h1>Database &amp; Migrations</h1>' +
-      '<div class="card"><h2>Tables ('+(d.connected ? esc(d.dialect) : 'not connected')+')</h2><div class="row">'+(tBtns||'None')+'</div><pre id="dbOut">Select a table or run a read-only SQL query below.</pre>' +
-      '<div class="row" style="margin-top:10px"><input id="sqlIn" placeholder="SELECT * FROM ..."><button class="btn" id="sqlRun">Query</button></div></div>' +
-      '<div class="card"><h2>Migrations</h2><table><tr><th>Migration</th><th>Status</th></tr>'+mRows+'</table></div>';
-    document.querySelectorAll('[data-tbl]').forEach(b => b.onclick = async () => {
-      const r = await api('db/rows?table=' + encodeURIComponent(b.dataset.tbl));
-      document.getElementById('dbOut').textContent = JSON.stringify(r.rows, null, 2);
-    });
-    const sr = document.getElementById('sqlRun');
-    if (sr) sr.onclick = async () => {
-      const r = await api('db/query', {method:'POST', body: JSON.stringify({sql: document.getElementById('sqlIn').value})});
-      document.getElementById('dbOut').textContent = JSON.stringify(r, null, 2);
-    };
-  } else if (currentTab === 'profiler') {
-    const d = await api('profiler');
-    const rRows = (d.requests||[]).map(r => '<tr><td>'+esc(r.timestamp)+'</td><td><span class="badge">'+esc(r.method)+'</span></td><td><code>'+esc(r.path)+'</code></td><td><span class="badge '+(r.status<400?'ok':'err')+'">'+r.status+'</span></td><td>'+r.durationMs.toFixed(2)+' ms</td></tr>').join('') || '<tr><td colspan="5">No requests recorded yet</td></tr>';
-    const qRows = (d.queries||[]).map(q => '<tr><td><code>'+esc(q.sql)+'</code></td><td>'+q.durationMs.toFixed(2)+' ms</td><td>'+esc(q.error||'')+'</td></tr>').join('') || '<tr><td colspan="3">No SQL queries recorded</td></tr>';
-    el.innerHTML = '<h1>Request &amp; SQL Profiler</h1><div class="row"><button class="btn sec" id="profRefresh">Refresh</button><button class="btn sec" id="profClear">Clear</button></div>' +
-      '<div class="card"><h2>Recent Requests</h2><table><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Duration</th></tr>'+rRows+'</table></div>' +
-      '<div class="card"><h2>Recent SQL Queries</h2><table><tr><th>SQL</th><th>Duration</th><th>Error</th></tr>'+qRows+'</table></div>';
-    document.getElementById('profRefresh').onclick = render;
-    document.getElementById('profClear').onclick = async () => { await api('profiler/clear', {method:'POST'}); render(); };
-  } else if (currentTab === 'queues') {
-    const d = await api('queues');
-    const st = d.stats || {pending:0,delayed:0,failed:0,trackedProgress:0};
-    const progRows = (d.progress||[]).map(p => '<tr><td><code>'+esc(p.jobId)+'</code></td><td><span class="badge '+(p.status==='completed'?'ok':p.status==='failed'?'err':'warn')+'">'+esc(p.status)+'</span></td><td>'+esc(p.progress)+'%</td><td>'+esc(p.message||p.error||'')+'</td></tr>').join('') || '<tr><td colspan="4">No tracked job progress</td></tr>';
-    const pRows = (d.pending||[]).map(j => '<tr><td><code>'+esc(j.id)+'</code></td><td><code>'+esc(j.name)+'</code></td><td>'+esc(j.queue)+'</td><td>'+j.attempts+'/'+j.maxTries+'</td></tr>').join('') || '<tr><td colspan="4">Queue empty</td></tr>';
-    const fRows = (d.failed||[]).map(j => '<tr><td><code>'+esc(j.id)+'</code></td><td><code>'+esc(j.name)+'</code></td><td>'+esc(j.error)+'</td><td><button class="btn sec" data-retry="'+esc(j.id)+'">Retry</button></td></tr>').join('') || '<tr><td colspan="4">No failed jobs</td></tr>';
-    const scRows = (d.schedules||d.scheduled||[]).map(t => '<tr><td><code>'+esc(t.Expr)+'</code></td><td><code>'+esc(t.Name)+'</code></td><td>'+esc(t.Description||'')+'</td></tr>').join('') || '<tr><td colspan="3">No scheduled tasks</td></tr>';
-    const wRows = (d.workflows||[]).map(w => '<tr><td><code>'+esc(w.id)+'</code></td><td><code>'+esc(w.name)+'</code></td><td><span class="badge '+(w.status==='completed'?'ok':w.status==='failed'?'err':'warn')+'">'+esc(w.status)+'</span></td><td>'+Object.keys(w.journal||{}).length+' step(s)</td></tr>').join('') || '<tr><td colspan="4">No durable workflow runs</td></tr>';
-    el.innerHTML = '<h1>Queues, Progress &amp; Scheduler</h1>' +
-      '<div class="grid"><div class="stat"><div class="num">'+st.pending+'</div><div class="lbl">Pending</div></div><div class="stat"><div class="num">'+(st.reserved||0)+'</div><div class="lbl">Running</div></div><div class="stat"><div class="num">'+st.delayed+'</div><div class="lbl">Delayed</div></div><div class="stat"><div class="num">'+st.failed+'</div><div class="lbl">Failed</div></div><div class="stat"><div class="num">'+st.trackedProgress+'</div><div class="lbl">Tracked Progress</div></div></div>' +
-      '<div class="card"><h2>Queue Progress</h2><table><tr><th>Job ID</th><th>Status</th><th>Progress</th><th>Message</th></tr>'+progRows+'</table></div>' +
-      '<div class="card"><h2>Pending Jobs</h2><table><tr><th>ID</th><th>Job</th><th>Queue</th><th>Attempts</th></tr>'+pRows+'</table></div>' +
-      '<div class="card"><h2>Failed Jobs</h2><table><tr><th>ID</th><th>Job</th><th>Error</th><th></th></tr>'+fRows+'</table></div>' +
-      '<div class="card"><h2>Scheduled Tasks</h2><table><tr><th>Cron</th><th>Name</th><th>Description</th></tr>'+scRows+'</table></div>' +
-      '<div class="card"><h2>Durable Workflows</h2><table><tr><th>Run ID</th><th>Workflow</th><th>Status</th><th>Journal</th></tr>'+wRows+'</table></div>';
-    document.querySelectorAll('[data-retry]').forEach(b => b.onclick = async () => { await api('queues/retry', {method:'POST', body: JSON.stringify({id: b.dataset.retry})}); render(); });
-  } else if (currentTab === 'live') {
-    const d = await api('live');
-    const chRows = (d.channels||[]).map(c => '<span class="badge">'+esc(c)+'</span>').join(' ') || 'None';
-    const tblRows = (d.watchedTables||[]).map(t => '<span class="badge ok">'+esc(t)+'</span>').join(' ') || 'None';
-    el.innerHTML = '<h1>Live Subscriptions</h1>' +
-      '<div class="grid"><div class="stat"><div class="num">'+(d.subscribers||0)+'</div><div class="lbl">Active Subscribers</div></div><div class="stat"><div class="num">'+(d.published||0)+'</div><div class="lbl">Events Published</div></div><div class="stat"><div class="num">'+(d.cursor||0)+'</div><div class="lbl">Latest Cursor</div></div></div>' +
-      '<div class="card"><h2>Transport &amp; Hub</h2><table><tr><td>Transport</td><td><code>'+esc(d.transport||'memory')+'</code></td></tr><tr><td>Retention</td><td>'+esc(d.retentionSeconds||0)+'s</td></tr><tr><td>External Hub</td><td><code>'+esc(d.hubUrl||'(none)')+'</code></td></tr></table></div>' +
-      '<div class="card"><h2>Authorized Channels</h2><p>'+chRows+'</p></div>' +
-      '<div class="card"><h2>Watched DB Tables</h2><p>'+tblRows+'</p></div>';
-  } else if (currentTab === 'traces') {
-    const d = await api('traces');
-    const sRows = (d.spans||[]).map(s => '<tr><td><code>'+esc(s.traceId.slice(0,12))+'</code></td><td><code>'+esc(s.name)+'</code></td><td><span class="badge">'+esc(s.kind)+'</span></td><td><span class="badge '+(s.status==='error'?'err':'ok')+'">'+esc(s.status)+'</span></td><td>'+s.durationMs.toFixed(2)+' ms</td></tr>').join('') || '<tr><td colspan="5">No OpenTelemetry spans recorded yet</td></tr>';
-    el.innerHTML = '<h1>OpenTelemetry Traces</h1><div class="row"><button class="btn sec" id="trRefresh">Refresh</button><button class="btn sec" id="trClear">Clear</button></div>' +
-      '<div class="card"><h2>Recent Spans</h2><table><tr><th>Trace</th><th>Span</th><th>Kind</th><th>Status</th><th>Duration</th></tr>'+sRows+'</table></div>';
-    document.getElementById('trRefresh').onclick = render;
-    document.getElementById('trClear').onclick = async () => { await api('traces/clear', {method:'POST'}); render(); };
-  } else if (currentTab === 'runtime') {
-    const d = await api('runtime');
-    const mRows = (d.mail||[]).map(m => '<tr><td>'+esc((m.to||[]).join(', '))+'</td><td>'+esc(m.subject)+'</td><td>'+esc(m.sentAt)+'</td></tr>').join('') || '<tr><td colspan="3">No sent emails recorded</td></tr>';
-    const cRows = Object.entries(d.channels||{}).map(([ch,n]) => '<tr><td><code>'+esc(ch)+'</code></td><td>'+n+' subscriber(s)</td></tr>').join('') || '<tr><td colspan="2">No active WebSocket/SSE channels</td></tr>';
-    el.innerHTML = '<h1>Mail, Cache &amp; Broadcasting</h1>' +
-      '<div class="card"><h2>Sent Mail Inspector</h2><table><tr><th>To</th><th>Subject</th><th>Sent</th></tr>'+mRows+'</table></div>' +
-      '<div class="card"><h2>Cache Keys</h2><p>'+((d.cacheKeys||[]).map(k=>'<span class="badge">'+esc(k)+'</span>').join(' ')||'Empty')+'</p></div>' +
-      '<div class="card"><h2>Broadcast Channels (/_lyn/ws)</h2><table><tr><th>Channel</th><th>Subscribers</th></tr>'+cRows+'</table></div>';
-  } else if (currentTab === 'diagnostics') {
-    const d = await api('diagnostics');
-    const errs = d.errors || [];
-    el.innerHTML = '<h1>Diagnostics (lyn check)</h1><div class="card">' +
-      (errs.length === 0 ? '<p><span class="badge ok">Clean</span> Zero issues across all .lyng files.</p>' :
-        '<table><tr><th>Location</th><th>Message</th></tr>' + errs.map(e => '<tr><td><code>'+esc(e.file)+':'+e.line+':'+e.col+'</code></td><td>'+esc(e.message)+' '+esc(e.suggestion||'')+'</td></tr>').join('') + '</table>') +
-      '</div>';
-  }
+const API = '/_lyn/studio/api/';
+const RPC_URL = '/_lyn/rpc';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, Object.assign({}, opts, {
+    headers: Object.assign({ 'X-Lyn-Studio': '1' }, opts.body ? { 'Content-Type': 'application/json' } : {}, opts.headers || {})
+  }));
+  return res.json();
 }
-render();
+
+let activeTab = 'overview';
+let activeSub = null;
+const cache = {};
+
+function switchTab(tab, sub = null) {
+  activeTab = tab;
+  activeSub = sub;
+  document.querySelectorAll('.top-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  loadTab(tab, sub);
+}
+window.switchTab = switchTab;
+
+document.querySelectorAll('.top-nav').forEach(btn => {
+  btn.onclick = () => switchTab(btn.dataset.tab, null);
+});
+document.getElementById('toggle-sidebar').onclick = () => {
+  document.body.classList.toggle('sidebar-collapsed');
+};
+
+function syncThemeBtn() {
+  const isLight = document.documentElement.dataset.theme === 'light';
+  const btn = document.getElementById('toggle-theme');
+  if (!btn) return;
+  btn.textContent = isLight ? '☾' : '☀';
+  btn.title = isLight ? 'Switch to dark theme' : 'Switch to light theme';
+  btn.setAttribute('aria-label', btn.title);
+}
+document.getElementById('toggle-theme').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('lyn_studio_theme', next); } catch (e) {}
+  syncThemeBtn();
+};
+syncThemeBtn();
+
+const setSidebar = html => { document.getElementById('sidebar').innerHTML = html; };
+const setMain = html => { document.getElementById('studio-main').innerHTML = html; };
+
+function guardBadges(item) {
+  let out = '';
+  if (item.auth && item.auth.required) {
+    out += '<span class="badge b-warn">auth' + (item.auth.ability ? ': ' + esc(item.auth.ability) : '') + '</span> ';
+  }
+  if (item.rateLimit && item.rateLimit.max) {
+    out += '<span class="badge b-attr">' + item.rateLimit.max + '/' + item.rateLimit.decaySeconds + 's</span>';
+  }
+  (item.middleware || []).forEach(m => {
+    out += '<span class="badge b-attr">' + esc(m) + '</span>';
+  });
+  return out || '<span class="muted">public</span>';
+}
+
+async function refreshChrome() {
+  try {
+    const [ov, imp, dbt] = await Promise.all([api('overview'), api('impersonation'), api('db/tables')]);
+    document.getElementById('tb-go').textContent = (ov.goVersion || 'Go') + ' · lyn-go';
+    const liveInfo = ov.live || {};
+    document.getElementById('tb-live').textContent = 'Live: ' + (liveInfo.subscribers || 0) + ' sub · #' + (liveInfo.cursor || 0);
+    document.getElementById('tb-db').textContent = dbt.connected ? ((dbt.dialect || 'db') + ' · ' + (dbt.tables || []).length + ' tables') : 'DB: none';
+    const userEl = document.getElementById('tb-user');
+    const u = imp.active;
+    if (u) {
+      userEl.classList.add('imp');
+      userEl.textContent = 'Impersonating: ' + (u.name || u.email || u.id);
+    } else {
+      userEl.classList.remove('imp');
+      userEl.textContent = 'Guest';
+    }
+  } catch (e) {}
+}
+
+async function loadTab(tab, sub = null) {
+  refreshChrome();
+  if (tab === 'overview') return renderOverview(sub || 'summary');
+  if (tab === 'routes') return renderRoutes(sub || 'pages');
+  if (tab === 'auth') return renderAuth(sub || 'impersonation');
+  if (tab === 'db') return renderDb(sub || 'tables');
+  if (tab === 'live') return renderLive(sub || 'subscriptions');
+  if (tab === 'queues') return renderQueues(sub || 'overview');
+  if (tab === 'profiler') return renderProfiler(sub || 'all');
+  if (tab === 'diagnostics') return renderDiagnostics();
+}
+
+// --- 1. OVERVIEW ---
+async function renderOverview(sub) {
+  activeSub = sub;
+  const [d, rt] = await Promise.all([api('overview'), api('runtime')]);
+  const envEntries = Object.entries(d.env || {});
+  const counts = d.counts || { pages: 0, endpoints: 0, rpcs: 0, components: 0 };
+  const liveInfo = d.live || {};
+  const mailList = rt.mail || [];
+  const cacheKeys = rt.cacheKeys || [];
+
+  setSidebar(
+    '<div class="side-group">Overview</div>' +
+    '<button class="nav ' + (sub === 'summary' ? 'active' : '') + '" onclick="renderOverview(\'summary\')"><span>Health &amp; Summary</span></button>' +
+    '<button class="nav ' + (sub === 'env' ? 'active' : '') + '" onclick="renderOverview(\'env\')"><span>Environment (.env)</span><span class="nav-count">' + envEntries.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'runtime' ? 'active' : '') + '" onclick="renderOverview(\'runtime\')"><span>Mail &amp; Cache</span><span class="nav-count">' + (mailList.length + cacheKeys.length) + '</span></button>' +
+    '<div class="side-group">Quick Jump</div>' +
+    '<button class="nav" onclick="switchTab(\'routes\',\'pages\')"><span>Pages</span><span class="nav-count">' + counts.pages + '</span></button>' +
+    '<button class="nav" onclick="switchTab(\'routes\',\'endpoints\')"><span>JSON Endpoints</span><span class="nav-count">' + counts.endpoints + '</span></button>' +
+    '<button class="nav" onclick="switchTab(\'routes\',\'rpc\')"><span>RPC Playground</span><span class="nav-count">' + counts.rpcs + '</span></button>' +
+    '<button class="nav" onclick="switchTab(\'live\',\'subscriptions\')"><span>Live Hub</span><span class="nav-count">' + (liveInfo.subscribers || 0) + '</span></button>' +
+    '<button class="nav" onclick="switchTab(\'profiler\',\'traces\')"><span>OTel Traces</span></button>'
+  );
+
+  if (sub === 'env') {
+    const envRows = envEntries.map(([k, v]) => '<tr><td><code>' + esc(k) + '</code></td><td><code>' + esc(v) + '</code></td></tr>').join('') ||
+      '<tr><td colspan="2" class="muted">No .env variables loaded.</td></tr>';
+    setMain(
+      '<h1>Environment Variables (Redacted) <button class="btn sec" onclick="renderOverview(\'env\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Runtime ENV</span><span>' + envEntries.length + ' entries</span></div>' +
+      '<table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>' + envRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub === 'runtime') {
+    const mRows = mailList.map(m => '<tr><td>' + esc((m.to || []).join(', ')) + '</td><td>' + esc(m.subject) + '</td><td><code>' + esc(m.sentAt) + '</code></td></tr>').join('') ||
+      '<tr><td colspan="3" class="muted">No sent emails recorded.</td></tr>';
+    const cBadges = cacheKeys.map(k => '<span class="badge b-attr">' + esc(k) + '</span>').join(' ') || '<span class="muted">Cache empty.</span>';
+    setMain(
+      '<h1>Mail &amp; Cache Inspector <button class="btn sec" onclick="renderOverview(\'runtime\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Sent Mail Inspector</span><span>' + mailList.length + '</span></div>' +
+      '<table><thead><tr><th>To</th><th>Subject</th><th>Sent</th></tr></thead><tbody>' + mRows + '</tbody></table></div>' +
+      '<div class="card"><div class="card-head"><span>Cache Keys</span><span>' + cacheKeys.length + '</span></div><div class="pad">' + cBadges + '</div></div>'
+    );
+    return;
+  }
+
+  setMain(
+    '<h1>Project Overview <span class="badge b-attr">lyn-go</span></h1>' +
+    '<div class="grid">' +
+      '<div class="stat"><div class="label">Go Toolchain</div><div class="val">' + esc(d.goVersion) + '</div></div>' +
+      '<div class="stat"><div class="label">Pages / Endpoints</div><div class="val">' + counts.pages + ' / ' + counts.endpoints + '</div></div>' +
+      '<div class="stat"><div class="label">Server Functions (RPC)</div><div class="val">' + counts.rpcs + '</div></div>' +
+      '<div class="stat"><div class="label">Reactive Islands</div><div class="val">' + counts.components + '</div></div>' +
+      '<div class="stat"><div class="label">Live Subscribers</div><div class="val">' + (liveInfo.subscribers || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Live Events Published</div><div class="val">' + (liveInfo.published || 0) + '</div></div>' +
+    '</div>' +
+    '<div class="card">' +
+      '<div class="card-head"><span>Runtime Configuration</span><span class="badge ' + (d.hot ? 'b-get' : 'b-warn') + '">Hot Reload: ' + (d.hot ? 'ON' : 'OFF') + '</span></div>' +
+      '<table><tbody>' +
+        '<tr><th style="width:200px">Project Root</th><td><code>' + esc(d.rootDir || '.') + '</code></td></tr>' +
+        '<tr><th>Navigation Mode</th><td><span class="badge b-post">' + (d.spa ? 'SPA' : 'SSR') + '</span></td></tr>' +
+        '<tr><th>Server RPC Endpoint</th><td><code>POST /_lyn/rpc</code></td></tr>' +
+        '<tr><th>Live Transport</th><td><code>' + esc(liveInfo.transport || 'memory') + '</code> (' + (liveInfo.published || 0) + ' published, cursor #' + (liveInfo.cursor || 0) + ')</td></tr>' +
+      '</tbody></table>' +
+    '</div>'
+  );
+}
+window.renderOverview = renderOverview;
+
+// --- 2. ROUTES & RPC ---
+async function renderRoutes(sub) {
+  activeSub = sub;
+  const d = await api('routes');
+  const pages = d.pages || [];
+  const endpoints = d.endpoints || [];
+  const rpcs = d.rpcs || [];
+
+  setSidebar(
+    '<div class="side-group">Routes &amp; RPC</div>' +
+    '<button class="nav ' + (sub === 'pages' ? 'active' : '') + '" onclick="renderRoutes(\'pages\')"><span>Pages</span><span class="nav-count">' + pages.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'endpoints' ? 'active' : '') + '" onclick="renderRoutes(\'endpoints\')"><span>JSON Endpoints</span><span class="nav-count">' + endpoints.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'rpc' ? 'active' : '') + '" onclick="renderRoutes(\'rpc\')"><span>RPC Playground</span><span class="nav-count">' + rpcs.length + '</span></button>'
+  );
+
+  if (sub === 'rpc') {
+    const prefill = cache.rpcTarget || (rpcs[0] ? rpcs[0].name : '');
+    const opts = rpcs.map(r => '<option value="' + esc(r.name) + '"' + (r.name === prefill ? ' selected' : '') + '>' + esc(r.name) + '(' + esc((r.params || []).map(p => p.name + ' ' + p.type).join(', ')) + ')</option>').join('');
+    const rpcRows = rpcs.map(r => '<tr>' +
+      '<td><code>' + esc(r.name) + '()</code></td>' +
+      '<td><code>' + esc((r.params || []).map(p => p.name + ': ' + p.type).join(', ') || '—') + '</code></td>' +
+      '<td>' + guardBadges(r) + '</td>' +
+      '<td><code>' + esc(r.sourceFile || '—') + '</code></td>' +
+      '<td style="text-align:right"><button class="btn sec" data-fn="' + esc(r.name) + '" onclick="fillRpc(this.dataset.fn)">Select</button></td>' +
+    '</tr>').join('') || '<tr><td colspan="5" class="muted">No server functions registered yet.</td></tr>';
+
+    setMain(
+      '<h1>RPC Playground</h1>' +
+      '<div class="card">' +
+        '<div class="card-head"><span>Invoke Go Server Function</span><code>POST ' + esc(RPC_URL) + '</code></div>' +
+        '<div class="pad">' +
+          '<div class="row" style="margin-bottom:10px">' +
+            '<select id="rpc-fn" style="flex:1;min-width:240px">' + (opts || '<option value="">No RPCs registered</option>') + '</select>' +
+            '<button class="btn" id="rpc-run">Run RPC</button>' +
+          '</div>' +
+          '<label class="muted" style="display:block;margin-bottom:4px;font-size:12px">Arguments (JSON array)</label>' +
+          '<textarea id="rpc-args">[]</textarea>' +
+          '<pre id="rpc-out" style="margin-top:12px">Select a server function and click Run RPC.</pre>' +
+        '</div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-head"><span>Registered Server Functions</span><span>' + rpcs.length + '</span></div>' +
+        '<table><thead><tr><th>Function</th><th>Parameters</th><th>Guards</th><th>Source</th><th></th></tr></thead><tbody>' + rpcRows + '</tbody></table>' +
+      '</div>'
+    );
+    document.getElementById('rpc-run').onclick = async () => {
+      const fn = document.getElementById('rpc-fn').value;
+      const out = document.getElementById('rpc-out');
+      if (!fn) return;
+      let args;
+      try { args = JSON.parse(document.getElementById('rpc-args').value || '[]'); }
+      catch (err) { out.textContent = 'Invalid JSON args: ' + err.message; return; }
+      const t0 = performance.now();
+      const res = await fetch(RPC_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' },
+        body: JSON.stringify({ fn, args })
+      });
+      const ms = (performance.now() - t0).toFixed(1);
+      const text = await res.text();
+      try { out.textContent = 'HTTP ' + res.status + ' (' + ms + ' ms)\n' + JSON.stringify(JSON.parse(text), null, 2); }
+      catch (e) { out.textContent = 'HTTP ' + res.status + ' (' + ms + ' ms)\n' + text; }
+    };
+    return;
+  }
+
+  if (sub === 'endpoints') {
+    const epRows = endpoints.map(e => '<tr>' +
+      '<td><span class="badge ' + (e.method === 'GET' ? 'b-get' : 'b-post') + '">' + esc(e.method) + '</span></td>' +
+      '<td><code>' + esc(e.pattern) + '</code></td>' +
+      '<td><code>' + esc(e.name) + '()</code></td>' +
+      '<td>' + guardBadges(e) + '</td>' +
+      '<td><code>' + esc(e.sourceFile || '—') + '</code></td>' +
+    '</tr>').join('') || '<tr><td colspan="5" class="muted">No JSON endpoints registered.</td></tr>';
+    setMain(
+      '<h1>JSON &amp; Multipart Endpoints <button class="btn sec" onclick="renderRoutes(\'endpoints\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Registered Endpoints</span><span>' + endpoints.length + '</span></div>' +
+      '<table><thead><tr><th>Method</th><th>Path</th><th>Handler</th><th>Guards</th><th>Source</th></tr></thead><tbody>' + epRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  const pageRows = pages.map(p => '<tr>' +
+    '<td><a href="' + esc(p.pattern) + '"><code>GET ' + esc(p.pattern) + '</code></a></td>' +
+    '<td><code>&lt;' + esc(p.component) + ' /&gt;</code></td>' +
+    '<td>' + esc((p.layouts || []).join(' → ') || '—') + '</td>' +
+    '<td>' + guardBadges(p) + '</td>' +
+    '<td><code>' + esc(p.sourceFile || '—') + '</code></td>' +
+  '</tr>').join('') || '<tr><td colspan="5" class="muted">No pages discovered.</td></tr>';
+  setMain(
+    '<h1>.lyng Pages <button class="btn sec" onclick="renderRoutes(\'pages\')">Refresh</button></h1>' +
+    '<div class="card"><div class="card-head"><span>File-Based &amp; Route Pages</span><span>' + pages.length + '</span></div>' +
+    '<table><thead><tr><th>Path</th><th>Component</th><th>Layouts</th><th>Guards</th><th>Source</th></tr></thead><tbody>' + pageRows + '</tbody></table></div>'
+  );
+}
+window.renderRoutes = renderRoutes;
+window.fillRpc = fn => { cache.rpcTarget = fn; renderRoutes('rpc'); };
+
+// --- 3. AUTH & MIDDLEWARE ---
+let mwFilter = 'all';
+let mwDataCache = null;
+
+async function renderAuth(sub) {
+  activeSub = sub;
+  const [imp, mw] = await Promise.all([api('impersonation'), api('middlewares')]);
+  const matrix = [];
+  (mw.pages || []).forEach(p => matrix.push({ kind: 'page', method: 'GET', target: p.pattern, symbol: p.component, item: p, protected: !!(p.auth && p.auth.required) }));
+  (mw.endpoints || []).forEach(e => matrix.push({ kind: 'endpoint', method: e.method, target: e.pattern, symbol: e.name, item: e, protected: !!(e.auth && e.auth.required) }));
+  (mw.rpcs || []).forEach(r => matrix.push({ kind: 'rpc', method: 'RPC', target: r.name + '()', symbol: r.sourceFile || r.name, item: r, protected: !!(r.auth && r.auth.required) }));
+  mwDataCache = matrix;
+
+  const users = imp.users || [];
+  const named = mw.named || [];
+
+  setSidebar(
+    '<div class="side-group">Auth &amp; Identity</div>' +
+    '<button class="nav ' + (sub === 'impersonation' ? 'active' : '') + '" onclick="renderAuth(\'impersonation\')"><span>Account Impersonation</span><span class="nav-count">' + users.length + '</span></button>' +
+    '<div class="side-group">Middleware</div>' +
+    '<button class="nav ' + (sub === 'matrix' ? 'active' : '') + '" onclick="renderAuth(\'matrix\')"><span>Route Matrix</span><span class="nav-count">' + matrix.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'named' ? 'active' : '') + '" onclick="renderAuth(\'named\')"><span>Named Middlewares</span><span class="nav-count">' + named.length + '</span></button>'
+  );
+
+  if (sub === 'named') {
+    const rows = named.map((n, i) => '<tr><td>' + (i + 1) + '</td><td><code>' + esc(n) + '</code></td><td><span class="badge b-get">Registered</span></td></tr>').join('') ||
+      '<tr><td colspan="3" class="muted">No named middlewares registered via <code>auth.RegisterMiddleware(...)</code>.</td></tr>';
+    setMain(
+      '<h1>Named Middlewares (' + named.length + ')</h1>' +
+      '<div class="card"><table><thead><tr><th>#</th><th>Name</th><th>Status</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub === 'matrix') {
+    setMain(
+      '<h1>Route &amp; RPC Middleware Matrix (' + matrix.length + ')' +
+        '<div class="row">' +
+          '<button class="btn sec" onclick="setMwFilter(\'all\')">All</button>' +
+          '<button class="btn sec" onclick="setMwFilter(\'protected\')">Protected</button>' +
+          '<button class="btn sec" onclick="setMwFilter(\'public\')">Public</button>' +
+          '<button class="btn sec" onclick="setMwFilter(\'page\')">Pages</button>' +
+          '<button class="btn sec" onclick="setMwFilter(\'endpoint\')">Endpoints</button>' +
+          '<button class="btn sec" onclick="setMwFilter(\'rpc\')">RPC</button>' +
+        '</div>' +
+      '</h1>' +
+      '<div class="card"><table><thead><tr><th>Kind</th><th>Route / Function</th><th>Directives &amp; Middleware</th><th>Access</th></tr></thead><tbody id="mw-matrix-body"></tbody></table></div>'
+    );
+    renderMwMatrix();
+    return;
+  }
+
+  const active = imp.active;
+  const userLabel = active ? (esc(active.name || active.email || ('User #' + active.id)) + (active.email ? ' (' + esc(active.email) + ')' : '')) : 'Guest (not impersonating)';
+  const statusBadge = active ? '<span class="badge b-warn">IMPERSONATING</span>' : '<span class="badge" style="background:var(--panel2);color:var(--muted)">GUEST</span>';
+
+  const userRows = users.map(u => {
+    const isCur = active && String(active.id) === String(u.id);
+    return '<tr>' +
+      '<td><code>' + esc(u.id) + '</code></td>' +
+      '<td><strong>' + esc(u.name || u.email || u.id) + '</strong>' + (u.email ? '<div class="muted" style="font-size:12px">' + esc(u.email) + '</div>' : '') + '</td>' +
+      '<td><span class="badge b-attr">' + esc(u.role || '—') + '</span></td>' +
+      '<td style="text-align:right">' + (isCur ? '<span class="badge b-get">Active</span>' : '<button class="btn sec" data-imp="' + esc(u.id) + '" onclick="startImpersonation(this.dataset.imp)">Impersonate</button>') + '</td>' +
+    '</tr>';
+  }).join('') || '<tr><td colspan="4" class="muted">Configure <code>auth.Default.Provider</code> to enable one-click account impersonation.</td></tr>';
+
+  setMain(
+    '<h1>Account Impersonation (Dev Only) <div class="row">' + statusBadge + (active ? '<button class="btn danger" onclick="stopImpersonation()">Stop Impersonating</button>' : '') + '</div></h1>' +
+    '<div class="card">' +
+      '<div class="pad" style="border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+        '<div>Active session: <strong>' + userLabel + '</strong></div>' +
+        '<div class="row"><input id="imp-id" placeholder="User ID..." style="width:200px"><button class="btn" onclick="startImpersonation(document.getElementById(\'imp-id\').value.trim())">Impersonate</button></div>' +
+      '</div>' +
+      '<table><thead><tr><th>ID</th><th>Account</th><th>Role</th><th></th></tr></thead><tbody>' + userRows + '</tbody></table>' +
+    '</div>'
+  );
+}
+window.renderAuth = renderAuth;
+function renderMwMatrix() {
+  const body = document.getElementById('mw-matrix-body');
+  if (!body || !mwDataCache) return;
+  const rows = mwDataCache.filter(r => {
+    if (mwFilter === 'protected') return r.protected;
+    if (mwFilter === 'public') return !r.protected;
+    if (mwFilter === 'page' || mwFilter === 'endpoint' || mwFilter === 'rpc') return r.kind === mwFilter;
+    return true;
+  });
+  body.innerHTML = rows.map(r => '<tr>' +
+    '<td><span class="badge ' + (r.kind === 'page' ? 'b-get' : 'b-post') + '">' + esc(r.method) + '</span></td>' +
+    '<td><code>' + esc(r.target) + '</code><div class="muted" style="font-size:11px">' + esc(r.symbol) + '</div></td>' +
+    '<td>' + guardBadges(r.item) + '</td>' +
+    '<td>' + (r.protected ? '<span class="badge b-get">Protected</span>' : '<span class="badge b-warn">Public</span>') + '</td>' +
+  '</tr>').join('') || '<tr><td colspan="4" class="muted">No matching routes.</td></tr>';
+}
+window.setMwFilter = f => { mwFilter = f; renderMwMatrix(); };
+window.startImpersonation = async id => {
+  if (!id) return;
+  await api('impersonation/start', { method: 'POST', body: JSON.stringify({ id }) });
+  renderAuth('impersonation');
+  refreshChrome();
+};
+window.stopImpersonation = async () => {
+  await api('impersonation/stop', { method: 'POST' });
+  renderAuth('impersonation');
+  refreshChrome();
+};
+
+// --- 4. DATABASE & MIGRATIONS ---
+async function renderDb(sub) {
+  activeSub = sub;
+  const [d, m] = await Promise.all([api('db/tables'), api('migrations')]);
+  const tables = d.tables || [];
+  const migs = m.migrations || [];
+
+  const tableNav = tables.map(t => {
+    const key = 'table:' + t;
+    return '<button class="nav ' + (sub === key ? 'active' : '') + '" data-t="' + esc(t) + '" onclick="renderDb(\'table:\' + this.dataset.t)"><span>' + esc(t) + '</span></button>';
+  }).join('');
+
+  setSidebar(
+    '<div class="side-group">Tools</div>' +
+    '<button class="nav ' + (sub === 'tables' ? 'active' : '') + '" onclick="renderDb(\'tables\')"><span>All Tables</span><span class="nav-count">' + tables.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'sql' ? 'active' : '') + '" onclick="renderDb(\'sql\')"><span>SQL Runner</span></button>' +
+    '<button class="nav ' + (sub === 'migrations' ? 'active' : '') + '" onclick="renderDb(\'migrations\')"><span>Migrations</span><span class="nav-count">' + migs.length + '</span></button>' +
+    (d.connected ? '<div class="side-group">Tables (' + esc(d.dialect || 'sql') + ')</div>' + (tableNav || '<div class="pad muted" style="font-size:12px">No tables</div>') : '')
+  );
+
+  if (sub === 'migrations') {
+    const mRows = migs.map(x => '<tr><td><code>' + esc(x.name) + '</code></td><td><span class="badge ' + (x.applied ? 'b-get' : 'b-warn') + '">' + (x.applied ? 'Applied' : 'Pending') + '</span></td><td>' + (x.batch || '—') + '</td></tr>').join('') ||
+      '<tr><td colspan="3" class="muted">' + (m.configured ? 'No migrations registered.' : 'Migrator not configured on Studio.') + '</td></tr>';
+    setMain(
+      '<h1>Migrations ' + (m.configured ? '<div class="row"><button class="btn" onclick="runMigrate()">Run Migrations</button><button class="btn sec" onclick="runRollback()">Rollback Last Batch</button></div>' : '') + '</h1>' +
+      '<div class="card"><div class="card-head"><span>Schema Migrations</span><span>' + migs.length + '</span></div>' +
+      '<table><thead><tr><th>Migration</th><th>Status</th><th>Batch</th></tr></thead><tbody>' + mRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (!d.connected) {
+    setMain('<h1>Database &amp; Migrations</h1><div class="card"><div class="pad muted">No database connected. Connect a database via <code>db.Connect(...)</code> in your application startup.</div></div>');
+    return;
+  }
+
+  if (sub.startsWith('table:')) {
+    const name = sub.slice(6);
+    const r = await api('db/rows?table=' + encodeURIComponent(name));
+    const rows = r.rows || [];
+    const cols = rows.length ? Object.keys(rows[0]) : [];
+    const head = cols.map(c => '<th>' + esc(c) + '</th>').join('');
+    const body = rows.map(row => '<tr>' + cols.map(c => '<td><code>' + esc(typeof row[c] === 'object' && row[c] !== null ? JSON.stringify(row[c]) : row[c]) + '</code></td>').join('') + '</tr>').join('') ||
+      '<tr><td class="muted">Table is empty (0 rows).</td></tr>';
+    setMain(
+      '<h1>Table: ' + esc(name) + ' <span class="badge b-get">' + rows.length + ' rows (limit 50)</span></h1>' +
+      '<div class="card"><table>' + (cols.length ? '<thead><tr>' + head + '</tr></thead>' : '') + '<tbody>' + body + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub === 'sql') {
+    setMain(
+      '<h1>SQL Query Runner (' + esc(d.dialect || 'sql') + ')</h1>' +
+      '<div class="card"><div class="card-head"><span>Read-Only SQL Query</span><span>Single SELECT / PRAGMA / EXPLAIN</span></div>' +
+      '<div class="pad">' +
+        '<textarea id="sql-in" placeholder="SELECT * FROM ... LIMIT 25"></textarea>' +
+        '<div class="row" style="margin-top:10px"><button class="btn" onclick="runSql()">Execute Query</button></div>' +
+        '<pre id="sql-out" style="margin-top:12px" class="muted">Query results will appear here...</pre>' +
+      '</div></div>'
+    );
+    return;
+  }
+
+  const tRows = tables.map(t => '<tr><td><code>' + esc(t) + '</code></td><td style="text-align:right"><button class="btn sec" data-t="' + esc(t) + '" onclick="renderDb(\'table:\' + this.dataset.t)">Browse Rows</button></td></tr>').join('') ||
+    '<tr><td colspan="2" class="muted">No tables found.</td></tr>';
+  setMain(
+    '<h1>Database Tables (' + esc(d.dialect || 'sql') + ') <div class="row"><button class="btn sec" onclick="renderDb(\'sql\')">SQL Runner</button><button class="btn" onclick="renderDb(\'migrations\')">Migrations</button></div></h1>' +
+    '<div class="card"><div class="card-head"><span>Tables</span><span>' + tables.length + '</span></div>' +
+    '<table><thead><tr><th>Table</th><th></th></tr></thead><tbody>' + tRows + '</tbody></table></div>'
+  );
+}
+window.renderDb = renderDb;
+window.runSql = async () => {
+  const sql = document.getElementById('sql-in').value;
+  const r = await api('db/query', { method: 'POST', body: JSON.stringify({ sql }) });
+  document.getElementById('sql-out').textContent = JSON.stringify(r, null, 2);
+};
+window.runMigrate = async () => { await api('migrations/run', { method: 'POST' }); renderDb('migrations'); refreshChrome(); };
+window.runRollback = async () => { await api('migrations/rollback', { method: 'POST' }); renderDb('migrations'); refreshChrome(); };
+
+// --- 5. LIVE HUB ---
+async function renderLive(sub) {
+  activeSub = sub;
+  const [d, rt] = await Promise.all([api('live'), api('runtime')]);
+  const channels = d.channels || [];
+  const watched = d.watchedTables || [];
+  const wsChannels = Object.entries(rt.channels || {});
+
+  setSidebar(
+    '<div class="side-group">Realtime Live Hub</div>' +
+    '<button class="nav ' + (sub === 'subscriptions' ? 'active' : '') + '" onclick="renderLive(\'subscriptions\')"><span>Live Subscriptions</span><span class="nav-count">' + channels.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'broadcast' ? 'active' : '') + '" onclick="renderLive(\'broadcast\')"><span>Broadcast (WS / SSE)</span><span class="nav-count">' + wsChannels.length + '</span></button>'
+  );
+
+  if (sub === 'broadcast') {
+    const cRows = wsChannels.map(([ch, n]) => '<tr><td><code>' + esc(ch) + '</code></td><td>' + n + ' subscriber(s)</td></tr>').join('') ||
+      '<tr><td colspan="2" class="muted">No active WebSocket or SSE broadcast channels.</td></tr>';
+    setMain(
+      '<h1>Broadcast Channels (/_lyn/ws &amp; /_lyn/events) <button class="btn sec" onclick="renderLive(\'broadcast\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Active Channels</span><span>' + wsChannels.length + '</span></div>' +
+      '<table><thead><tr><th>Channel</th><th>Subscribers</th></tr></thead><tbody>' + cRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  const chBadges = channels.map(c => '<span class="badge b-attr">' + esc(c) + '</span>').join(' ') || '<span class="muted">None registered</span>';
+  const tblBadges = watched.map(t => '<span class="badge b-get">' + esc(t) + '</span>').join(' ') || '<span class="muted">None watched</span>';
+
+  setMain(
+    '<h1>Live Subscriptions <span class="badge b-attr">Cursor #' + (d.cursor || 0) + '</span></h1>' +
+    '<div class="grid">' +
+      '<div class="stat"><div class="label">Active Subscribers</div><div class="val">' + (d.subscribers || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Events Published</div><div class="val">' + (d.published || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Latest Cursor</div><div class="val">#' + (d.cursor || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Transport</div><div class="val" style="font-size:18px">' + esc(d.transport || 'memory') + '</div></div>' +
+    '</div>' +
+    '<div class="card">' +
+      '<div class="card-head"><span>Broadcast Test Notification</span><span>SSE &amp; Poll</span></div>' +
+      '<div class="pad">' +
+        '<div class="row">' +
+          '<input id="live-ch" value="' + esc(channels[0] || 'updates') + '" placeholder="channel" />' +
+          '<input id="live-pl" value=\'{"ping":true}\' placeholder="JSON payload" style="flex:1;min-width:220px" />' +
+          '<button class="btn" id="live-send">Notify Channel</button>' +
+        '</div>' +
+        '<div id="live-msg" class="muted" style="margin-top:8px;font-size:12px"></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card">' +
+      '<div class="card-head"><span>Transport &amp; Hub Configuration</span><span>Retention: ' + (d.retentionSeconds || 0) + 's</span></div>' +
+      '<table><tbody>' +
+        '<tr><th style="width:200px">Authorized Channels</th><td>' + chBadges + '</td></tr>' +
+        '<tr><th>Watched DB Tables</th><td>' + tblBadges + '</td></tr>' +
+        '<tr><th>External Hub</th><td><code>' + esc(d.hubUrl || '(none)') + '</code></td></tr>' +
+      '</tbody></table>' +
+    '</div>'
+  );
+  document.getElementById('live-send').onclick = async () => {
+    const channel = document.getElementById('live-ch').value;
+    let payload = null;
+    try { payload = JSON.parse(document.getElementById('live-pl').value || 'null'); } catch (e) {}
+    const res = await api('live/notify', { method: 'POST', body: JSON.stringify({ channel, payload }) });
+    if (res.error) {
+      document.getElementById('live-msg').textContent = 'Error: ' + res.error;
+      return;
+    }
+    renderLive('subscriptions');
+    refreshChrome();
+  };
+}
+window.renderLive = renderLive;
+
+// --- 6. JOBS & QUEUE ---
+async function renderQueues(sub) {
+  activeSub = sub;
+  const d = await api('queues');
+  const st = d.stats || { pending: 0, reserved: 0, delayed: 0, failed: 0, trackedProgress: 0 };
+  const prog = d.progress || [];
+  const pending = d.pending || [];
+  const failed = d.failed || [];
+  const sched = d.schedules || d.scheduled || [];
+  const wfs = d.workflows || [];
+
+  setSidebar(
+    '<div class="side-group">Jobs &amp; Queue</div>' +
+    '<button class="nav ' + (sub === 'overview' ? 'active' : '') + '" onclick="renderQueues(\'overview\')"><span>Queue Progress</span><span class="nav-count">' + prog.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'jobs' ? 'active' : '') + '" onclick="renderQueues(\'jobs\')"><span>Pending &amp; Failed</span><span class="nav-count">' + (pending.length + failed.length) + '</span></button>' +
+    '<button class="nav ' + (sub === 'schedule' ? 'active' : '') + '" onclick="renderQueues(\'schedule\')"><span>Scheduled Tasks</span><span class="nav-count">' + sched.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'workflows' ? 'active' : '') + '" onclick="renderQueues(\'workflows\')"><span>Durable Workflows</span><span class="nav-count">' + wfs.length + '</span></button>'
+  );
+
+  const progRows = prog.map(p => {
+    const pct = Math.max(0, Math.min(100, Number(p.progress || 0)));
+    const stCls = p.status === 'completed' ? 'b-get' : (p.status === 'failed' ? 'b-err' : 'b-warn');
+    const barCol = p.status === 'failed' ? 'var(--err)' : (p.status === 'completed' ? 'var(--ok)' : 'var(--accent)');
+    return '<tr>' +
+      '<td><code>' + esc(p.jobId) + '</code></td>' +
+      '<td><span class="badge ' + stCls + '">' + esc(p.status) + '</span></td>' +
+      '<td style="min-width:140px"><div style="display:flex;align-items:center;gap:8px"><div style="flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:' + pct + '%;height:100%;background:' + barCol + '"></div></div><span style="font-size:11px;min-width:32px;text-align:right">' + pct + '%</span></div></td>' +
+      '<td>' + esc(p.message || p.error || '—') + '</td>' +
+    '</tr>';
+  }).join('') || '<tr><td colspan="4" class="muted">No tracked job progress yet.</td></tr>';
+
+  const pRows = pending.map(j => '<tr><td><code>' + esc(j.id) + '</code></td><td><code>' + esc(j.name) + '</code></td><td><code>' + esc(j.queue) + '</code></td><td>' + j.attempts + '/' + j.maxTries + '</td></tr>').join('') ||
+    '<tr><td colspan="4" class="muted">Queue is empty.</td></tr>';
+
+  const fRows = failed.map(j => '<tr><td><code>' + esc(j.id) + '</code></td><td><code>' + esc(j.name) + '</code></td><td style="color:var(--err-text)">' + esc(j.error) + '</td><td style="text-align:right"><button class="btn sec" data-retry="' + esc(j.id) + '" onclick="retryFailedJob(this.dataset.retry)">Retry</button></td></tr>').join('') ||
+    '<tr><td colspan="4" class="muted">No failed jobs.</td></tr>';
+
+  const scRows = sched.map(t => '<tr><td><code>' + esc(t.Expr) + '</code></td><td><code>' + esc(t.Name) + '</code></td><td>' + esc(t.Description || '—') + '</td></tr>').join('') ||
+    '<tr><td colspan="3" class="muted">No scheduled cron tasks registered.</td></tr>';
+
+  const wRows = wfs.map(w => '<tr><td><code>' + esc(w.id) + '</code></td><td><code>' + esc(w.name) + '</code></td><td><span class="badge ' + (w.status === 'completed' ? 'b-get' : w.status === 'failed' ? 'b-err' : 'b-warn') + '">' + esc(w.status) + '</span></td><td>' + Object.keys(w.journal || {}).length + ' step(s)</td></tr>').join('') ||
+    '<tr><td colspan="4" class="muted">No durable workflow runs recorded.</td></tr>';
+
+  if (sub === 'schedule') {
+    setMain(
+      '<h1>Scheduled Tasks <button class="btn sec" onclick="renderQueues(\'schedule\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Cron Schedule</span><span>' + sched.length + '</span></div>' +
+      '<table><thead><tr><th>Cron</th><th>Name</th><th>Description</th></tr></thead><tbody>' + scRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub === 'workflows') {
+    setMain(
+      '<h1>Durable Workflows <button class="btn sec" onclick="renderQueues(\'workflows\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Workflow Runs</span><span>' + wfs.length + '</span></div>' +
+      '<table><thead><tr><th>Run ID</th><th>Workflow</th><th>Status</th><th>Journal</th></tr></thead><tbody>' + wRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub === 'jobs') {
+    setMain(
+      '<h1>Pending &amp; Failed Jobs <button class="btn sec" onclick="renderQueues(\'jobs\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Pending Jobs</span><span>' + pending.length + '</span></div>' +
+      '<table><thead><tr><th>ID</th><th>Job</th><th>Queue</th><th>Attempts</th></tr></thead><tbody>' + pRows + '</tbody></table></div>' +
+      '<div class="card"><div class="card-head"><span>Failed Jobs</span><span>' + failed.length + '</span></div>' +
+      '<table><thead><tr><th>ID</th><th>Job</th><th>Error</th><th></th></tr></thead><tbody>' + fRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  setMain(
+    '<h1>Queues, Progress &amp; Scheduler <button class="btn sec" onclick="renderQueues(\'overview\')">Refresh</button></h1>' +
+    '<div class="grid">' +
+      '<div class="stat"><div class="label">Pending</div><div class="val">' + (st.pending || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Running</div><div class="val">' + (st.reserved || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Delayed</div><div class="val">' + (st.delayed || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Failed</div><div class="val" style="color:' + (st.failed ? 'var(--err)' : 'var(--ok)') + '">' + (st.failed || 0) + '</div></div>' +
+      '<div class="stat"><div class="label">Tracked Progress</div><div class="val">' + (st.trackedProgress || 0) + '</div></div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><span>Queue Progress</span><span>' + prog.length + '</span></div>' +
+    '<table><thead><tr><th>Job ID</th><th>Status</th><th>Progress</th><th>Message</th></tr></thead><tbody>' + progRows + '</tbody></table></div>' +
+    '<div class="card"><div class="card-head"><span>Pending Jobs</span><span>' + pending.length + '</span></div>' +
+    '<table><thead><tr><th>ID</th><th>Job</th><th>Queue</th><th>Attempts</th></tr></thead><tbody>' + pRows + '</tbody></table></div>' +
+    '<div class="card"><div class="card-head"><span>Failed Jobs</span><span>' + failed.length + '</span></div>' +
+    '<table><thead><tr><th>ID</th><th>Job</th><th>Error</th><th></th></tr></thead><tbody>' + fRows + '</tbody></table></div>'
+  );
+}
+window.renderQueues = renderQueues;
+window.retryFailedJob = async id => {
+  await api('queues/retry', { method: 'POST', body: JSON.stringify({ id }) });
+  renderQueues(activeSub || 'overview');
+};
+
+// --- 7. PROFILER & TRACES ---
+async function renderProfiler(sub) {
+  activeSub = sub;
+  const [d, tr] = await Promise.all([api('profiler'), api('traces')]);
+  const reqs = d.requests || [];
+  const queries = d.queries || [];
+  const spans = tr.spans || [];
+  const errs = reqs.filter(r => r.status >= 400 || r.error);
+  cache.profilerReqs = reqs;
+
+  const recentNav = reqs.slice(0, 12).map(r => {
+    const key = 'req:' + r.id;
+    const cls = r.status >= 500 ? 'b-err' : (r.status >= 400 ? 'b-warn' : 'b-get');
+    return '<button class="nav ' + (sub === key ? 'active' : '') + '" data-id="' + esc(r.id) + '" onclick="renderProfiler(\'req:\' + this.dataset.id)" title="' + esc(r.method + ' ' + r.path) + '">' +
+      '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="badge ' + cls + '" style="margin-right:5px">' + r.status + '</span>' + esc(r.path) + '</span>' +
+      '<span class="nav-count">' + Number(r.durationMs || 0).toFixed(1) + 'ms</span>' +
+    '</button>';
+  }).join('');
+
+  setSidebar(
+    '<div class="side-group">Request &amp; SQL Profiler</div>' +
+    '<button class="nav ' + (sub === 'all' ? 'active' : '') + '" onclick="renderProfiler(\'all\')"><span>All Requests</span><span class="nav-count">' + reqs.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'errors' ? 'active' : '') + '" onclick="renderProfiler(\'errors\')"><span>Errors (4xx/5xx)</span><span class="nav-count">' + errs.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'sql' ? 'active' : '') + '" onclick="renderProfiler(\'sql\')"><span>SQL Queries</span><span class="nav-count">' + queries.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'traces' ? 'active' : '') + '" onclick="renderProfiler(\'traces\')"><span>OTel Traces</span><span class="nav-count">' + spans.length + '</span></button>' +
+    '<div class="side-group">Recent Requests</div>' +
+    (recentNav || '<div class="pad muted" style="font-size:12px">None yet</div>') +
+    '<div class="side-foot"><button class="btn danger" style="width:100%" onclick="clearProfiler()">Clear Profiler</button></div>'
+  );
+
+  if (sub === 'traces') {
+    const sRows = spans.map(s => '<tr>' +
+      '<td><code>' + esc((s.traceId || '').slice(0, 12)) + '</code></td>' +
+      '<td><code>' + esc(s.name) + '</code></td>' +
+      '<td><span class="badge b-attr">' + esc(s.kind) + '</span></td>' +
+      '<td><span class="badge ' + (s.status === 'error' ? 'b-err' : 'b-get') + '">' + esc(s.status) + '</span></td>' +
+      '<td><code>' + Number(s.durationMs || 0).toFixed(2) + ' ms</code></td>' +
+    '</tr>').join('') || '<tr><td colspan="5" class="muted">No OpenTelemetry spans recorded yet.</td></tr>';
+    setMain(
+      '<h1>OpenTelemetry Traces <div class="row"><button class="btn sec" onclick="renderProfiler(\'traces\')">Refresh</button><button class="btn danger" onclick="clearTraces()">Clear Traces</button></div></h1>' +
+      '<div class="card"><div class="card-head"><span>Recent Spans</span><span>' + spans.length + '</span></div>' +
+      '<table><thead><tr><th>Trace</th><th>Span</th><th>Kind</th><th>Status</th><th>Duration</th></tr></thead><tbody>' + sRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub === 'sql') {
+    const qRows = queries.map(q => '<tr><td><code>' + esc(q.sql) + '</code></td><td><code>' + Number(q.durationMs || 0).toFixed(2) + ' ms</code></td><td style="color:var(--err-text)">' + esc(q.error || '') + '</td></tr>').join('') ||
+      '<tr><td colspan="3" class="muted">No SQL queries recorded yet.</td></tr>';
+    setMain(
+      '<h1>SQL Query Log <div class="row"><button class="btn sec" onclick="renderProfiler(\'sql\')">Refresh</button><button class="btn danger" onclick="clearProfiler()">Clear</button></div></h1>' +
+      '<div class="card"><div class="card-head"><span>Recent SQL Queries</span><span>' + queries.length + '</span></div>' +
+      '<table><thead><tr><th>SQL</th><th>Duration</th><th>Error</th></tr></thead><tbody>' + qRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub.startsWith('req:')) {
+    const id = sub.slice(4);
+    const r = reqs.find(x => String(x.id) === id);
+    if (!r) {
+      setMain('<h1>Request not found</h1><div class="card"><div class="pad muted">This request is no longer in the ring buffer.</div></div>');
+      return;
+    }
+    const cls = r.status >= 500 ? 'b-err' : (r.status >= 400 ? 'b-warn' : 'b-get');
+    const hdrRows = Object.entries(r.headers || {}).map(([k, v]) => '<tr><td style="width:220px"><code>' + esc(k) + '</code></td><td><code>' + esc(v) + '</code></td></tr>').join('') ||
+      '<tr><td colspan="2" class="muted">No headers recorded.</td></tr>';
+    setMain(
+      '<h1><span><span class="badge ' + cls + '" style="margin-right:8px">' + r.status + '</span>' + esc(r.method) + ' ' + esc(r.path) + '</span><button class="btn sec" onclick="renderProfiler(\'all\')">← All Requests</button></h1>' +
+      (r.error ? '<div class="card" style="border-left:3px solid var(--err)"><div class="pad" style="color:var(--err-text)"><strong>Error:</strong> ' + esc(r.error) + '</div></div>' : '') +
+      '<div class="grid">' +
+        '<div class="stat"><div class="label">Duration</div><div class="val">' + Number(r.durationMs || 0).toFixed(2) + ' ms</div></div>' +
+        '<div class="stat"><div class="label">Kind</div><div class="val" style="font-size:18px">' + esc(r.kind || 'http') + '</div></div>' +
+        '<div class="stat"><div class="label">Timestamp</div><div class="val" style="font-size:16px">' + esc(r.timestamp) + '</div></div>' +
+      '</div>' +
+      '<div class="card"><div class="card-head"><span>Request Headers (secrets redacted)</span></div><table><tbody>' + hdrRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  const list = sub === 'errors' ? errs : reqs;
+  const rRows = list.map(r => {
+    const cls = r.status >= 500 ? 'b-err' : (r.status >= 400 ? 'b-warn' : 'b-get');
+    return '<tr>' +
+      '<td><code>' + esc(r.timestamp) + '</code></td>' +
+      '<td><span class="badge ' + (r.method === 'GET' ? 'b-get' : 'b-post') + '">' + esc(r.method) + '</span></td>' +
+      '<td><code>' + esc(r.path) + '</code></td>' +
+      '<td><span class="badge ' + cls + '">' + r.status + '</span></td>' +
+      '<td><code>' + Number(r.durationMs || 0).toFixed(2) + ' ms</code></td>' +
+      '<td style="text-align:right"><button class="btn sec" data-id="' + esc(r.id) + '" onclick="renderProfiler(\'req:\' + this.dataset.id)">Inspect</button></td>' +
+    '</tr>';
+  }).join('') || '<tr><td colspan="6" class="muted">No matching requests recorded yet.</td></tr>';
+
+  setMain(
+    '<h1>Request &amp; SQL Profiler <div class="row"><button class="btn sec" onclick="renderProfiler(\'' + esc(sub) + '\')">Refresh</button><button class="btn danger" onclick="clearProfiler()">Clear Log</button></div></h1>' +
+    '<div class="card"><div class="card-head"><span>Recent HTTP &amp; RPC Requests</span><span>' + list.length + '</span></div>' +
+    '<table><thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Duration</th><th></th></tr></thead><tbody>' + rRows + '</tbody></table></div>'
+  );
+}
+window.renderProfiler = renderProfiler;
+window.clearProfiler = async () => { await api('profiler/clear', { method: 'POST' }); renderProfiler('all'); };
+window.clearTraces = async () => { await api('traces/clear', { method: 'POST' }); renderProfiler('traces'); };
+
+// --- 8. DIAGNOSTICS ---
+async function renderDiagnostics() {
+  activeSub = 'check';
+  const d = await api('diagnostics');
+  const errs = d.errors || [];
+  setSidebar(
+    '<div class="side-group">Diagnostics</div>' +
+    '<button class="nav active" onclick="renderDiagnostics()"><span>lyn check</span><span class="nav-count">' + errs.length + '</span></button>'
+  );
+  const rows = errs.map(e => '<tr><td><code>' + esc(e.file) + ':' + e.line + ':' + e.col + '</code></td><td>' + esc(e.message) + (e.suggestion ? ' <span class="muted">' + esc(e.suggestion) + '</span>' : '') + '</td></tr>').join('') ||
+    '<tr><td colspan="2" style="color:var(--ok)">✓ Zero issues across all .lyng files.</td></tr>';
+  setMain(
+    '<h1>Compiler Diagnostics <div class="row"><span class="badge ' + (errs.length === 0 ? 'b-get' : 'b-err') + '">' + (errs.length === 0 ? '0 PROBLEMS' : errs.length + ' ERROR(S)') + '</span><button class="btn sec" onclick="renderDiagnostics()">Re-check</button></div></h1>' +
+    '<div class="card"><div class="card-head"><span>lyn check</span><span>' + (errs.length === 0 ? 'PASS' : 'FAIL') + '</span></div>' +
+    '<table><thead><tr><th>Location</th><th>Message</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+  );
+}
+window.renderDiagnostics = renderDiagnostics;
+
+loadTab('overview', 'summary');
 </script>
-</body></html>`
+</body>
+</html>`

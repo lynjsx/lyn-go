@@ -195,6 +195,17 @@ func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error)
 - `Migrate` and `Rollback` take a cross-process lock (row `migrate` in `_lyn_migration_lock`, with an
   owner and an expiry) so concurrent deploys never run the same migration twice; a crashed holder's
   lock expires after `LockTTL`. Waiting longer than `LockWait` fails with `ErrMigrationLocked`.
+- `CreateTable` (`CREATE TABLE/INDEX IF NOT EXISTS`) is safe to run from several processes at once: a
+  statement that loses the race (Postgres reports a `pg_type`/`pg_class` unique violation, SQL Server
+  "object already exists") is retried once, and the retry is a no-op. On MySQL/MariaDB, indexes are
+  created with a plain `CREATE INDEX` after an `information_schema.statistics` check (MySQL 8 has no
+  `CREATE INDEX IF NOT EXISTS`), and a failed create is accepted when the index exists afterwards.
+- `_lyn_migrations.ran_at` is written as RFC 3339 text on SQLite and as a UTC `YYYY-MM-DD HH:MM:SS`
+  literal on Postgres, MySQL/MariaDB and SQL Server (MariaDB strict mode rejects RFC 3339's `T`/`Z`).
+
+The migration lock, `CreateTable`, `Upsert`, `LockForUpdate` and savepoints are exercised against real
+PostgreSQL and MySQL/MariaDB servers by the integration suite in [`integration/`](../integration/README.md)
+(a separate module, skipped unless `LYN_TEST_POSTGRES_DSN` / `LYN_TEST_MYSQL_DSN` are set).
 
 `TableBlueprint` column helpers: `ID`, `String`, `Text`, `Integer`, `BigInteger`, `Float`, `Boolean`, `Timestamp`, `Timestamps`, `SoftDeletes`, `Index`. `ColumnDef` modifiers: `SetNullable()`, `SetUnique()`, `SetDefault(sqlExpr)`.
 

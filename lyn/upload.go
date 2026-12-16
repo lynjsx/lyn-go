@@ -1,6 +1,7 @@
 package lyn
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,16 +18,22 @@ import (
 )
 
 // DefaultMaxUploadMemory is the legacy multipart form memory limit (32 MiB).
-// Endpoint uploads now keep at most maxUploadMemory (8 MiB) of file parts in memory
-// while parsing and spill the rest to temporary files.
+//
+// Deprecated: endpoint uploads are governed by App.UploadMemoryLimit
+// (DefaultUploadMemoryLimit, 8 MiB per file) and App.MaxUploadBytes.
 const DefaultMaxUploadMemory int64 = 32 << 20
 
 // DefaultMaxUploadBytes is the default cap on a whole multipart/form-data endpoint
 // request body (32 MiB). Override with App.MaxUploadBytes / EndpointOptions.MaxUploadBytes.
 const DefaultMaxUploadBytes int64 = 32 << 20
 
-// maxUploadMemory caps how much of a multipart body ParseMultipartForm keeps in RAM.
-const maxUploadMemory int64 = 8 << 20
+// DefaultUploadMemoryLimit is the default in-memory threshold for one uploaded file
+// (8 MiB). Files up to this size are read into UploadedFile.Data; larger files stay
+// in a temporary file (Data == nil) that is read through Open, Bytes or SaveTo and
+// removed when the request ends. It is also the most file content the multipart
+// parser keeps in RAM per request. Override with App.UploadMemoryLimit /
+// EndpointOptions.UploadMemoryLimit.
+const DefaultUploadMemoryLimit int64 = 8 << 20
 
 // uploadLimit resolves a configured upload cap: 0 = default, negative = unlimited (returns 0).
 func uploadLimit(configured int64) int64 {
@@ -34,6 +42,18 @@ func uploadLimit(configured int64) int64 {
 		return DefaultMaxUploadBytes
 	case configured < 0:
 		return 0
+	}
+	return configured
+}
+
+// uploadMemoryLimit resolves a configured per-file in-memory threshold:
+// 0 = DefaultUploadMemoryLimit, negative = keep every file on disk (returns -1).
+func uploadMemoryLimit(configured int64) int64 {
+	switch {
+	case configured == 0:
+		return DefaultUploadMemoryLimit
+	case configured < 0:
+		return -1
 	}
 	return configured
 }
@@ -69,9 +89,13 @@ func withLazyUploads(ctx context.Context, l *lazyUploads) context.Context {
 }
 
 // parseUploads parses r's multipart body (already bounded by http.MaxBytesReader)
-// into UploadedFiles keyed by form field.
-func parseUploads(r *http.Request, limit int64) (map[string][]*UploadedFile, error) {
-	mem := maxUploadMemory
+// into UploadedFiles keyed by form field. memLimit is the resolved per-file in-memory
+// threshold (negative = spool every file). The parser keeps at most memLimit bytes of
+// file content in RAM; any file part that does not fit is streamed to a temporary
+// file, so a file larger than memLimit is never buffered in memory. The caller must
+// call r.MultipartForm.RemoveAll() when the request ends.
+func parseUploads(r *http.Request, limit, memLimit int64) (map[string][]*UploadedFile, error) {
+	mem := max(memLimit, 0)
 	if limit > 0 && limit < mem {
 		mem = limit
 	}
@@ -82,7 +106,7 @@ func parseUploads(r *http.Request, limit int64) (map[string][]*UploadedFile, err
 	if r.MultipartForm != nil {
 		for field, headers := range r.MultipartForm.File {
 			for _, fh := range headers {
-				uf, err := UploadedFileFromHeader(field, fh)
+				uf, err := newUploadedFile(field, fh.Filename, fh.Header.Get("Content-Type"), fh.Size, fh, memLimit)
 				if err != nil {
 					return nil, err
 				}
@@ -111,13 +135,29 @@ func uploadErrorResponse(err error, debug bool) error {
 }
 
 // UploadedFile represents a file uploaded via multipart/form-data.
+//
+// Files up to the in-memory threshold (App.UploadMemoryLimit, default
+// DefaultUploadMemoryLimit = 8 MiB) are read into Data. Larger files are not loaded:
+// Data is nil, Size holds the length, and the content stays in a temporary file that
+// is removed when the request ends. Open, Bytes, SaveTo and Hash work for both kinds,
+// so prefer them over reading Data directly.
 type UploadedFile struct {
 	Name  string `json:"name"`
 	MIME  string `json:"mime"`
 	Size  int64  `json:"size"`
-	Data  []byte `json:"-"`
+	Data  []byte `json:"-"` // nil when the file was spooled to disk; use Open/Bytes/SaveTo
 	Field string `json:"field,omitempty"`
+
+	src uploadSource // spooled content (Data == nil); valid until the request ends
 }
+
+// uploadSource opens spooled upload content; *multipart.FileHeader implements it.
+type uploadSource interface {
+	Open() (multipart.File, error)
+}
+
+// errNoUploadContent is returned by Open/Bytes/SaveTo for files without content.
+var errNoUploadContent = errors.New("lyn: uploaded file has no content")
 
 // UploadRules configures validation constraints for UploadedFile.Validate.
 type UploadRules struct {
@@ -143,31 +183,45 @@ func FakeUploadedFile(name string, data []byte, mime string) *UploadedFile {
 	}
 }
 
-// UploadedFileFromHeader reads a multipart.FileHeader into an in-memory UploadedFile.
+// UploadedFileFromHeader converts a multipart.FileHeader into an UploadedFile using
+// DefaultUploadMemoryLimit: files up to 8 MiB are read into Data, larger ones keep
+// reading from fh (Data == nil) and are valid until the owning multipart.Form's
+// RemoveAll is called.
 func UploadedFileFromHeader(field string, fh *multipart.FileHeader) (*UploadedFile, error) {
 	if fh == nil {
 		return nil, NewRpcError("Missing uploaded file", http.StatusBadRequest)
 	}
-	f, err := fh.Open()
+	return newUploadedFile(field, fh.Filename, fh.Header.Get("Content-Type"), fh.Size, fh, DefaultUploadMemoryLimit)
+}
+
+// newUploadedFile builds an UploadedFile from src. Content of at most memLimit bytes
+// is read into Data; anything larger (or everything, when memLimit < 0) is left in
+// src and only its first 512 bytes are read, to sniff the MIME type.
+func newUploadedFile(field, filename, declaredMIME string, size int64, src uploadSource, memLimit int64) (*UploadedFile, error) {
+	f, err := src.Open()
 	if err != nil {
 		return nil, NewRpcError("Failed to open uploaded file", http.StatusBadRequest)
 	}
 	defer func() { _ = f.Close() }()
 
-	data, err := io.ReadAll(f)
-	if err != nil {
+	uf := &UploadedFile{Name: cleanUploadName(filename), Field: field}
+	if memLimit >= 0 && size <= memLimit {
+		data := make([]byte, size)
+		if _, err := io.ReadFull(f, data); err != nil {
+			return nil, NewRpcError("Failed to read uploaded file", http.StatusBadRequest)
+		}
+		uf.Data, uf.Size = data, size
+		uf.MIME = detectUploadMIME(declaredMIME, data)
+		return uf, nil
+	}
+	head := make([]byte, 512)
+	n, err := io.ReadFull(f, head)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return nil, NewRpcError("Failed to read uploaded file", http.StatusBadRequest)
 	}
-	if data == nil {
-		data = []byte{}
-	}
-	return &UploadedFile{
-		Name:  cleanUploadName(fh.Filename),
-		MIME:  detectUploadMIME(fh.Header.Get("Content-Type"), data),
-		Size:  int64(len(data)),
-		Data:  data,
-		Field: field,
-	}, nil
+	uf.src, uf.Size = src, size
+	uf.MIME = detectUploadMIME(declaredMIME, head[:n])
+	return uf, nil
 }
 
 // maxUploadNameBytes caps sanitised upload file names (common filesystem limit).
@@ -224,9 +278,10 @@ func detectUploadMIME(declared string, data []byte) string {
 	return base
 }
 
-// IsValid reports whether the uploaded file has valid name, data, and non-negative size.
+// IsValid reports whether the uploaded file has a name, content (in memory or
+// spooled to disk) and a non-negative size.
 func (f *UploadedFile) IsValid() bool {
-	return f != nil && f.Name != "" && f.Data != nil && f.Size >= 0
+	return f != nil && f.Name != "" && (f.Data != nil || f.src != nil) && f.Size >= 0
 }
 
 // Extension returns the lowercased file extension without a leading dot (e.g. "png").
@@ -238,21 +293,99 @@ func (f *UploadedFile) Extension() string {
 	return strings.ToLower(strings.TrimPrefix(ext, "."))
 }
 
-// Contents returns the raw file bytes.
-func (f *UploadedFile) Contents() []byte {
-	if f == nil {
-		return nil
+// memUploadFile adapts in-memory upload bytes to multipart.File.
+type memUploadFile struct{ *io.SectionReader }
+
+func (memUploadFile) Close() error { return nil }
+
+// Open returns a reader over the file's content, wherever it lives (Data or a
+// temporary file). The caller must Close it. Spooled files can only be opened until
+// the request that uploaded them ends.
+func (f *UploadedFile) Open() (multipart.File, error) {
+	switch {
+	case f == nil:
+		return nil, errNoUploadContent
+	case f.Data != nil:
+		return memUploadFile{io.NewSectionReader(bytes.NewReader(f.Data), 0, int64(len(f.Data)))}, nil
+	case f.src != nil:
+		return f.src.Open()
 	}
-	return f.Data
+	return nil, errNoUploadContent
 }
 
-// Hash returns the lowercase SHA-256 hex digest of the file's contents.
+// Bytes returns the file's content: Data itself for in-memory files (do not modify
+// it), or a fresh copy read from the temporary file for spooled ones. Reading a large
+// spooled file loads it into memory; prefer Open or SaveTo for those.
+func (f *UploadedFile) Bytes() ([]byte, error) {
+	if f != nil && f.Data != nil {
+		return f.Data, nil
+	}
+	r, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	data := make([]byte, f.Size)
+	if _, err := io.ReadFull(r, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// SaveTo copies the file's content to path (created or truncated with mode 0644,
+// parent directories created as needed) without loading a spooled file into memory.
+// A partially written file is removed on error.
+func (f *UploadedFile) SaveTo(path string) error {
+	r, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	w, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(w, r)
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
+}
+
+// Contents returns the raw file bytes. For a spooled file (Data == nil) it reads the
+// whole temporary file into memory and returns nil if that fails; prefer Bytes (which
+// reports the error), Open or SaveTo.
+func (f *UploadedFile) Contents() []byte {
+	data, _ := f.Bytes()
+	return data
+}
+
+// Hash returns the lowercase SHA-256 hex digest of the file's contents, streaming
+// spooled files. It returns "" if a spooled file can no longer be read.
 func (f *UploadedFile) Hash() string {
 	if f == nil {
 		return ""
 	}
-	sum := sha256.Sum256(f.Data)
-	return hex.EncodeToString(sum[:])
+	if f.Data != nil || f.src == nil {
+		sum := sha256.Sum256(f.Data)
+		return hex.EncodeToString(sum[:])
+	}
+	r, err := f.src.Open()
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = r.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Validate checks upload integrity, size limit, MIME types (exact or wildcard `type/*`),

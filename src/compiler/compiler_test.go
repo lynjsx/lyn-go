@@ -80,7 +80,7 @@ func Card(sku string, name string, price float64) lyn.Node {
 	}
 	for _, want := range []string{
 		`__lyn.register("shop.Card"`,
-		`__pe.go.max(1,(__s.qty-1))`,
+		`__pe.go.max(1,__pe.go.i64("-",__s.qty,1))`,
 		`await window.__lyn.callServer("shop.AddItem",[__p.sku,__s.qty])`,
 		`(__s.cart[__p.sku]??0)`,
 		`context:{"cart":"cart"}`,

@@ -790,8 +790,12 @@ func UploadDocument(ctx context.Context, file *lyn.UploadedFile) (map[string]any
 	}); err != nil {
 		return nil, err // automatically returns HTTP 422 JSON with field errors
 	}
+	data, err := file.Bytes() // works whether the file is in memory or spooled to disk
+	if err != nil {
+		return nil, err
+	}
 	key := "uploads/" + file.Hash()[:16] + "." + file.Extension()
-	if err := storage.Default().Put(ctx, key, file.Contents()); err != nil {
+	if err := storage.Default().Put(ctx, key, data); err != nil {
 		return nil, err
 	}
 	return map[string]any{"name": file.Name, "size": file.Size, "key": key}, nil
@@ -802,6 +806,28 @@ Test it:
 ```bash
 curl -X POST http://127.0.0.1:8080/api/v1/upload -F "file=@./photo.png"
 ```
+
+**Large files stay on disk.** A file up to `app.UploadMemoryLimit` (default `lyn.DefaultUploadMemoryLimit`, 8 MiB) is read into `file.Data`. A larger file is never loaded into RAM: `file.Data` is `nil`, `file.Size` holds its length, and the content sits in a temporary file that Lyn deletes when the request ends (also on errors and panics). Read content the same way for both kinds:
+
+```go
+r, err := file.Open()                       // multipart.File (Read/ReadAt/Seek), Close it when done
+b, err := file.Bytes()                      // whole content ([]byte); loads a spooled file into memory
+err = file.SaveTo("/var/app/videos/a.mp4")  // streams to disk, creates parent directories
+sum := file.Hash()                          // streamed SHA-256
+```
+
+To put a large upload on a storage disk without loading it, stream it (`LocalDisk` writes a temp file and renames it into place; `S3Disk` hashes then streams, so the request stays signed):
+
+```go
+f, err := file.Open()
+if err != nil {
+	return err
+}
+defer f.Close()
+err = storage.PutStream(ctx, storage.Default(), "videos/"+file.Hash()+file.Extension(), f, file.Size)
+```
+
+`Validate`, `MIME`, `Size` and `Hash` never load a spooled file (the MIME type is sniffed from its first 512 bytes). Copy or `SaveTo` the content before the handler returns: the temporary file is gone afterwards. Set `app.UploadMemoryLimit = -1` to keep every file on disk, or raise it to keep more in memory. The whole request body stays capped by `app.MaxUploadBytes` (default 32 MiB, `413` above it).
 
 ---
 
@@ -1564,7 +1590,7 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | Calling `lyn.State()` inside `if`, `for`, or helper funcs | Declare `x := lyn.State(init)` and `c := lyn.Context(key, init)` **only at the top level** of a component function. |
 | Mutating state during render (`count++` outside handler) | Only mutate state variables inside event handlers (`onClick`, `onInput`, `onSubmit`, etc.). |
 | Running `go test ./...` without `-overlay` | Always run `lyn compile .` then `go test -overlay=.lyn-cache/overlay.json ./...`. |
-| Building a list with `rows := lyn.Map(...)` outside the markup and putting handlers in it | Write `{lyn.Map(items, ...)}` inline in the JSX: inline maps whose items use the loop variable in a handler or in reactive text are compiled into a reactive block automatically. |
+| Building a list with `rows := lyn.Map(...)`, using it more than once, then changing the slice before the markup | `rows := lyn.Map(...)` used once as `{rows}` works like the inline form; otherwise write `{lyn.Map(items, ...)}` inline in the JSX, where items that use the loop variable in a handler or in reactive text become a reactive block automatically. |
 | Reading `err` after a server call in a handler | Use Go's two-value form: `res, err := Save(x)` then `if err != nil { msg = err.Error() }` (`err.status` and `err.data` carry the HTTP status and 422 field errors). |
 | Expecting `href={user.Website}` to accept any URL | `javascript:`, `vbscript:` and `data:` URLs render as `about:invalid#lyn-unsafe-url`; use `lyn.TrustedURL(...)` only for URLs you control. |
 | Getting a 403 from a `//lyn:route POST` endpoint called from another site | Cross-site browser calls need an `Authorization` header or an entry in `app.TrustedOrigins`. |

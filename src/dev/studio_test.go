@@ -667,6 +667,17 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
+	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/live/notify", `{"channel":"orders","payload":{"ping":true}}`, true))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
+		t.Fatalf("POST /api/live/notify failed: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/live/notify", `{"channel":""}`, true))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty channel in /api/live/notify, got %d", w.Code)
+	}
+
+	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/overview", "", false))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"live":`) {
 		t.Fatalf("expected live summary in /api/overview: %d %s", w.Code, w.Body.String())
@@ -674,7 +685,10 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio", "", false))
-	if !strings.Contains(w.Body.String(), "Live Subscriptions") || !strings.Contains(w.Body.String(), "Queue Progress") {
-		t.Fatalf("expected Live Subscriptions and Queue Progress in Studio HTML")
+	html := w.Body.String()
+	for _, want := range []string{"Live Subscriptions", "Queue Progress", `class="topbar"`, `class="php-mark"`, "toggle-theme", "toggle-sidebar", "lyn_studio_theme"} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected %q in Studio HTML", want)
+		}
 	}
 }

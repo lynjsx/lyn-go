@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"go/ast"
+	"strconv"
 	"strings"
 )
 
@@ -482,6 +483,11 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		if n.Kind == "str" {
 			return goStringToJS(n.Raw), nil
 		}
+		if n.Kind == "num" {
+			if big, ok := unsafeIntLiteral(n.Raw); ok {
+				return strconv.Quote(big), nil // beyond ±2^53: an exact decimal string, like values from the server
+			}
+		}
 		if n.Kind == "num" && len(n.Raw) > 1 && n.Raw[0] == '0' && n.Raw[1] >= '0' && n.Raw[1] <= '9' {
 			// Go octal literal 0755 -> JS 0o755
 			return "0o" + strings.TrimLeft(n.Raw, "0"), nil
@@ -502,6 +508,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		}
 		if n.Op == "!" {
 			return "(!__pe.go.bool(" + x + "))", nil
+		}
+		if n.Op == "-" && is64BitInt(c.typeOf(n.X)) {
+			return fmt.Sprintf("__pe.go.i64(\"-\",0,%s)", x), nil
 		}
 		if n.Op == "^" {
 			return fmt.Sprintf("__pe.go.bit(\"~\",%s,0,%q)", x, c.bitType("~", n.X, nil)), nil
@@ -803,18 +812,16 @@ func (c *ClientCompileContext) emitFuncLit(n *cFunc, hints []string) (string, er
 	return fmt.Sprintf("%s(%s)=>%s", prefix, strings.Join(params, ","), body), nil
 }
 
-// isIntDivision reports whether `l / r` divides two integers (Go truncates toward zero).
 // int64Op returns the __pe.go.i64 operator for arithmetic (or "cmp" for an ordering comparison)
-// on int64/uint64 operands, whose values may exceed JavaScript's 2^53 exact-integer range.
-// Other integer types use plain JS numbers.
+// on 64-bit integer operands (int, int64, uint, uint64, uintptr), whose values may exceed
+// JavaScript's 2^53 exact-integer range. Sized types (int32, uint8, ...) use plain JS numbers.
 func (c *ClientCompileContext) int64Op(op string, l, r cNode) (string, bool) {
 	lt := c.typeOf(l)
 	rt := lt
 	if r != nil {
 		rt = c.typeOf(r)
 	}
-	is64 := func(t string) bool { return t == "int64" || t == "uint64" }
-	if !is64(lt) && !is64(rt) {
+	if !is64BitInt(lt) && !is64BitInt(rt) {
 		return "", false
 	}
 	// the other operand must be an integer too (or an untyped constant)
@@ -823,7 +830,7 @@ func (c *ClientCompileContext) int64Op(op string, l, r cNode) (string, bool) {
 	}
 	switch op {
 	case "+", "-", "*", "/", "%":
-		if lt == "uint64" || rt == "uint64" {
+		if isUnsigned64(lt) || isUnsigned64(rt) {
 			return op + "u", true
 		}
 		return op, true
@@ -852,6 +859,32 @@ func (c *ClientCompileContext) bitType(op string, l, r cNode) string {
 	return "int"
 }
 
+// is64BitInt reports whether t is one of Go's 64-bit integer types. Browser code runs their
+// arithmetic and ordering through __pe.go.i64, so values beyond ±2^53 stay exact.
+func is64BitInt(t string) bool {
+	switch t {
+	case "int", "int64", "uint", "uint64", "uintptr":
+		return true
+	}
+	return false
+}
+
+func isUnsigned64(t string) bool { return t == "uint" || t == "uint64" || t == "uintptr" }
+
+// unsafeIntLiteral returns the decimal form of a Go integer literal beyond JavaScript's exact
+// range (±2^53), which browser code holds as a string.
+func unsafeIntLiteral(raw string) (string, bool) {
+	const maxSafe = 1<<53 - 1
+	if v, err := strconv.ParseInt(raw, 0, 64); err == nil {
+		return strconv.FormatInt(v, 10), v > maxSafe || v < -maxSafe
+	}
+	if u, err := strconv.ParseUint(raw, 0, 64); err == nil {
+		return strconv.FormatUint(u, 10), true
+	}
+	return "", false
+}
+
+// isIntDivision reports whether `l / r` divides two integers (Go truncates toward zero).
 func (c *ClientCompileContext) isIntDivision(l, r cNode) bool {
 	lt, rt := c.typeOf(l), c.typeOf(r)
 	return isIntType(lt) && isIntType(rt)

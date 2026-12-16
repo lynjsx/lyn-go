@@ -7,9 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,8 +307,11 @@ func (rc *RenderContext) RecordCall(fnName string, args []any, result any) any {
 	return result
 }
 
-// seedArgsKey serialises call args like the browser's JSON.stringify (no HTML
-// escaping of <, > and &, no trailing newline) so seeded keys match runtime lookups.
+// seedArgsKey serialises call args into the canonical key the browser runtime computes for the
+// same call (callKey in runtime/server.js): object keys sorted byte-wise at every level (Go
+// sorts map keys but keeps struct field order, JavaScript keeps insertion order and puts
+// integer-like keys first), integers beyond ±2^53 written as strings (the browser holds them as
+// exact decimal strings), -0 as 0, and strings escaped like JSON.stringify (no HTML escaping).
 func seedArgsKey(args []any) (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -313,7 +319,105 @@ func seedArgsKey(args []any) (string, error) {
 	if err := enc.Encode(args); err != nil {
 		return "", err
 	}
-	return strings.TrimSuffix(buf.String(), "\n"), nil
+	dec := json.NewDecoder(&buf)
+	dec.UseNumber()
+	var v any
+	_ = dec.Decode(&v) // the JSON was just encoded, so it decodes
+	var out strings.Builder
+	writeCanonicalJSON(&out, v)
+	return out.String(), nil
+}
+
+// maxSafeInteger is JavaScript's Number.MAX_SAFE_INTEGER (2^53 - 1).
+const maxSafeInteger = 1<<53 - 1
+
+func writeCanonicalJSON(b *strings.Builder, v any) {
+	switch x := v.(type) {
+	case nil:
+		b.WriteString("null")
+	case bool:
+		b.WriteString(strconv.FormatBool(x))
+	case json.Number:
+		s := x.String()
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			if n > maxSafeInteger || n < -maxSafeInteger {
+				writeJSString(b, s) // exact digits, as the browser holds them
+			} else {
+				b.WriteString(strconv.FormatInt(n, 10)) // also turns -0 into 0
+			}
+			return
+		}
+		if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+			writeJSString(b, strconv.FormatUint(u, 10))
+			return
+		}
+		f, _ := strconv.ParseFloat(s, 64) // json.Number from the decoder is always a valid number
+		if f == math.Trunc(f) && math.Abs(f) > maxSafeInteger {
+			writeJSString(b, new(big.Float).SetFloat64(f).Text('f', 0)) // BigInt(v).toString() in the browser
+			return
+		}
+		b.WriteString(s) // Go writes floats in JavaScript's number format
+	case string:
+		writeJSString(b, x)
+	case []any:
+		b.WriteByte('[')
+		for i, e := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeCanonicalJSON(b, e)
+		}
+		b.WriteByte(']')
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			writeJSString(b, k)
+			b.WriteByte(':')
+			writeCanonicalJSON(b, x[k])
+		}
+		b.WriteByte('}')
+	}
+}
+
+// writeJSString quotes s exactly like JavaScript's JSON.stringify.
+func writeJSString(b *strings.Builder, s string) {
+	const hexDigits = "0123456789abcdef"
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 {
+				b.WriteString(`\u00`)
+				b.WriteByte(hexDigits[r>>4])
+				b.WriteByte(hexDigits[r&0xf])
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
 }
 
 // Remember executes fn, seeds its result into the island's calls map, and returns the typed result.

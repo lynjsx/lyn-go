@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -38,6 +39,33 @@ type Disk interface {
 	List(ctx context.Context, prefix string) ([]string, error)
 	Size(ctx context.Context, key string) (int64, error)
 	URL(key string) string
+}
+
+// StreamPutter is implemented by disks that can store a stream without holding it in memory
+// (LocalDisk and S3Disk). Use PutStream, which falls back to Put for other disks.
+type StreamPutter interface {
+	PutStream(ctx context.Context, key string, r io.Reader, size int64) error
+}
+
+// PutStream stores size bytes from r under key on d (size < 0: until EOF), streaming when d is a
+// StreamPutter and reading r into memory otherwise. Store a large upload with
+//
+//	f, err := file.Open()
+//	...
+//	defer f.Close()
+//	err = storage.PutStream(ctx, storage.Default(), key, f, file.Size)
+func PutStream(ctx context.Context, d Disk, key string, r io.Reader, size int64) error {
+	if sp, ok := d.(StreamPutter); ok {
+		return sp.PutStream(ctx, key, r, size)
+	}
+	if size >= 0 {
+		r = io.LimitReader(r, size)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	return d.Put(ctx, key, data)
 }
 
 var (
@@ -260,6 +288,41 @@ func (l *LocalDisk) Put(_ context.Context, key string, data []byte) error {
 		return err
 	}
 	return os.WriteFile(full, data, 0o644)
+}
+
+// PutStream writes r (size bytes, or until EOF when size < 0) to key through a temporary file in
+// the same directory, renamed into place once complete, so readers never see a partial file.
+func (l *LocalDisk) PutStream(_ context.Context, key string, r io.Reader, size int64) error {
+	full, err := l.resolve(key)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(full), ".lyn-put-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	src := r
+	if size >= 0 {
+		src = io.LimitReader(r, size)
+	}
+	n, err := io.Copy(tmp, src)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && size >= 0 && n != size {
+		err = fmt.Errorf("storage: %s: got %d of %d bytes: %w", key, n, size, io.ErrUnexpectedEOF)
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), full)
 }
 
 func (l *LocalDisk) Get(_ context.Context, key string) ([]byte, error) {

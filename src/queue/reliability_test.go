@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -842,5 +844,68 @@ func TestDBQueueReservationErrorBranches(t *testing.T) {
 	stub.mu.Unlock()
 	if err := drv.RetryFailed(ctx, "f1"); err == nil || !strings.Contains(err.Error(), "lookup down") {
 		t.Fatalf("expected unique lookup error, got %v", err)
+	}
+}
+
+// F2-65 (found on a real MariaDB): MySQL reports changed rows, so a heartbeat in the same second as the claim
+// matched the row but "affected" 0 rows and was misreported as ErrReservationLost.
+func TestDBQueueExtendWithChangedRowsSemantics(t *testing.T) {
+	ctx := context.Background()
+	conn, stub := openQueueStubConn(t, "extend_changed_rows")
+	conn.Dialect = db.DialectMySQL
+	drv := queue.NewDatabaseDriver(conn)
+	now := time.Now().Add(-time.Second)
+	if err := drv.Push(ctx, queue.Envelope{ID: "hb", Name: "j", Queue: "default", MaxTries: 3, AvailableAt: now, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	env, err := drv.Pop(ctx, "default")
+	if err != nil || env == nil {
+		t.Fatalf("pop = %v, %v", env, err)
+	}
+	stub.mu.Lock()
+	stub.unchanged = true // the heartbeat lands in the claim's second: matched, 0 rows "affected"
+	stub.mu.Unlock()
+	if err := drv.Extend(ctx, *env); err != nil { // ...but the job is still ours
+		t.Fatalf("same-second heartbeat: %v", err)
+	}
+	stale := *env
+	stale.ReservedBy = "other"
+	if err := drv.Extend(ctx, stale); !errors.Is(err, queue.ErrReservationLost) {
+		t.Fatalf("stale heartbeat = %v, want ErrReservationLost", err)
+	}
+	stub.mu.Lock()
+	stub.queryErrAfterN, stub.queryErrLater = 0, errors.New("lookup down")
+	stub.mu.Unlock()
+	if err := drv.Extend(ctx, *env); err == nil || !strings.Contains(err.Error(), "lookup down") {
+		t.Fatalf("expected ownership lookup error, got %v", err)
+	}
+	stub.updateErr = errors.New("update down")
+	if err := drv.Extend(ctx, *env); err == nil {
+		t.Fatal("expected update error from Extend")
+	}
+	stub.updateErr = nil
+	stub.rowsAffErr = true
+	if err := drv.Release(ctx, *env); err == nil {
+		t.Fatal("expected RowsAffected error from Release")
+	}
+}
+
+// Concurrent first use: the unique index appears between our existence check and our CREATE; the retry
+// finds it instead of logging a spurious warning.
+func TestDBQueueUniqueIndexCreationRace(t *testing.T) {
+	conn, stub := openQueueStubConn(t, "index_race")
+	conn.Dialect = db.DialectMySQL
+	stub.indexErrOnce = errors.New("Error 1061: Duplicate key name '_lyn_jobs_queue_unique_key'")
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	if _, err := queue.NewDatabaseDriver(conn).Pending(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logged.String(), "could not create unique index") {
+		t.Fatalf("index race logged a warning: %s", logged.String())
+	}
+	if n := strings.Count(strings.Join(stub.statements(), "\n"), "information_schema.statistics"); n != 2 {
+		t.Fatalf("expected the index check to run twice, ran %d times", n)
 	}
 }

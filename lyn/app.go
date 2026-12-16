@@ -73,6 +73,12 @@ type App struct {
 	// bodies (0 = DefaultMaxUploadBytes, 32 MiB; negative = unlimited). Larger
 	// bodies are rejected with 413.
 	MaxUploadBytes int64
+	// UploadMemoryLimit is the per-file in-memory threshold for multipart uploads
+	// (0 = DefaultUploadMemoryLimit, 8 MiB; negative = keep every file on disk).
+	// Files up to the limit are read into UploadedFile.Data; larger files stay in a
+	// temporary file (Data == nil, read them with Open, Bytes or SaveTo) that is
+	// removed when the request ends.
+	UploadMemoryLimit int64
 	// TrustedOrigins lists extra origins (e.g. "https://admin.example.com") allowed
 	// to send unsafe-method (POST/PUT/PATCH/DELETE) requests to //lyn:route endpoints.
 	// Same-origin requests and requests carrying an Authorization header are always
@@ -416,10 +422,11 @@ func writeGenericServerError(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) endpointOptions() EndpointOptions {
 	opts := EndpointOptions{
-		Enforcer:       a.Enforcer,
-		Debug:          a.Debug,
-		MaxUploadBytes: a.MaxUploadBytes,
-		TrustedOrigins: a.TrustedOrigins,
+		Enforcer:          a.Enforcer,
+		Debug:             a.Debug,
+		MaxUploadBytes:    a.MaxUploadBytes,
+		UploadMemoryLimit: a.UploadMemoryLimit,
+		TrustedOrigins:    a.TrustedOrigins,
 	}
 	if a.Server != nil {
 		opts.MaxBodyBytes = a.Server.MaxBodyBytes

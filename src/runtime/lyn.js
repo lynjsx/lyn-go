@@ -250,11 +250,18 @@
       if (typeof v === 'number') return String(v);
       return String(v);
     },
+    // Integers beyond ±2^53 stay exact as decimal strings (see go.i64).
     intval(v) {
-      if (typeof v === 'number') return Math.trunc(v);
+      if (typeof v === 'number') {
+        const t = Math.trunc(v);
+        return Number.isFinite(t) && !Number.isSafeInteger(t) ? BigInt(t).toString() : t;
+      }
+      if (typeof v === 'bigint') return Number.isSafeInteger(Number(v)) ? Number(v) : v.toString();
       if (typeof v === 'boolean') return v ? 1 : 0;
-      const n = parseInt(String(v), 10);
-      return Number.isNaN(n) ? 0 : n;
+      const m = /^\s*([+-]?\d+)/.exec(String(v));
+      if (!m) return 0;
+      const n = Number(m[1]);
+      return Number.isSafeInteger(n) ? n : BigInt(m[1]).toString();
     },
     floatval(v) {
       if (typeof v === 'number') return v;

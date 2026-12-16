@@ -173,7 +173,7 @@ func TestCI2LocalFuncValuesAndLocalHandlers(t *testing.T) {
 	flip := func() { n = -n }
 	return <button onClick={() => { flip() }}>{n}</button>
 }
-`, "const flip=()=>{__s.n=(-__s.n);};flip();")
+`, `const flip=()=>{__s.n=__pe.go.i64("-",0,__s.n);};flip();`)
 }
 
 func TestCI2ClientContextLocalHandlersAndComponents(t *testing.T) {
@@ -410,7 +410,7 @@ func Demo() lyn.Node {
 		<button onClick={() => n++}>x</button>
 	</div>
 }
-`, "window.__pe.derive", "doubled=", "total++", "if(__pe.go.bool((x>3))){sign=1;}", "switch(", "arr[0]=__s.n", "box.V=__s.n")
+`, "window.__pe.derive", "doubled=", `total=__pe.go.i64("+",total,1)`, "if(__pe.go.bool((__pe.go.i64cmp(x,3)>0))){sign=1;}", "switch(", "arr[0]=__s.n", "box.V=__s.n")
 	if !strings.Contains(js, "ptr.V=__s.n") || !strings.Contains(js, `"ptr":ptr`) {
 		t.Errorf("expected a write through a dereferenced pointer to be derived:\n%s", js)
 	}

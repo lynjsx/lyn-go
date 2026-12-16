@@ -407,6 +407,10 @@ type EndpointOptions struct {
 	// MaxUploadBytes caps multipart/form-data request bodies (0 = DefaultMaxUploadBytes, 32 MiB;
 	// negative = unlimited). Larger bodies get 413.
 	MaxUploadBytes int64
+	// UploadMemoryLimit is the per-file in-memory threshold for uploads (0 =
+	// DefaultUploadMemoryLimit, 8 MiB; negative = keep every file on disk). Larger files
+	// stay in a temporary file (UploadedFile.Data == nil) removed when the request ends.
+	UploadMemoryLimit int64
 	// TrustedOrigins lists extra origins allowed to send unsafe-method requests ("*" = any).
 	TrustedOrigins []string
 }
@@ -459,8 +463,10 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 		// uploaded file, so endpoints that never read uploads never buffer them.
 		req := r
 		uploads = &lazyUploads{load: func() (map[string][]*UploadedFile, error) {
-			return parseUploads(req, uploadLimit(opts.MaxUploadBytes))
+			return parseUploads(req, uploadLimit(opts.MaxUploadBytes), uploadMemoryLimit(opts.UploadMemoryLimit))
 		}}
+		// Temporary files of spooled uploads are removed when the request ends, also
+		// when the handler fails or panics.
 		defer func() {
 			if req.MultipartForm != nil {
 				_ = req.MultipartForm.RemoveAll()

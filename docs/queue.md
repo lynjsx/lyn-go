@@ -108,6 +108,10 @@ func (w *Worker) Start(ctx context.Context)
   timeout. Attempts are counted at claim time, so a job that keeps crashing its worker is dead-lettered with
   `ErrMaxAttemptsExceeded` once it has used `MaxTries`. **Handlers must be idempotent.**
   Drivers opt in by implementing `queue.ReservingDriver` (`Ack`, `Release`, `Extend`, `ReservationTimeout`).
+  `Extend` treats "0 rows affected" as lost only when the row is really no longer reserved by this worker
+  (MySQL/MariaDB count *changed* rows, so a heartbeat in the same second as the claim changes nothing).
+  The claim and these guarantees are verified on real PostgreSQL and MySQL/MariaDB servers (8 concurrent
+  pools) by the integration suite in [`integration/`](../integration/README.md).
 - **Panics** in handlers are recovered into an error wrapping `queue.ErrJobPanicked` (with stack) and the job
   is retried / dead-lettered like any failure. `Worker` also recovers panics from drivers and hooks.
 - **Backoff**: retry *n* waits `min(BaseBackoff·2^(n-1), MaxBackoff)` with jitter in `[d/2, d]`
@@ -147,8 +151,9 @@ On first use the DatabaseDriver adds, when missing: `_lyn_jobs.reserved_at` (BIG
 `_lyn_jobs.reserved_by` (VARCHAR(255)/TEXT NULL), and `_lyn_failed_jobs.priority`, `unique_key`, `attempts`,
 `max_tries`; it rewrites legacy `unique_key = ''` to NULL and creates the unique index
 `_lyn_jobs_queue_unique_key` (partial `WHERE unique_key IS NOT NULL` on SQLite/Postgres/SQL Server). Works
-on SQLite, Postgres, MySQL and SQL Server. If old duplicate unique keys prevent the index, a warning is
-logged and the queue keeps working. Run it once with a privileged DB user if your app user cannot `ALTER`.
+on SQLite, Postgres, MySQL and SQL Server, and is safe when many workers start at once on an empty
+database (a lost `CREATE TABLE`/`CREATE INDEX` race is retried). If old duplicate unique keys prevent the
+index, a warning is logged and the queue keeps working. Run it once with a privileged DB user if your app user cannot `ALTER`.
 
 ## CLI Commands
 

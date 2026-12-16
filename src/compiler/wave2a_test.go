@@ -701,14 +701,14 @@ func Counter() lyn.Node {
 	}
 	js := cf.ComponentJS["demo/pages.Counter"]
 	for _, want := range []string{
-		`const step=(n)=>{__s.count=__pe.go.add(__s.count,n);}`,
+		`const step=(n)=>{__s.count=__pe.go.i64("+",__s.count,n);}`,
 		`const inc=()=>{step(1);}`,
 		`inc();inc();`,
 		`const syncServer=async()=>{`,
 		`(await syncServer())`,
-		`const a=()=>{if(__pe.go.bool((__s.count<3))){__s.count++;b();}}`,
+		`const a=()=>{if(__pe.go.bool((__pe.go.i64cmp(__s.count,3)<0))){__s.count=__pe.go.i64("+",__s.count,1);b();}}`,
 		`const b=()=>{a();}`,
-		`const ma=async()=>{if(__pe.go.bool((__s.count<1))){(await mb());}}`,
+		`const ma=async()=>{if(__pe.go.bool((__pe.go.i64cmp(__s.count,1)<0))){(await mb());}}`,
 		`const mb=async()=>{`,
 	} {
 		if !strings.Contains(js, want) {

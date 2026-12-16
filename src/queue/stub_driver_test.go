@@ -43,6 +43,8 @@ type queueStubDB struct {
 	rowsAffErr    bool
 	claimErr      error
 	failedDelNoop bool               // DELETE on _lyn_failed_jobs affects 0 rows
+	unchanged     bool               // UPDATE matches but reports 0 rows (MySQL/MariaDB: values already equal)
+	indexErrOnce  error              // CREATE UNIQUE INDEX fails once while a concurrent worker creates it
 	onClaim       func(*queueStubDB) // runs (locked) just before a claim UPDATE is applied
 	onInsert      func(*queueStubDB) // runs (locked) just before an INSERT is applied
 	// queryErrLater is returned by every query after queryErrAfterN more successful ones.
@@ -293,6 +295,10 @@ func (c *qStubConn) ExecContext(_ context.Context, query string, args []driver.N
 	}
 	switch {
 	case strings.Contains(q, "CREATE UNIQUE INDEX"):
+		if err := st.indexErrOnce; err != nil {
+			st.indexErrOnce, st.mysqlIdxCount = nil, 1 // the other worker's index is now visible
+			return nil, err
+		}
 		if st.indexErr != nil {
 			return nil, st.indexErr
 		}
@@ -384,7 +390,9 @@ func (c *qStubConn) ExecContext(_ context.Context, query string, args []driver.N
 				for _, f := range assigns {
 					f(r)
 				}
-				n++
+				if !st.unchanged {
+					n++
+				}
 			}
 		}
 		return qStubResult{n: n, err: st.rowsAffErr}, nil

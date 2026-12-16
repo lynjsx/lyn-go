@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -78,6 +79,14 @@ func TestSchemaCreateDropAndTablesAllDialects(t *testing.T) {
 			}
 
 			rec := mock.recorded()
+			if tc.driverName == "lynmock_mysql" {
+				// MySQL 8 has no CREATE INDEX IF NOT EXISTS: an information_schema lookup, then a plain CREATE INDEX
+				if len(rec) != 3 || !strings.Contains(rec[1].Query, "information_schema.statistics") || !strings.HasPrefix(rec[2].Query, "CREATE INDEX `idx_accounts_code_name`") {
+					t.Fatalf("unexpected MySQL DDL: %+v", rec)
+				}
+				rec = append(rec[:1], rec[2])
+				rec[1].Query = strings.Replace(rec[1].Query, "CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1)
+			}
 			if len(rec) != 2 {
 				t.Fatalf("expected 2 DDL statements (table + index), got %d: %+v", len(rec), rec)
 			}
@@ -474,5 +483,153 @@ func TestMigratorErrorPaths(t *testing.T) {
 	})
 	if _, err := mDownSQLFail.Rollback(ctx, 1); err == nil || !strings.Contains(err.Error(), "down sql boom") {
 		t.Fatalf("expected DownSQL error, got %v", err)
+	}
+}
+
+// F2-65 (found on a real Postgres): concurrent CREATE TABLE/INDEX IF NOT EXISTS lets the losing session
+// fail with a pg_type/pg_class unique violation; CreateTable retries once and the retry is a no-op.
+func TestCreateTableRetriesConcurrentDDLRace(t *testing.T) {
+	conn, mock := newMockConn(t, "lynmock_postgres", "schema_ddl_race")
+	ctx := context.Background()
+	failed := map[string]bool{}
+	var mu sync.Mutex
+	mock.onExec = func(q string, _ []any) (driver.Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		kind := strings.Fields(q)[1] // TABLE / INDEX
+		if !failed[kind] {
+			failed[kind] = true
+			return nil, errors.New(`ERROR: duplicate key value violates unique constraint "pg_type_typname_nsp_index" (SQLSTATE 23505)`)
+		}
+		return mockResult{}, nil
+	}
+	if err := conn.CreateTable(ctx, "jobs", func(tb *db.TableBlueprint) {
+		tb.ID()
+		tb.String("queue")
+		tb.Index("queue")
+	}); err != nil {
+		t.Fatalf("CreateTable after a lost DDL race: %v", err)
+	}
+	if n := len(mock.recorded()); n != 4 {
+		t.Fatalf("expected CREATE TABLE and CREATE INDEX twice each, got %d statements", n)
+	}
+
+	// A persistent failure is reported with the first error.
+	calls := 0
+	mock.onExec = func(string, []any) (driver.Result, error) {
+		calls++
+		return nil, errors.New("boom " + strings.Repeat("!", calls))
+	}
+	if err := conn.CreateTable(ctx, "jobs", func(tb *db.TableBlueprint) { tb.ID() }); err == nil || err.Error() != "boom !" {
+		t.Fatalf("expected first error, got %v", err)
+	}
+}
+
+// F2-65 (found on a real MariaDB): strict mode rejects RFC 3339 ("2026-01-02T03:04:05Z") in a TIMESTAMP
+// column, so migrations failed on MySQL/MariaDB; non-SQLite dialects now get "2006-01-02 15:04:05" (UTC).
+func TestMigratorRanAtFormatPerDialect(t *testing.T) {
+	for _, tc := range []struct {
+		driver string
+		want   string
+	}{
+		{"lynmock_sqlite", `^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$`},
+		{"lynmock_mysql", `^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$`},
+		{"lynmock_postgres", `^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$`},
+	} {
+		conn, mock := newMockConn(t, tc.driver, "ranat_"+tc.driver)
+		var ranAt string
+		mock.onExec = func(q string, args []any) (driver.Result, error) {
+			if strings.Contains(q, "INSERT INTO") && strings.Contains(q, "_lyn_migrations") && len(args) == 3 {
+				ranAt, _ = args[2].(string)
+			}
+			return mockResult{rowsAffected: 1}, nil
+		}
+		m := db.NewMigrator(conn, "", db.Migration{Name: "m1", UpSQL: "SELECT 1"})
+		m.DisableLock = true
+		if _, err := m.Migrate(context.Background()); err != nil {
+			t.Fatalf("%s: %v", tc.driver, err)
+		}
+		if !regexp.MustCompile(tc.want).MatchString(ranAt) {
+			t.Fatalf("%s: ran_at = %q, want %s", tc.driver, ranAt, tc.want)
+		}
+	}
+}
+
+// MySQL 8 has no CREATE INDEX IF NOT EXISTS: CreateTable checks information_schema first and accepts a
+// failed CREATE when another process created the index meanwhile.
+func TestCreateTableMySQLIndexWithoutIfNotExists(t *testing.T) {
+	conn, mock := newMockConn(t, "lynmock_mysql", "schema_mysql_index")
+	ctx := context.Background()
+	var mu sync.Mutex
+	exists := []int64{0} // answers to successive information_schema lookups
+	var execs []string
+	createErr := error(nil)
+	mock.onQuery = func(q string, args []any) (driver.Rows, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !strings.Contains(q, "information_schema.statistics") || len(args) != 2 {
+			return nil, errors.New("unexpected query " + q)
+		}
+		n := exists[0]
+		if len(exists) > 1 {
+			exists = exists[1:]
+		}
+		return newMockRows([]string{"n"}, [][]driver.Value{{n}}, nil), nil
+	}
+	mock.onExec = func(q string, _ []any) (driver.Result, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		execs = append(execs, q)
+		if strings.HasPrefix(q, "CREATE INDEX") {
+			return nil, createErr
+		}
+		return mockResult{}, nil
+	}
+	create := func() error {
+		return conn.CreateTable(ctx, "jobs", func(tb *db.TableBlueprint) {
+			tb.ID()
+			tb.String("queue")
+			tb.Index("queue")
+		})
+	}
+	reset := func(answers ...int64) {
+		mu.Lock()
+		exists, execs = answers, nil
+		mu.Unlock()
+	}
+
+	// missing: plain CREATE INDEX (no IF NOT EXISTS)
+	if err := create(); err != nil {
+		t.Fatal(err)
+	}
+	if len(execs) != 2 || execs[1] != "CREATE INDEX `idx_jobs_queue` ON `jobs` (`queue`)" {
+		t.Fatalf("unexpected statements: %q", execs)
+	}
+	// already there: no CREATE INDEX
+	reset(1)
+	if err := create(); err != nil || len(execs) != 1 {
+		t.Fatalf("expected only CREATE TABLE, got %q, %v", execs, err)
+	}
+	// lost a race: the CREATE fails but the index exists now
+	reset(0, 1)
+	createErr = errors.New("Error 1061: Duplicate key name 'idx_jobs_queue'")
+	if err := create(); err != nil {
+		t.Fatalf("a concurrently created index must be accepted: %v", err)
+	}
+	// a real failure is reported
+	reset(0, 0)
+	if err := create(); err == nil || !strings.Contains(err.Error(), "1061") {
+		t.Fatalf("expected the CREATE INDEX error, got %v", err)
+	}
+	// the lookup failing is reported
+	mock.onQuery = func(string, []any) (driver.Rows, error) { return nil, errors.New("no information_schema") }
+	if err := create(); err == nil || !strings.Contains(err.Error(), "information_schema") {
+		t.Fatalf("expected the lookup error, got %v", err)
+	}
+	// an empty lookup result counts as missing
+	mock.onQuery = func(string, []any) (driver.Rows, error) { return newMockRows([]string{"n"}, nil, nil), nil }
+	createErr = nil
+	if err := create(); err != nil {
+		t.Fatal(err)
 	}
 }

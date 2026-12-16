@@ -99,11 +99,13 @@ in Go), and a new `h := ...` in an inner scope is a different variable.
   integer width of the operand's type: `1 << 40` works, `^uint8(0)` is `255`, `int8` and `uint32`
   values wrap, `>>` is arithmetic for signed types, and a negative shift count panics. `int64`/`uint64`
   results beyond ±2^53 are exact decimal strings, as with arithmetic.
-- **`int64` / `uint64`**: integers beyond JavaScript's exact range (±2^53) arrive from the server as
-  exact decimal strings (a one-time console warning names the component), and arithmetic and ordering
-  on `int64`/`uint64` values use exact 64-bit math (with Go's wrap-around), returning a number while
-  the result fits and a decimal string otherwise. Server functions accept such strings for
-  `int`/`int64`/`uint`/`uint64` parameters. Arithmetic on plain `int` uses JavaScript numbers.
+- **64-bit integers** (`int`, `int64`, `uint`, `uint64`, `uintptr`): integers beyond JavaScript's
+  exact range (±2^53) arrive from the server as exact decimal strings (a one-time console warning
+  names the component), and arithmetic, unary minus, ordering and `int(x)` conversions on these types
+  use exact 64-bit math (with Go's wrap-around), returning a number while the result fits and a
+  decimal string otherwise. Integer literals beyond ±2^53 are compiled to such strings too. Server
+  functions accept the strings for `int`/`int64`/`uint`/`uint64` parameters. Sized types (`int32`,
+  `uint8`, ...) can't exceed 2^53 and use plain JavaScript numbers.
 - Strings index and slice by **UTF-8 byte**, as in Go: `s[1]` is a byte, `s[1:3]` a byte range.
   `for i, r := range s` yields byte offsets and runes.
 
@@ -114,8 +116,10 @@ in Go), and a new `h := ...` in an inner scope is a different variable.
   `return <markup>`; early returns are rejected.
 - A static `lyn.Map` whose items use the loop variable in a handler or in a state-dependent expression
   is rendered as a reactive block automatically (the iterated slice is shipped with the island).
-  The same `lyn.Map` evaluated outside the markup (`rows := lyn.Map(...)`) is rejected; write it
-  inline.
+  `rows := lyn.Map(...)` declared at the top of the component and used once as `{rows}` in the
+  markup compiles exactly like the inline form. If moving it into the markup could change what Go
+  computes (it is used twice or in Go code, or the slice it reads is assigned, changed in place,
+  passed to a function or has its address taken before the markup), it is rejected; write it inline.
 - Children an island passes to another island stay bound to the island that wrote them.
 - `<style>` and `<script>` text is raw (`a > b` stays `a > b`); write CSS with braces as a string,
   `<style>{"p { color: red }"}</style>`, since `{` starts an expression in JSX.

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -105,6 +106,7 @@ func (c *ColumnDef) SetDefault(sqlExpr string) *ColumnDef {
 }
 
 // CreateTable creates a table from a TableBlueprint across SQLite, Postgres, MySQL, and SQL Server.
+// It is idempotent (IF NOT EXISTS) and safe to call from several processes at once.
 func (c *Connection) CreateTable(ctx context.Context, name string, build func(t *TableBlueprint)) error {
 	bp := &TableBlueprint{name: name, dialect: c.Dialect}
 	build(bp)
@@ -126,7 +128,7 @@ func (c *Connection) CreateTable(ctx context.Context, name string, build func(t 
 	} else {
 		sqlStr = fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s)", tbl, strings.Join(defs, ", "))
 	}
-	if _, err := c.Exec(ctx, sqlStr); err != nil {
+	if err := c.execDDL(ctx, sqlStr); err != nil {
 		return err
 	}
 	for _, idxCols := range bp.indexes {
@@ -143,6 +145,15 @@ func (c *Connection) CreateTable(ctx context.Context, name string, build func(t 
 			}
 			qcols[i] = qc
 		}
+		if c.Dialect == DialectMySQL {
+			// MySQL 8 has no CREATE INDEX IF NOT EXISTS (MariaDB does): check first, and treat a failed
+			// CREATE as success when a concurrent process created the index meanwhile.
+			if err := c.createMySQLIndex(ctx, name, idxName,
+				fmt.Sprintf("CREATE INDEX %s ON %s (%s)", qi, tbl, strings.Join(qcols, ", "))); err != nil {
+				return err
+			}
+			continue
+		}
 		var idxSQL string
 		if c.Dialect == DialectSQLServer {
 			idxSQL = fmt.Sprintf("IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'%s' AND object_id = OBJECT_ID(N'%s')) CREATE INDEX %s ON %s (%s)",
@@ -150,11 +161,50 @@ func (c *Connection) CreateTable(ctx context.Context, name string, build func(t 
 		} else {
 			idxSQL = fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", qi, tbl, strings.Join(qcols, ", "))
 		}
-		if _, err := c.Exec(ctx, idxSQL); err != nil {
+		if err := c.execDDL(ctx, idxSQL); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// createMySQLIndex runs stmt unless index idx already exists on table, and accepts its failure when
+// the index exists afterwards (created by another process).
+func (c *Connection) createMySQLIndex(ctx context.Context, table, idx, stmt string) error {
+	exists := func() (bool, error) {
+		rows, err := c.QueryRows(ctx, "SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?", table, idx)
+		if err != nil || len(rows) == 0 {
+			return false, err
+		}
+		n, _ := strconv.Atoi(fmt.Sprint(rows[0]["n"]))
+		return n > 0, nil
+	}
+	if ok, err := exists(); err != nil || ok {
+		return err
+	}
+	_, err := c.Exec(ctx, stmt)
+	if err != nil {
+		if ok, _ := exists(); ok {
+			return nil
+		}
+	}
+	return err
+}
+
+// execDDL runs an idempotent "create if missing" statement, retrying it once when it fails. Concurrent
+// CREATE TABLE/INDEX IF NOT EXISTS from several processes is not race-free on every engine: on Postgres
+// the loser fails with a unique violation on pg_type/pg_class (SQLSTATE 23505), on SQL Server with
+// "object already exists". The retry then sees the committed object and is a no-op. When the retry fails
+// too, the first error is returned.
+func (c *Connection) execDDL(ctx context.Context, stmt string) error {
+	_, err := c.Exec(ctx, stmt)
+	if err == nil {
+		return nil
+	}
+	if _, retryErr := c.Exec(ctx, stmt); retryErr == nil {
+		return nil
+	}
+	return err
 }
 
 // DropTableIfExists drops a table if present.

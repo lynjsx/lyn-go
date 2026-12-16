@@ -343,8 +343,8 @@ var lynBuiltins = []builtinDoc{
 	},
 	{
 		Name:      "UploadedFile",
-		Signature: "type UploadedFile struct { Name, MIME, Field string; Size int64; Data []byte }",
-		Doc:       "Represents a validated multipart file uploaded to a JSON endpoint or RPC handler.",
+		Signature: "type UploadedFile struct { Name, MIME, Field string; Size int64; Data []byte } // + Open() (multipart.File, error), Bytes() ([]byte, error), SaveTo(path string) error, Validate(UploadRules) error, Hash() string",
+		Doc:       "A multipart file uploaded to a `//lyn:route` endpoint. Files up to `App.UploadMemoryLimit` (8 MiB) are in `Data`; larger ones stay in a temp file (`Data == nil`) removed after the request, so read content with `Open`, `Bytes` or `SaveTo`.",
 		Snippet:   "UploadedFile",
 		Kind:      completionKindClass,
 	},

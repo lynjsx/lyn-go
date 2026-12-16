@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -127,6 +128,74 @@ func (s *S3Disk) PutWithMeta(ctx context.Context, key string, data []byte, conte
 		return fmt.Errorf("s3 PUT %s failed (%d): %s", key, resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	return nil
+}
+
+// PutStream uploads r (size bytes) to key without holding it in memory. A seekable reader (such as
+// an uploaded file's Open()) is hashed first so the request is fully signed; any other reader is
+// sent with S3's UNSIGNED-PAYLOAD. A negative size reads r into memory, since S3 needs the length.
+func (s *S3Disk) PutStream(ctx context.Context, key string, r io.Reader, size int64) error {
+	if size < 0 {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		return s.Put(ctx, key, data)
+	}
+	u, err := s.objectURL(key)
+	if err != nil {
+		return err
+	}
+	payloadHash := "UNSIGNED-PAYLOAD"
+	var sniff []byte
+	if rs, ok := r.(io.ReadSeeker); ok {
+		start, err := rs.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		head := &headBuffer{max: 512}
+		if _, err := io.Copy(io.MultiWriter(h, head), io.LimitReader(rs, size)); err != nil {
+			return err
+		}
+		if _, err := rs.Seek(start, io.SeekStart); err != nil {
+			return err
+		}
+		payloadHash, sniff = hex.EncodeToString(h.Sum(nil)), head.b
+	} else {
+		br := bufio.NewReaderSize(r, 512)
+		sniff, _ = br.Peek(512)
+		r = br
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, io.LimitReader(r, size))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", http.DetectContentType(sniff))
+	s.signV4Hash(req, payloadHash, time.Now().UTC())
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("s3 PUT %s failed (%d): %s", key, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// headBuffer keeps the first max bytes written to it.
+type headBuffer struct {
+	b   []byte
+	max int
+}
+
+func (h *headBuffer) Write(p []byte) (int, error) {
+	if room := h.max - len(h.b); room > 0 {
+		h.b = append(h.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
 }
 
 func (s *S3Disk) Get(ctx context.Context, key string) ([]byte, error) {
@@ -344,9 +413,13 @@ func (s *S3Disk) signingKey(dateStamp string) []byte {
 
 // signV4 signs an HTTP request with AWS Signature Version 4 (HMAC-SHA256).
 func (s *S3Disk) signV4(req *http.Request, payload []byte, now time.Time) {
+	s.signV4Hash(req, sha256Hex(payload), now)
+}
+
+// signV4Hash signs req for a payload with the given hex SHA-256 (or "UNSIGNED-PAYLOAD").
+func (s *S3Disk) signV4Hash(req *http.Request, payloadHash string, now time.Time) {
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
-	payloadHash := sha256Hex(payload)
 
 	req.Header.Set("Host", req.URL.Host)
 	req.Header.Set("X-Amz-Date", amzDate)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -159,7 +160,11 @@ func (c *Client) PostMultipart(path string, files map[string]*lyn.UploadedFile, 
 		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quoteEscaper.Replace(field), quoteEscaper.Replace(filename)))
 		h.Set("Content-Type", mimeType)
 		part, _ := mw.CreatePart(h)
-		_, _ = part.Write(f.Contents())
+		// Open works for in-memory files and for files spooled to disk (Data == nil).
+		if r, err := f.Open(); err == nil {
+			_, _ = io.Copy(part, r)
+			_ = r.Close()
+		}
 	}
 	_ = mw.Close()
 

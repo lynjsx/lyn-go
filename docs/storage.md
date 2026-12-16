@@ -51,6 +51,32 @@ func (s *S3Disk) PresignedURL(key string, ttl time.Duration, method ...string) (
 
 - `TemporaryURL(ctx, diskName, key, ttl, method...)` dispatches automatically: on `*S3Disk` it generates a pure-Go AWS SigV4 presigned URL (supporting `"GET"` downloads and `"PUT"` direct browser uploads, clamped to 1s..7d); on `*LocalDisk` and `*MemoryDisk` it returns an HMAC-SHA256 `SignedURLFor(diskName, method, ...)` bound to the disk name **as passed** and the method, so verify with `storage.VerifySignedURLFor(diskName, r.Method, key, r.URL.Query())` (HEAD verifies as GET). Passing `diskName == ""` uses the `"default"` disk and signs with an empty disk name, which `VerifySignedURL` accepts.
 
+### Streaming puts
+
+```go
+type StreamPutter interface {
+	PutStream(ctx context.Context, key string, r io.Reader, size int64) error
+}
+func PutStream(ctx context.Context, d Disk, key string, r io.Reader, size int64) error
+```
+
+`storage.PutStream` stores `size` bytes from `r` (size < 0: until EOF) without holding them in
+memory when the disk is a `StreamPutter`, and falls back to `Put` (reading `r` into memory)
+otherwise. `LocalDisk` writes a temporary file in the target directory and renames it into place,
+so readers never see a partial object and a failed or short stream leaves the old object intact.
+`S3Disk` hashes a seekable reader (such as `UploadedFile.Open()`) first so the request is fully
+SigV4-signed, sends other readers with `UNSIGNED-PAYLOAD`, and detects the `Content-Type` from the
+first 512 bytes. Use it for uploads above `App.UploadMemoryLimit`:
+
+```go
+f, err := file.Open()
+if err != nil {
+	return err
+}
+defer f.Close()
+err = storage.PutStream(ctx, storage.Default(), key, f, file.Size)
+```
+
 ### Key rules
 
 Object keys are validated, never normalised. `ErrInvalidPath` is returned for empty keys, `.` / `..`
@@ -83,18 +109,20 @@ type S3Config struct {
 
 ## Multipart Uploads (`*lyn.UploadedFile`)
 
-Endpoints annotated with `//lyn:route POST ...` accept `multipart/form-data` and bind `*lyn.UploadedFile` parameters by parameter name (or retrieve them from `ctx`). The whole request body is capped by `App.MaxUploadBytes` (default `lyn.DefaultMaxUploadBytes`, 32 MiB; negative = unlimited) and larger bodies get `413 {"error":"Upload too large"}`. The body is parsed lazily, the first time the handler (or generated binding code) asks for an uploaded file, so endpoints that never read uploads never buffer them; at most 8 MiB of file parts is kept in memory while parsing, the rest spills to temporary files that are removed after the request. Parse/read failures return a generic `400` (details only when `App.Debug`). Client file names are reduced to a safe base name (after the last `/` or `\`, control characters and leading/trailing dots removed, max 255 bytes, `upload.bin` when nothing remains):
+Endpoints annotated with `//lyn:route POST ...` accept `multipart/form-data` and bind `*lyn.UploadedFile` parameters by parameter name (or retrieve them from `ctx`). The whole request body is capped by `App.MaxUploadBytes` (default `lyn.DefaultMaxUploadBytes`, 32 MiB; negative = unlimited) and larger bodies get `413 {"error":"Upload too large"}`. The body is parsed lazily, the first time the handler (or generated binding code) asks for an uploaded file, so endpoints that never read uploads never buffer them. A file up to `App.UploadMemoryLimit` (default `lyn.DefaultUploadMemoryLimit`, 8 MiB per file; negative = keep every file on disk) is read into `Data`. A larger file is streamed to a temporary file and never loaded into memory: `Data` is `nil`, `Size` is set, and `Open`, `Bytes`, `SaveTo` and `Hash` read it from disk (`Validate` and the MIME sniffing only look at the first 512 bytes). The parser itself keeps at most `UploadMemoryLimit` bytes of file content in RAM per request. Temporary files are removed when the request ends, also when the handler fails or panics, so copy or `SaveTo` the content before returning. Parse/read failures return a generic `400` (details only when `App.Debug`). Client file names are reduced to a safe base name (after the last `/` or `\`, control characters and leading/trailing dots removed, max 255 bytes, `upload.bin` when nothing remains):
 
 ```go
-const DefaultMaxUploadMemory int64 = 32 << 20 // legacy; parsing now keeps ≤ 8 MiB in memory
-const DefaultMaxUploadBytes int64 = 32 << 20  // default App.MaxUploadBytes
+const DefaultMaxUploadMemory int64 = 32 << 20  // deprecated; see DefaultUploadMemoryLimit
+const DefaultMaxUploadBytes int64 = 32 << 20   // default App.MaxUploadBytes (whole body)
+const DefaultUploadMemoryLimit int64 = 8 << 20 // default App.UploadMemoryLimit (per file)
 
 type UploadedFile struct {
     Name  string `json:"name"`
     MIME  string `json:"mime"`
     Size  int64  `json:"size"`
-    Data  []byte `json:"-"`
+    Data  []byte `json:"-"` // nil when the file was spooled to disk
     Field string `json:"field,omitempty"`
+    // unexported: temp-file source of spooled files
 }
 
 type UploadRules struct {
@@ -112,8 +140,11 @@ func UploadedFilesFromContext(ctx context.Context, field string) []*UploadedFile
 
 func (f *UploadedFile) IsValid() bool
 func (f *UploadedFile) Extension() string // lowercased without leading dot (e.g. "png")
-func (f *UploadedFile) Contents() []byte
-func (f *UploadedFile) Hash() string      // lowercase SHA-256 hex digest
+func (f *UploadedFile) Open() (multipart.File, error) // reader over Data or the temp file; Close it
+func (f *UploadedFile) Bytes() ([]byte, error)        // Data, or the temp file read into memory
+func (f *UploadedFile) SaveTo(path string) error      // streams to path (0644, parent dirs created)
+func (f *UploadedFile) Contents() []byte  // like Bytes, nil on error; prefer Bytes/Open/SaveTo
+func (f *UploadedFile) Hash() string      // lowercase SHA-256 hex digest (streamed; "" if unreadable)
 func (f *UploadedFile) Validate(rules UploadRules) error // HTTP 422 *lyn.RpcError with field errors
 ```
 
@@ -131,8 +162,12 @@ func UploadAvatar(ctx context.Context, file *lyn.UploadedFile) (any, error) {
     }); err != nil {
         return nil, err
     }
+    data, err := file.Bytes() // in memory (≤ 5 MiB here) or read from the temp file
+    if err != nil {
+        return nil, err
+    }
     key := "avatars/" + file.Hash()[:16] + "." + file.Extension()
-    if err := storage.Default().Put(ctx, key, file.Contents()); err != nil {
+    if err := storage.Default().Put(ctx, key, data); err != nil {
         return nil, err
     }
     url, err := storage.TemporaryURL(ctx, "default", key, 15*time.Minute)

@@ -71,7 +71,7 @@ const LYN_BUILTINS = [
   { name: 'Query', sig: 'Query(name string, defaultVal ...string) string', doc: 'Reads a string query parameter with optional default.' },
   { name: 'QueryInt', sig: 'QueryInt(name string, defaultVal int) int', doc: 'Reads an int query parameter with default.' },
   { name: 'QueryBool', sig: 'QueryBool(name string, defaultVal bool) bool', doc: 'Reads a bool query parameter with default.' },
-  { name: 'UploadedFile', sig: 'type UploadedFile struct', doc: 'Represents a multipart/form-data uploaded file with Validate(rules), Extension(), Contents(), and Hash().' },
+  { name: 'UploadedFile', sig: 'type UploadedFile struct', doc: 'Represents a multipart/form-data uploaded file with Validate(rules), Extension(), Hash(), Open(), Bytes() and SaveTo(path). Files over App.UploadMemoryLimit (8 MiB) stay in a temp file (Data == nil).' },
   { name: 'UploadRules', sig: 'type UploadRules struct', doc: 'Validation constraints (MaxBytes, AllowedMIMEs, AllowedExtensions, Field) for UploadedFile.Validate.' },
   { name: 'UploadedFileFromContext', sig: 'UploadedFileFromContext(ctx context.Context, field string) (*UploadedFile, bool)', doc: 'Returns the first uploaded file attached to ctx for field.' },
   { name: 'UploadedFilesFromContext', sig: 'UploadedFilesFromContext(ctx context.Context, field string) []*UploadedFile', doc: 'Returns all uploaded files attached to ctx for field.' },

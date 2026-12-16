@@ -105,7 +105,13 @@ func (d *DatabaseDriver) ensureTables(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := d.ensureUniqueIndex(ctx); err != nil {
+	err := d.ensureUniqueIndex(ctx)
+	if err != nil {
+		// Another worker may have created the index between our existence check and our CREATE (MySQL:
+		// "Duplicate key name"; Postgres: catalog unique violation): the second attempt then finds it.
+		err = d.ensureUniqueIndex(ctx)
+	}
+	if err != nil {
 		// Pre-existing duplicate unique keys (possible with the old racy PushUnique) block the index; the
 		// queue still works, only PushUnique falls back to check-then-insert.
 		log.Printf("lyn/queue: could not create unique index %s (PushUnique is not race-free until duplicate unique keys are removed): %v", uniqueIndexName, err)
@@ -374,10 +380,27 @@ func (d *DatabaseDriver) Extend(ctx context.Context, env Envelope) error {
 	if err := d.ensureTables(ctx); err != nil {
 		return err
 	}
-	res, err := d.Conn.Table(jobsTable).WhereEq("id", env.ID).WhereEq("reserved_by", env.ReservedBy).Update(ctx, map[string]any{
-		"reserved_at": time.Now().Unix(),
-	})
-	return checkReserved(res, err, env)
+	owned := d.Conn.Table(jobsTable).WhereEq("id", env.ID).WhereEq("reserved_by", env.ReservedBy)
+	res, err := owned.Update(ctx, map[string]any{"reserved_at": time.Now().Unix()})
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		// MySQL/MariaDB report *changed* rows: a heartbeat within the same second as the claim (or the
+		// previous heartbeat) matches the row but changes nothing. Only a missing row means the lease is lost.
+		row, err := owned.First(ctx)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			return fmt.Errorf("%w: job %s", ErrReservationLost, env.ID)
+		}
+	}
+	return nil
 }
 
 type rowsAffecter interface{ RowsAffected() (int64, error) }

@@ -57,3 +57,35 @@ console.log('BIT_OK');
 		t.Fatalf("node: %v\n%s", err, out)
 	}
 }
+
+// go.intval (int(x) conversions) keeps integers beyond ±2^53 exact as decimal strings.
+func TestGoIntvalKeepsBigIntegers(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	core, _ := lynrt.Part("lyn")
+	script := `
+globalThis.window = globalThis;
+globalThis.document = { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] };
+` + core + `
+const go = __pe.go;
+const eq = (a, b, what) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(what + ': got ' + JSON.stringify(a) + ', want ' + JSON.stringify(b)); };
+eq(go.intval(7.9), 7, 'number');
+eq(go.intval(-7.9), -7, 'negative number');
+eq(go.intval(2 ** 60), '1152921504606846976', 'unsafe number');
+eq(go.intval(Infinity), Infinity, 'infinity unchanged');
+eq(go.intval(12n), 12, 'small bigint');
+eq(go.intval(1n << 60n), '1152921504606846976', 'big bigint');
+eq(go.intval(true), 1, 'bool');
+eq(go.intval(' 42abc'), 42, 'numeric prefix');
+eq(go.intval('9007199254740993'), '9007199254740993', 'big decimal string');
+eq(go.intval('-9007199254740993'), '-9007199254740993', 'negative big string');
+eq(go.intval('x'), 0, 'not a number');
+console.log('INTVAL_OK');
+`
+	out, err := exec.Command(nodeBin, "-e", script).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "INTVAL_OK") {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+}

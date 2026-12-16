@@ -101,7 +101,30 @@ __lyn.extend('server', ({ lyn, rpcUrl, report }) => {
   const last = new WeakMap(); // island => Map(site => last value)
   const queue = [];
 
-  const keyOf = (name, args) => name + ':' + JSON.stringify(args);
+  // The canonical call key, matching seedArgsKey in lyn/component.go: object keys sorted at every
+  // level (JSON.stringify would list integer-like keys first), unsafe integers as decimal strings.
+  const canon = (v) => {
+    if (v === null || v === undefined || typeof v === 'function' || typeof v === 'symbol') return 'null';
+    if (typeof v === 'bigint') return JSON.stringify(v.toString());
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) return 'null';
+      return Number.isInteger(v) && !Number.isSafeInteger(v) ? JSON.stringify(BigInt(v).toString()) : JSON.stringify(v);
+    }
+    if (typeof v !== 'object') return JSON.stringify(v);
+    if (typeof v.toJSON === 'function') return canon(v.toJSON());
+    if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+    const keys = Object.keys(v).filter((k) => v[k] !== undefined && typeof v[k] !== 'function').sort(byBytes);
+    return '{' + keys.map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+  };
+  // Go sorts map keys by UTF-8 bytes; JavaScript's default sort compares UTF-16 code units.
+  const enc = new TextEncoder();
+  const byBytes = (a, b) => {
+    if (a === b) return 0;
+    const x = enc.encode(a), y = enc.encode(b);
+    for (let i = 0; i < x.length && i < y.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return x.length - y.length;
+  };
+  const keyOf = (name, args) => name + ':' + canon(args);
 
   function remember(key, value) {
     cache.delete(key);

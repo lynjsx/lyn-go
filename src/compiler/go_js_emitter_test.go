@@ -412,7 +412,7 @@ func BadExpr() lyn.Node {
 	if _, err := eDef.emitBrowserComponentDef(defComp("Early"), nil); err == nil || !strings.Contains(err.Error(), "early return") {
 		t.Fatalf("expected early return error, got %v", err)
 	}
-	if s, err := eDef.emitBrowserComponentDef(defComp("BadReturn"), nil); err != nil || !strings.Contains(s, "__D(__s,__p).d") || !strings.Contains(s, "d = __pe.go.add(__s.x,2)") {
+	if s, err := eDef.emitBrowserComponentDef(defComp("BadReturn"), nil); err != nil || !strings.Contains(s, "__D(__s,__p).d") || !strings.Contains(s, `d = __pe.go.i64("+",__s.x,2)`) {
 		t.Fatalf("expected derive function for reassigned local, got %q %v", s, err)
 	}
 	// Corrupt state InitSrc: now a compile error instead of a silent null

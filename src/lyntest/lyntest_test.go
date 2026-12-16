@@ -395,6 +395,8 @@ func TestPostMultipartLiveCookiesAndNewAssertions(t *testing.T) {
 		"avatar": lyn.FakeUploadedFile("avatar.png", pngBytes, "image/png"),
 		"extra":  {Data: []byte("plain")},
 		"nil":    nil,
+		// A file without content (Open fails) is sent as an empty part.
+		"nocontent": {Name: "none.txt"},
 	}, map[string]string{
 		"caption": "Profile Photo",
 		"tag":     "team",

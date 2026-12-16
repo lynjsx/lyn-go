@@ -150,7 +150,7 @@ func TestClientEmitterStatementsAndOperators(t *testing.T) {
 
 	// Handler with local handler resolution, statements, control flow, loops, debugger, operators
 	js, err := ctx.EmitHandler("handleSave", 0)
-	if err != nil || !strings.Contains(js, "__s.count++") {
+	if err != nil || !strings.Contains(js, `__s.count = __pe.go.i64("+",__s.count,1)`) {
 		t.Fatalf("expected resolved local handler, got js=%q err=%v", js, err)
 	}
 
@@ -212,7 +212,7 @@ func TestClientEmitterStatementsAndOperators(t *testing.T) {
 		"__pe.go.eq(__s.count,0)",
 		"(!__pe.go.eq(__s.count,1))",
 		"(!__pe.go.bool(false))",
-		"for(let i = 0;(i < 3);i++){",
+		`for(let i = 0;(__pe.go.i64cmp(i,3) < 0);i = __pe.go.i64("+",i,1)){`,
 		"for(const [k] of __pe.go.entries(__s.counts)){",
 		"for(const [_k,v] of __pe.go.entries(__p.items)){",
 		"await window.__lyn.callServer(",
@@ -275,7 +275,7 @@ func TestClientEmitterCallsBuiltinsHelpersAndServerValue(t *testing.T) {
 		{`ServerFetch(1)`, `window.__lyn.serverValue("demo.ServerFetch",[1],0)`},
 		{`ext.PureAdd(3, 4)`, `__pe.fn.demo_PureAdd(3,4)`},
 		{`ext.ServerFetch(2)`, `window.__lyn.serverValue("demo.ServerFetch",[2],1)`},
-		{`lyn.If(count > 0, "yes", "no")`, `(__pe.go.bool((__s.count > 0))?("yes"):("no"))`},
+		{`lyn.If(count > 0, "yes", "no")`, `(__pe.go.bool((__pe.go.i64cmp(__s.count,0) > 0))?("yes"):("no"))`},
 		{`lyn.MapIndexed(items, func(i int, v string) string { return v })`, `__pe.go.values(__p.items).map((_v,_i)=>`},
 		{`lyn.Filter(items, (x) => x != "")`, `__pe.go.values(__p.items).filter(`},
 		{`lyn.FindOr(items, (x) => x == "a", "none")`, `(__pe.go.values(__p.items).find(`},
@@ -284,7 +284,7 @@ func TestClientEmitterCallsBuiltinsHelpersAndServerValue(t *testing.T) {
 		{`lyn.SumBy(items, (x) => len(x))`, `__pe.go.values(__p.items).reduce(`},
 		{`strings.ToUpper("hi")`, `__pe.go.strings_ToUpper("hi")`},
 		{`getFn()(1, 2)`, `(getFn())(1,2)`},
-		{`doubled`, `((__s.count * 2))`},
+		{`doubled`, `(__pe.go.i64("*",__s.count,2))`},
 	}
 
 	for _, tc := range exprs {
@@ -344,7 +344,7 @@ func TestClientEmitterHelperCompilationAndEligibility(t *testing.T) {
 		BodySrc: `{ return a + b }`,
 	}
 	out, err := ctx.EmitHelperFunc(goodFn)
-	if err != nil || out != "function(a,b){return __pe.go.add(a,b);}" {
+	if err != nil || out != `function(a,b){return __pe.go.i64("+",a,b);}` {
 		t.Fatalf("unexpected EmitHelperFunc output: %q err=%v", out, err)
 	}
 

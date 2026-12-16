@@ -81,7 +81,7 @@ func TestSecurityHelpersInternal(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(""))
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 	req.MultipartForm = &multipart.Form{File: map[string][]*multipart.FileHeader{"f": {{Filename: "a.txt"}}}}
-	if _, err := parseUploads(req, 0); err == nil || err.Error() != "Failed to open uploaded file" {
+	if _, err := parseUploads(req, 0, DefaultUploadMemoryLimit); err == nil || err.Error() != "Failed to open uploaded file" {
 		t.Fatalf("parseUploads open error = %v", err)
 	}
 }

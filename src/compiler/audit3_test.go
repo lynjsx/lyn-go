@@ -259,8 +259,8 @@ func TestAudit3DerivedValues(t *testing.T) {
 		<button onClick={() => page = min(end, page + 1)}>next</button>
 	</div>
 }
-`, "window.__pe.derive", "if(__pe.go.bool((__s.page>1))){label=\"some\";}", "__D(__s,__p).label", "__pe.go.idiv(__p.total,10)", "pages=__pe.go.append(pages,i)")
-	if strings.Count(js, "(__s.page-1)") != 1 {
+`, "window.__pe.derive", "if(__pe.go.bool((__pe.go.i64cmp(__s.page,1)>0))){label=\"some\";}", "__D(__s,__p).label", `__pe.go.i64("/",__p.total,10)`, "pages=__pe.go.append(pages,i)")
+	if strings.Count(js, `__pe.go.i64("-",__s.page,1)`) != 1 {
 		t.Errorf("expected the derived computation to be emitted once:\n%s", js)
 	}
 
@@ -341,7 +341,7 @@ func TestAudit3IntegerAndStringSemantics(t *testing.T) {
 		r := s[1:3]
 		a /= b
 		n = a / b + int(f/2) + len(s) + int(c) + len(r) + 0o17 % 3`),
-		"__pe.go.idiv(a,b)", "a=__pe.go.idiv(a,b)", "(f/2)", "__pe.go.byteAt(s,1)", "__pe.go.strSlice(s,1,3)", "0o17")
+		`__pe.go.i64("/",a,b)`, `a=__pe.go.i64("/",a,b)`, "(f/2)", "__pe.go.byteAt(s,1)", "__pe.go.strSlice(s,1,3)", "0o17")
 }
 
 // Finding 9: int64/uint64 arithmetic is exact beyond 2^53.
@@ -362,8 +362,8 @@ func TestAudit3Int64Arithmetic(t *testing.T) {
 `, `__pe.go.i64("+",__s.big,__p.id)`, `__s.big=__pe.go.i64("+",__s.big,1)`, `__pe.go.i64("-",__s.big,2)`, `__pe.go.i64("*u",__s.u,3)`, `(__pe.go.i64cmp(__s.big,__p.id)>0)`)
 }
 
-// Finding 3: a static lyn.Map whose items bind loop variables becomes a reactive block;
-// one evaluated outside the markup is rejected.
+// Finding 3: a static lyn.Map whose items bind loop variables becomes a reactive block, also when
+// it is assigned to a local first (F2-48; see TestMapLocalInlinedIntoMarkup).
 func TestAudit3StaticMapCapture(t *testing.T) {
 	a3MustJS(t, `func Demo(users []string) lyn.Node {
 	picked := lyn.State("")
@@ -372,22 +372,14 @@ func TestAudit3StaticMapCapture(t *testing.T) {
 	})}</ul>
 }
 `, "blocks:", "__p.users")
-	a3MustErr(t, `func Demo(users []string) lyn.Node {
-	picked := lyn.State("")
-	rows := lyn.Map(users, func(u string) lyn.Node {
-		return <li class={picked == u ? "on" : ""}>{u}</li>
-	})
-	return <ul>{rows}</ul>
-}
-`, `captures loop variable "u"`)
-	a3MustErr(t, `func Demo(users []string) lyn.Node {
+	a3MustJS(t, `func Demo(users []string) lyn.Node {
 	picked := lyn.State("")
 	rows := lyn.Map(users, func(u string) lyn.Node {
 		return <li>{picked + u}</li>
 	})
 	return <ul>{rows}</ul>
 }
-`, `captures loop variable "u"`)
+`, "blocks:", "__pe.go.add(__s.picked,u)")
 }
 
 // Finding 7: component and Node-typed calls in markup render as nodes, not text.
@@ -1037,7 +1029,7 @@ func Demo(xs []int) lyn.Node {
 	_ = other
 	return <p>{total}/{count}/{last}/{a}/{b}/{len(keep)}</p>
 }
-`, "count++", "last=x", "[a,b]=[b,a]", "continue;", "keep[__s.n]=true")
+`, `count=__pe.go.i64("+",count,1)`, "last=x", "[a,b]=[b,a]", "continue;", "keep[__s.n]=true")
 
 	// lyn.* collection helpers and methods are typed
 	a3MustJS(t, "type T struct {\n\tN int `json:\"n\"`\n}\n\n"+`func Demo(ts []T, m map[string]T) lyn.Node {
