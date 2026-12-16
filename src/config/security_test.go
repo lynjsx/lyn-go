@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/config"
 )
 
 // Finding 12: .env quirks.

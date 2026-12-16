@@ -1,10 +1,10 @@
 package main
 
 import (
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
-	"github.com/lyn-framework/lyn-go/src/config"
-	"github.com/lyn-framework/lyn-go/src/dev"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/dev"
 
 	"coop/data"
 )

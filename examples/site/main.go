@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/lyn-framework/lyn-go/src/config"
-	"github.com/lyn-framework/lyn-go/src/dev"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/dev"
 )
 
 func main() {

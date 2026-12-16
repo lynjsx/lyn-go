@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/cache"
 )
 
 func TestToIntAndStringHelpers(t *testing.T) {

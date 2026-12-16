@@ -1,7 +1,7 @@
 # `src/trace`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/trace"
+import "github.com/lynjsx/lyn-go/src/trace"
 ```
 
 Zero-dependency OpenTelemetry-compatible tracing with W3C `traceparent` HTTP middleware, outgoing HTTP client instrumentation, subsystem hooks (DB, Cache, Queue, Workflow), Lyn Studio Trace Waterfall buffer, and OTLP/HTTP JSON exporter.

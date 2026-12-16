@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Directives holds `//lyn:*` annotations extracted from a function's doc comment.

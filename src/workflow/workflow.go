@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 // Status describes the lifecycle state of a durable workflow run.

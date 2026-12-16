@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 func devRepoRoot(t *testing.T) string {
@@ -37,7 +37,7 @@ func makeMinimalBuildableApp(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "public"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	goMod := fmt.Sprintf("module devtestapp\n\ngo 1.24\n\nrequire github.com/lyn-framework/lyn-go v0.1.0\n\nreplace github.com/lyn-framework/lyn-go => %s\n", devRepoRoot(t))
+	goMod := fmt.Sprintf("module devtestapp\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.1.0\n\nreplace github.com/lynjsx/lyn-go => %s\n", devRepoRoot(t))
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func makeMinimalBuildableApp(t *testing.T) string {
 	mainGo := `package main
 
 import (
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func main() {
@@ -60,7 +60,7 @@ func main() {
 	}
 	indexLyng := `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Index() lyn.Node {
 	return (<h1>DevServer V1</h1>)
@@ -175,7 +175,7 @@ func TestDevServerServeHotReloadAndErrors(t *testing.T) {
 	// Trigger valid .lyng code reload (exercises rebuild(true) and killing old child process!)
 	v2Lyng := `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Index() lyn.Node {
 	return (<h1>DevServer V2</h1>)
@@ -242,7 +242,7 @@ func TestDevServerSingleFileStagingAndUnitHelpers(t *testing.T) {
 	singleFile := filepath.Join(dir, "counter.lyng")
 	src := `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Counter() lyn.Node {
 	return (<div>hello</div>)
@@ -321,7 +321,7 @@ func Counter() lyn.Node {
 	// rebuild error when CompileProject returns err without res.Errors (blocked .lyn-cache)
 	blockedDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(blockedDir, "ui"), 0o755)
-	_ = os.WriteFile(filepath.Join(blockedDir, "ui", "ok.lyng"), []byte("package ui\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc Ok() lyn.Node { return (<p>ok</p>) }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(blockedDir, "ui", "ok.lyng"), []byte("package ui\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc Ok() lyn.Node { return (<p>ok</p>) }\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(blockedDir, ".lyn-cache"), []byte("blocker"), 0o644)
 	dsBlocked := &DevServer{projectDir: blockedDir, hub: NewHMRHub("a", "b")}
 	if err := dsBlocked.rebuild(false); err == nil {
@@ -356,7 +356,7 @@ func makeSplitBuildableApp(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(dir, "ui", "pages"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	goMod := fmt.Sprintf("module splitdevapp\n\ngo 1.24\n\nrequire github.com/lyn-framework/lyn-go v0.1.0\n\nreplace github.com/lyn-framework/lyn-go => %s\n", devRepoRoot(t))
+	goMod := fmt.Sprintf("module splitdevapp\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.1.0\n\nreplace github.com/lynjsx/lyn-go => %s\n", devRepoRoot(t))
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -366,8 +366,8 @@ func makeSplitBuildableApp(t *testing.T) string {
 	mainGo := `package main
 
 import (
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/service"
 )
 
 func main() {
@@ -383,7 +383,7 @@ func main() {
 
 import (
 	"os"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 //lyn:service billing

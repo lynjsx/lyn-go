@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/queue"
 )
 
 // Attachment represents a file attachment on an outbound email Message.

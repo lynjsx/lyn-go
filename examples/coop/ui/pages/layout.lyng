@@ -1,6 +1,6 @@
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Layout(children lyn.Node) lyn.Node {
 	lyn.PageHead(`<link rel="icon" type="image/svg+xml" href="/favicon.svg">`)

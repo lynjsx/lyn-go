@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/lyn-framework/lyn-go/src/cli"
+	"github.com/lynjsx/lyn-go/src/cli"
 )
 
 var osExit = os.Exit

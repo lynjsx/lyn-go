@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func newSecApp(t *testing.T) (*lyn.App, *lyn.RouteTable) {

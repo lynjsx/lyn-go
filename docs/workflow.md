@@ -1,7 +1,7 @@
 # `src/workflow`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/workflow"
+import "github.com/lynjsx/lyn-go/src/workflow"
 ```
 
 Durable step-journaled workflows surviving restarts, sleeps, and external webhook/event signals (backed by Memory or SQL `_lyn_workflow_runs`).

@@ -1,7 +1,7 @@
 # `src/db`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/db"
+import "github.com/lynjsx/lyn-go/src/db"
 ```
 
 Multi-dialect (`sqlite`, `postgres`, `mysql`, `sqlsrv`) SQL connection wrapper, lazy connection registration, injection-hardened fluent query builder (`LockForUpdate`, `Upsert`), live read/write hooks, typed `Repo[T]` CRUD with fillable/hidden/timestamps/soft-deletes, batch eager loaders, schema migrations, and seeders.

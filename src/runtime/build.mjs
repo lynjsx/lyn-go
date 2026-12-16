@@ -19,7 +19,7 @@ try {
   ({ minify } = await import('../../../phpeir/node_modules/terser/dist/bundle.min.js'));
 }
 
-const banner = (name) => `/*! Lyn-Go runtime${name === 'lyn' ? '' : ': ' + name} | MIT | https://github.com/lyn-framework/lyn-go */\n`;
+const banner = (name) => `/*! Lyn-Go runtime${name === 'lyn' ? '' : ': ' + name} | MIT | https://github.com/lynjsx/lyn-go */\n`;
 
 async function min(code, what) {
   try {

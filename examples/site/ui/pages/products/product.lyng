@@ -3,7 +3,7 @@ package products
 import (
 	"fmt"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 	"site/ui"
 )
 

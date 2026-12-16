@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // CompiledFile is the complete output of compiling a single `.lyn` source file.
@@ -261,7 +261,7 @@ func (e *goFileEmitter) emit() (string, error) {
 		addImp("", "encoding/json")
 	}
 	if e.needLyn || strings.Contains(bodyStr, "lyn.") {
-		addImp("", "github.com/lyn-framework/lyn-go/lyn")
+		addImp("", "github.com/lynjsx/lyn-go/lyn")
 	}
 
 	for _, imp := range e.unit.AST.Imports {

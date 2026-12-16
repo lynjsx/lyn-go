@@ -11,7 +11,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/lyn-framework/lyn-go.git"
+    "url": "https://github.com/lynjsx/lyn-go.git"
   },
   "engines": {
     "vscode": "^1.85.0"

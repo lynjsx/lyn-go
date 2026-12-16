@@ -1,7 +1,7 @@
 # `src/validate`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/validate"
+import "github.com/lynjsx/lyn-go/src/validate"
 ```
 
 Struct-tag and map validation returning HTTP 422 `*ValidationError` (automatically unwrapped by Lyn RPC and JSON endpoints).

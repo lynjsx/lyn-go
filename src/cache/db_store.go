@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 // DatabaseStore stores cache entries inside a SQL `_lyn_cache` table via db.Connection.

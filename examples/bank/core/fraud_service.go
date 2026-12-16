@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/service"
 )
 
 // FraudServiceHost runs an authentic HTTP RPC microservice ("fraud-engine")

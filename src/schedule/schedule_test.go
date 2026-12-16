@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/queue"
-	"github.com/lyn-framework/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/schedule"
 )
 
 func TestCronMatchingAndSchedulerRunDue(t *testing.T) {

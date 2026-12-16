@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/auth"
 )
 
 func TestOAuthPresetsPKCEAuthorizationAndRedirect(t *testing.T) {

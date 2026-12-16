@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/cache"
 )
 
 // Envelope is the wire representation of a queued background job.

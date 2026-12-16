@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/db"
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 func TestDurableWorkflowJournalingSleepAndEventSignal(t *testing.T) {

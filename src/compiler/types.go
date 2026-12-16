@@ -23,7 +23,7 @@ const (
 	typeUntypedInt   = "untyped int"
 	typeUntypedFloat = "untyped float"
 	typeDOM          = "#dom" // a browser object (DOM event, window, ...): its members are never mapped
-	lynImportPath    = "github.com/lyn-framework/lyn-go/lyn"
+	lynImportPath    = "github.com/lynjsx/lyn-go/lyn"
 )
 
 // StructInfo describes a Go struct type, used to map Go field names to the JSON keys browser data uses.

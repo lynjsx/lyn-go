@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
-	"github.com/lyn-framework/lyn-go/src/lsp"
-	"github.com/lyn-framework/lyn-go/src/queue"
-	"github.com/lyn-framework/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/lsp"
+	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/schedule"
 )
 
 func repoRoot(t *testing.T) string {
@@ -45,7 +45,7 @@ func makeRichProject(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	modContent := string(modBytes) + fmt.Sprintf("\nreplace github.com/lyn-framework/lyn-go => %s\n", repoRoot(t))
+	modContent := string(modBytes) + fmt.Sprintf("\nreplace github.com/lynjsx/lyn-go => %s\n", repoRoot(t))
 	if err := os.WriteFile(goModPath, []byte(modContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func makeRichProject(t *testing.T) string {
 	}
 	compSrc := `package components
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func FormatLabel(prefix string, count int) string {
 	return prefix
@@ -80,7 +80,7 @@ func Badge(label string, children lyn.Node) lyn.Node {
 
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 	"%s/ui/components"
 )
 
@@ -315,7 +315,7 @@ func TestRunCompile(t *testing.T) {
 	// Compile directory: write error (blocking .lyn-cache with a file)
 	blockedDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(blockedDir, "ui"), 0o755)
-	_ = os.WriteFile(filepath.Join(blockedDir, "ui", "ok.lyng"), []byte("package ui\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc Ok() lyn.Node { return (<p>ok</p>) }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(blockedDir, "ui", "ok.lyng"), []byte("package ui\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc Ok() lyn.Node { return (<p>ok</p>) }\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(blockedDir, ".lyn-cache"), []byte("blocker"), 0o644)
 	out.Reset()
 	errBuf.Reset()
@@ -409,7 +409,7 @@ func TestRunBuild(t *testing.T) {
 	// Build error: cache blocked (CompileProject returns err != nil without res.Errors)
 	blockedDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(blockedDir, "ui"), 0o755)
-	_ = os.WriteFile(filepath.Join(blockedDir, "ui", "ok.lyng"), []byte("package ui\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc Ok() lyn.Node { return (<p>hi</p>) }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(blockedDir, "ui", "ok.lyng"), []byte("package ui\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc Ok() lyn.Node { return (<p>hi</p>) }\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(blockedDir, ".lyn-cache"), []byte("blocker"), 0o644)
 	out.Reset()
 	errBuf.Reset()
@@ -766,7 +766,7 @@ func TestRunToolAndIDETool(t *testing.T) {
 	standaloneFile := filepath.Join(standaloneDir, "alone.lyng")
 	standaloneValid := `package alone
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Greet(name string) string {
 	return "hi " + name
@@ -962,7 +962,7 @@ func makeServiceProject(t *testing.T) string {
 
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 //lyn:service billing

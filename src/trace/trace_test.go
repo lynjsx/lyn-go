@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/cache"
-	"github.com/lyn-framework/lyn-go/src/db"
-	"github.com/lyn-framework/lyn-go/src/queue"
-	"github.com/lyn-framework/lyn-go/src/trace"
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/trace"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 type traceStubDriver struct {

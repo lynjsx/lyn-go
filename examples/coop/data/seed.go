@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/auth"
 )
 
 type dbFile struct {
@@ -167,28 +167,28 @@ func createSeedData() *dbFile {
 	loanConfigs := []LoanConfig{
 		{
 			ID: 1, Code: "REG", Name: "Regular Multi-Purpose Loan",
-			Description: "Flexible member loan for education, home repair, or personal needs.",
+			Description:        "Flexible member loan for education, home repair, or personal needs.",
 			InterestRateAnnual: 12, InterestMethod: "diminishing", MinAmount: 5000, MaxAmount: 150000,
 			MinTermMonths: 3, MaxTermMonths: 24, ProcessingFeePct: 2, RequiredCoMakers: 2,
 			MinShareCapitalRatio: 0.25, BoardApprovalAbove: 50000, IsAppliance: false, Active: true,
 		},
 		{
 			ID: 2, Code: "EMG", Name: "Emergency Assistance Loan",
-			Description: "Fast-track assistance for medical or urgent family needs.",
+			Description:        "Fast-track assistance for medical or urgent family needs.",
 			InterestRateAnnual: 6, InterestMethod: "flat", MinAmount: 2000, MaxAmount: 30000,
 			MinTermMonths: 3, MaxTermMonths: 12, ProcessingFeePct: 1, RequiredCoMakers: 1,
 			MinShareCapitalRatio: 0.1, BoardApprovalAbove: 25000, IsAppliance: false, Active: true,
 		},
 		{
 			ID: 3, Code: "APP", Name: "Appliance & Gadget Loan",
-			Description: "Zero-hassle financing for Coop Mart appliances and laptops.",
+			Description:        "Zero-hassle financing for Coop Mart appliances and laptops.",
 			InterestRateAnnual: 10, InterestMethod: "flat", MinAmount: 5000, MaxAmount: 100000,
 			MinTermMonths: 6, MaxTermMonths: 24, ProcessingFeePct: 1.5, RequiredCoMakers: 1,
 			MinShareCapitalRatio: 0.15, BoardApprovalAbove: 40000, IsAppliance: true, Active: true,
 		},
 		{
 			ID: 4, Code: "CAL", Name: "Calamity & Livelihood Loan",
-			Description: "Low-rate recovery and small-enterprise support for active members.",
+			Description:        "Low-rate recovery and small-enterprise support for active members.",
 			InterestRateAnnual: 4, InterestMethod: "diminishing", MinAmount: 5000, MaxAmount: 80000,
 			MinTermMonths: 6, MaxTermMonths: 36, ProcessingFeePct: 0.5, RequiredCoMakers: 1,
 			MinShareCapitalRatio: 0.1, BoardApprovalAbove: 50000, IsAppliance: false, Active: true,
@@ -220,9 +220,9 @@ func createSeedData() *dbFile {
 			Principal: 30000, TermMonths: 6, InterestRateAnnual: 12, InterestMethod: "diminishing",
 			ProcessingFee: activeQuote.ProcessingFee, NetProceeds: activeQuote.NetProceeds,
 			MonthlyPayment: activeQuote.MonthlyPayment, TotalInterest: activeQuote.TotalInterest,
-			TotalPayable: activeQuote.TotalPayable,
+			TotalPayable:     activeQuote.TotalPayable,
 			RemainingBalance: round2(activeQuote.TotalPayable - activeSched[0].Total - activeSched[1].Total),
-			Purpose: "Tuition & semester books", Status: "active", StaffReviewedBy: "Marco Reyes",
+			Purpose:          "Tuition & semester books", Status: "active", StaffReviewedBy: "Marco Reyes",
 			BoardVotes: []BoardVote{}, Schedule: activeSched,
 			CreatedAt: "2026-08-25T09:30:00.000Z", DisbursedAt: "2026-09-01T09:00:00.000Z",
 		},
@@ -234,7 +234,7 @@ func createSeedData() *dbFile {
 			InterestRateAnnual: 10, InterestMethod: "flat", ProcessingFee: 300, NetProceeds: 19700,
 			MonthlyPayment: 1833.33, TotalInterest: 2000, TotalPayable: 22000, RemainingBalance: 22000,
 			Purpose: "Appliance Loan: FrostFree Inverter Refrigerator 8.2 cu.ft",
-			Status: "awaiting_comakers", DeliveryStatus: "pending_approval",
+			Status:  "awaiting_comakers", DeliveryStatus: "pending_approval",
 			BoardVotes: []BoardVote{}, Schedule: []ScheduleRow{},
 			CreatedAt: "2026-11-28T11:00:00.000Z",
 		},
@@ -325,7 +325,7 @@ func createSeedData() *dbFile {
 		{
 			ID: 1, Title: "Annual General Assembly Grand Raffle 2026",
 			Description: "Every ₱5,000 in Share Capital or Savings earns 1 official raffle stub!",
-			DrawDate: "2026-12-20", Status: "open",
+			DrawDate:    "2026-12-20", Status: "open",
 			Prizes: []RafflePrize{
 				{Tier: "Grand Prize", PrizeName: "55\" 4K UHD Google Smart TV"},
 				{Tier: "2nd Prize", PrizeName: "₱15,000 Savings Credit"},
@@ -345,7 +345,7 @@ func createSeedData() *dbFile {
 		{
 			ID: 2, Title: "Mid-Year Savers Loyalty Draw",
 			Description: "Mid-year appreciation draw for active savers with zero late loan payments.",
-			DrawDate: "2026-07-15", Status: "completed",
+			DrawDate:    "2026-07-15", Status: "completed",
 			Prizes: []RafflePrize{
 				{Tier: "1st Prize", PrizeName: "₱10,000 Time Deposit Boost", WinnerTicketNo: "MY26-0004", WinnerMemberID: 3, WinnerName: "Carla Mendoza", DrawnAt: "2026-07-15T16:00:00.000Z"},
 				{Tier: "2nd Prize", PrizeName: "BreezeMax DC Inverter Stand Fan", WinnerTicketNo: "MY26-0002", WinnerMemberID: 2, WinnerName: "Marco Reyes", DrawnAt: "2026-07-15T16:05:00.000Z"},

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 func frame(body string) string {
@@ -131,7 +131,7 @@ func TestCompilerPanicBecomesDiagnostic(t *testing.T) {
 func TestMalformedBufferDoesNotCrash(t *testing.T) {
 	// The reproducer from the compiler audit: a component declaration without a body.
 	a := NewAnalyzer()
-	_ = a.Diagnostics("untitled:memory", "package pages\n\nimport \"github.com/lyn-framework/lyn-go/lyn\"\n\nfunc Ext() lyn.Node\n")
+	_ = a.Diagnostics("untitled:memory", "package pages\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Ext() lyn.Node\n")
 	_ = a.DocumentSymbols("untitled:memory", "package pages\n\nfunc Ext() lyn.Node\n")
 	var out bytes.Buffer
 	s := NewServer()

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/events"
+	"github.com/lynjsx/lyn-go/src/events"
 )
 
 type orderPlaced struct {

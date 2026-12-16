@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
-	"github.com/lyn-framework/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/service"
 )
 
 // ServeOptions configures the native Go live-reloading development server (`lyn serve`).
@@ -489,8 +489,8 @@ func stageSingleFileProject(lynFile, rootComp string) (string, error) {
 	mainGo := `package main
 
 import (
-	"github.com/lyn-framework/lyn-go/src/dev"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/dev"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func main() {

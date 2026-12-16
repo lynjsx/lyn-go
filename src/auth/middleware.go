@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // CORSOptions configures the CORS middleware.

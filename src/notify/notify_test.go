@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/broadcast"
-	"github.com/lyn-framework/lyn-go/src/db"
-	"github.com/lyn-framework/lyn-go/src/mail"
-	"github.com/lyn-framework/lyn-go/src/notify"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/mail"
+	"github.com/lynjsx/lyn-go/src/notify"
 )
 
 type notifyStubDriver struct {

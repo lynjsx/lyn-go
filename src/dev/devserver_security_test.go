@@ -45,8 +45,8 @@ func TestDevServerE2EStudioAttributionAndBinaryCleanup(t *testing.T) {
 	mainGo := `package main
 
 import (
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/dev"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/dev"
 )
 
 func main() {
@@ -92,7 +92,7 @@ func main() {
 	}
 
 	for i, v := range []string{"V2", "V3"} {
-		src := "package pages\n\nimport \"github.com/lyn-framework/lyn-go/lyn\"\n\nfunc Index() lyn.Node {\n\treturn (<h1>DevServer " + v + "</h1>)\n}\n"
+		src := "package pages\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Index() lyn.Node {\n\treturn (<h1>DevServer " + v + "</h1>)\n}\n"
 		if err := os.WriteFile(filepath.Join(dir, "ui", "pages", "index.lyng"), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}

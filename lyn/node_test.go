@@ -7,7 +7,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 type customStringer struct{ s string }

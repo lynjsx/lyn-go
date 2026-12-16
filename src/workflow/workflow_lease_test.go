@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 type emptyIn struct{}

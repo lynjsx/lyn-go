@@ -1,7 +1,7 @@
 # `src/dev`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/dev"
+import "github.com/lynjsx/lyn-go/src/dev"
 ```
 
 Native Go live-reloading dev server (`lyn serve`, including split microservice orchestration), SSE HMR hub (`/_lyn/hmr`), HTTP/SQL request profiler, `.lyng`-mapped dark-mode panic & compile error pages, and Lyn Studio (`/_lyn/studio`) with Queue Progress and Live Subscriptions panels.

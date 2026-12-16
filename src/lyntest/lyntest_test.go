@@ -14,14 +14,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
-	"github.com/lyn-framework/lyn-go/src/db"
-	"github.com/lyn-framework/lyn-go/src/live"
-	"github.com/lyn-framework/lyn-go/src/lyntest"
-	"github.com/lyn-framework/lyn-go/src/mail"
-	"github.com/lyn-framework/lyn-go/src/notify"
-	"github.com/lyn-framework/lyn-go/src/validate"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/live"
+	"github.com/lynjsx/lyn-go/src/lyntest"
+	"github.com/lynjsx/lyn-go/src/mail"
+	"github.com/lynjsx/lyn-go/src/notify"
+	"github.com/lynjsx/lyn-go/src/validate"
 )
 
 type mockFatal struct{}

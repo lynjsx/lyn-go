@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 //go:embed components/*.lyng
@@ -25,7 +25,7 @@ var builtinComponentsFS embed.FS
 const BundleSchema = "lyn-ui/v1"
 
 // DefaultRemoteRepo is the default GitHub repository searched by ListRemote/InstallRemote.
-const DefaultRemoteRepo = "lyn-framework/components"
+const DefaultRemoteRepo = "lynjsx/go-components"
 
 // HTTPClient may be replaced in tests to mock remote GitHub registry fetches.
 var HTTPClient = &http.Client{Timeout: 10 * time.Second}
@@ -227,7 +227,7 @@ func Install(bundlePath, projectDir string, opts ...InstallOptions) (string, err
 	return validateAndWriteComponent(b.Name, b.Source, projectDir, forceInstall(opts))
 }
 
-// ListRemote fetches `registry.json` from a GitHub HTTPS component repository (default `lyn-framework/components`).
+// ListRemote fetches `registry.json` from a GitHub HTTPS component repository (default `lynjsx/go-components`).
 func ListRemote(ctx context.Context, repo, branch string) ([]RemoteItem, error) {
 	repo, branch, err := validateRemoteCoords(repo, branch)
 	if err != nil {

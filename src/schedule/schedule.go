@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/queue"
 )
 
 // Locker is a minimal distributed lock used by Task.OnOneServer and by

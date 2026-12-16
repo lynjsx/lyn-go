@@ -14,7 +14,7 @@ import (
 
 const validBadgeSrc = `package components
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Badge(label string) lyn.Node {
 	return <span class="badge">{label}</span>
@@ -28,7 +28,7 @@ func (broken
 
 const semanticErrSrc = `package components
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Child(label string) lyn.Node {
 	return <span>{label}</span>
@@ -234,13 +234,13 @@ func TestRemoteRegistryListAndInstall(t *testing.T) {
 		}),
 	}
 
-	// Empty repo & branch use defaults (lyn-framework/components @ main)
+	// Empty repo & branch use defaults (lynjsx/go-components @ main)
 	items, err := ListRemote(context.Background(), "", "")
 	if err != nil || len(items) != 3 || items[0].Name != "Badge" {
 		t.Fatalf("ListRemote with defaults failed: items=%+v err=%v", items, err)
 	}
 	proj := t.TempDir()
-	dest, err := InstallRemote(context.Background(), "lyn-framework/components", "main", "Badge", proj)
+	dest, err := InstallRemote(context.Background(), "lynjsx/go-components", "main", "Badge", proj)
 	if err != nil {
 		t.Fatalf("InstallRemote failed: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestRemoteRegistryListAndInstall(t *testing.T) {
 	if _, err := ListRemote(context.Background(), "../evil/repo", "main"); err == nil {
 		t.Fatal("expected path traversal repo rejection")
 	}
-	if _, err := ListRemote(context.Background(), "lyn-framework/components", "bad..branch"); err == nil {
+	if _, err := ListRemote(context.Background(), "lynjsx/go-components", "bad..branch"); err == nil {
 		t.Fatal("expected invalid branch rejection")
 	}
 	if _, err := InstallRemote(context.Background(), "bad repo", "main", "Badge", proj); err == nil {

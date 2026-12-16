@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/cache"
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 // -----------------------------------------------------------------------------

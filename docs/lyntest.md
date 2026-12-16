@@ -1,7 +1,7 @@
 # `src/lyntest`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/lyntest"
+import "github.com/lynjsx/lyn-go/src/lyntest"
 ```
 
 Feature test client, multipart upload & `/_lyn/live` test helpers, fluent HTTP/RPC/HTML assertions, pure-Go headless `BrowserSession` testing, database refresh helper, and one-line subsystem fake isolation.

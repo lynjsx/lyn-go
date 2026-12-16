@@ -1,3 +1,3 @@
-module github.com/lyn-framework/lyn-go
+module github.com/lynjsx/lyn-go
 
 go 1.24

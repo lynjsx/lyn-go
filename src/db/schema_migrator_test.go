@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 func TestSchemaCreateDropAndTablesAllDialects(t *testing.T) {

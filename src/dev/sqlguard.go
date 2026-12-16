@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 // Studio's SQL runner is defence in depth: a lexical allow-list (single statement, read-only

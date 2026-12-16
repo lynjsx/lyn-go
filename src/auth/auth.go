@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // User represents an authenticated principal.

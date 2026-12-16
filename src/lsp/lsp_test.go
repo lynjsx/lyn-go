@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 func makeLSPProject(t *testing.T) (root, aboutPath, badgePath, otherPagePath string) {
@@ -33,7 +33,7 @@ func makeLSPProject(t *testing.T) (root, aboutPath, badgePath, otherPagePath str
 
 	badgeSrc := `package components
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func FormatLabel(prefix string, count int) string {
 	return prefix
@@ -52,7 +52,7 @@ func Badge(label string, count int, children lyn.Node) lyn.Node {
 
 	otherPageSrc := `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func SharedHelper(x string) string {
 	return x
@@ -72,7 +72,7 @@ func HelperCard(title string) lyn.Node {
 import (
 	"context"
 	"strings"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 	"lsptestapp/ui/components"
 )
 
@@ -333,7 +333,7 @@ func TestAnalyzerDiagnosticsCompletionsHoverDefinitionSymbols(t *testing.T) {
 	if diags := a.Diagnostics(aboutURI, aboutSrc); len(diags) != 0 {
 		t.Fatalf("expected 0 diagnostics on clean about.lyng, got %+v", diags)
 	}
-	brokenProj := "package pages\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc About() lyn.Node {\n\treturn (<div)\n}\n"
+	brokenProj := "package pages\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc About() lyn.Node {\n\treturn (<div)\n}\n"
 	diags := a.Diagnostics(aboutURI, brokenProj)
 	if len(diags) == 0 || diags[0].Severity != 1 || diags[0].Source != "lyn" || diags[0].Range.Start.Line < 1 {
 		t.Fatalf("expected project diagnostic with 0-based line, got %+v", diags)
@@ -341,7 +341,7 @@ func TestAnalyzerDiagnosticsCompletionsHoverDefinitionSymbols(t *testing.T) {
 
 	// Diagnostics with Suggestion (e.g. non-JSON RPC param or compiler error with suggestion / Line fallback)
 	badRPCSrc := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func BadFn(ch chan int) string { return "" }
 func About() lyn.Node {
 	v := lyn.State("")
@@ -354,11 +354,11 @@ func About() lyn.Node {
 
 	// Standalone clean & broken (with suggestion from compiler)
 	standaloneURI := PathToURI(filepath.Join(t.TempDir(), "alone.lyng"))
-	standaloneClean := "package alone\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc Greet(n string) string { return n }\nfunc Alone() lyn.Node {\n\ts := lyn.State(\"\")\n\treturn (<button onClick={() => s = Greet(\"hi\")}>{s}</button>)\n}\n"
+	standaloneClean := "package alone\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc Greet(n string) string { return n }\nfunc Alone() lyn.Node {\n\ts := lyn.State(\"\")\n\treturn (<button onClick={() => s = Greet(\"hi\")}>{s}</button>)\n}\n"
 	if d := a.Diagnostics(standaloneURI, standaloneClean); len(d) != 0 {
 		t.Fatalf("expected 0 standalone diagnostics, got %+v", d)
 	}
-	standaloneBroken := "package alone\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc Alone() lyn.Node { return (<div><span></div>) }\n"
+	standaloneBroken := "package alone\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc Alone() lyn.Node { return (<div><span></div>) }\n"
 	if d := a.Diagnostics(standaloneURI, standaloneBroken); len(d) == 0 || d[0].Source != "lyn" {
 		t.Fatalf("expected standalone diagnostic, got %+v", d)
 	}
@@ -392,7 +392,7 @@ func About() lyn.Node {
 	}
 
 	// 2b. After `<` -> project components + HTML tags (also exercises unsaved regex fallback)
-	openTagSrc := "package pages\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc DraftCard() lyn.Node {\n\treturn (<"
+	openTagSrc := "package pages\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc DraftCard() lyn.Node {\n\treturn (<"
 	line, col = lineColOf(t, openTagSrc, "(<")
 	tagItems := a.Complete(aboutURI, openTagSrc, line, col+2)
 	tagSet := make(map[string]bool)
@@ -423,7 +423,7 @@ func About() lyn.Node {
 	}
 
 	// 2d. General expression context -> components, server RPCs, endpoints, Go browser stdlib, plus broken-buffer regex fallback
-	exprSrc := "package pages\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc LocalDraft() string { return \"\" }\nfunc About() lyn.Node {\n\tx := \n\treturn (<div/>)\n}\n"
+	exprSrc := "package pages\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc LocalDraft() string { return \"\" }\nfunc About() lyn.Node {\n\tx := \n\treturn (<div/>)\n}\n"
 	line, col = lineColOf(t, exprSrc, "x := ")
 	exprItems := a.Complete(aboutURI, exprSrc, line, col+len("x := "))
 	exprSet := make(map[string]bool)
@@ -571,7 +571,7 @@ func About() lyn.Node {
 		t.Fatalf("unexpected sym[3]: %+v", syms[3])
 	}
 	// Same-line symbols ordering + Component without route
-	sameLine := "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc B() lyn.Node { return (<div/>) }; func A() string { return \"\" }\n"
+	sameLine := "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc B() lyn.Node { return (<div/>) }; func A() string { return \"\" }\n"
 	slSyms := a.DocumentSymbols("untitled:same", sameLine)
 	if len(slSyms) != 2 || slSyms[0].Name != "B" || slSyms[1].Name != "A" {
 		t.Fatalf("unexpected same-line symbols: %+v", slSyms)

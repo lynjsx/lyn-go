@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 type secCtxKey string

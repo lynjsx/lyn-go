@@ -3,7 +3,7 @@ package lsp
 import (
 	"fmt"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 // Compiler entry points are indirected (for tests) and always called through recover():

@@ -1,7 +1,7 @@
 # `src/cache`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/cache"
+import "github.com/lynjsx/lyn-go/src/cache"
 ```
 
 Unified caching with Memory (tagged), SQL Database (`_lyn_cache`), and zero-dependency pure-Go RESP2 Redis drivers.

@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	"github.com/lynjsx/lyn-go/src/compiler"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 func TestJSXParserHandlesGoOperatorsAndChannels(t *testing.T) {
 	src := `package demo
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Demo(ch <-chan int, a, b int) lyn.Node {
 	less := a < b
@@ -46,7 +46,7 @@ func TestCompilerReactivityAndRPC(t *testing.T) {
 
 import (
 	"fmt"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func AddItem(sku string, qty int) (int, error) {
@@ -128,7 +128,7 @@ console.log("NODE_JS_OK");
 func TestCompilerDiagnostics(t *testing.T) {
 	t.Run("misplaced state inside if", func(t *testing.T) {
 		src := `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Bad(flag bool) lyn.Node {
 	if flag {
 		x := lyn.State(0)
@@ -145,7 +145,7 @@ func Bad(flag bool) lyn.Node {
 
 	t.Run("state mutation outside handler", func(t *testing.T) {
 		src := `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Bad() lyn.Node {
 	x := lyn.State(0)
 	x++
@@ -160,7 +160,7 @@ func Bad() lyn.Node {
 
 	t.Run("unknown prop typo suggestion and missing required prop", func(t *testing.T) {
 		src := `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Card(title string, count int) lyn.Node {
 	return <div>{title}: {count}</div>
 }
@@ -187,7 +187,7 @@ func App() lyn.Node {
 
 	t.Run("html attr with children rejected", func(t *testing.T) {
 		src := `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Bad(s string) lyn.Node {
 	return <div html={s}><p>bad</p></div>
 }
@@ -228,7 +228,7 @@ func TestOverlayKeepsSourceTreeClean(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(tmp, "go.mod"), []byte("module cleanapp\n\ngo 1.24\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(tmp, "lyn.json"), []byte(`{"sources":{"ui":""},"cache":".lyn-cache","navigation":"spa"}`), 0o644)
 	_ = os.WriteFile(filepath.Join(uiDir, "index.lyng"), []byte(`package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Index() lyn.Node {
 	return <h1>Clean</h1>
 }
@@ -270,7 +270,7 @@ func Index() lyn.Node {
 func TestDynamicBlockEventCasingAndNoPropShadowing(t *testing.T) {
 	src := `package ui
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Panel(canEdit bool, items []string) lyn.Node {
 	open := lyn.State(true)
@@ -315,7 +315,7 @@ func TestTernaryWithGoFuncLiteralAndForHeaderNoStructLit(t *testing.T) {
 
 import (
 	"strings"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 type Item struct {

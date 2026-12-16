@@ -19,7 +19,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // DiscoveredPage describes a file-based or //lyn:route page discovered in a Project.
@@ -807,7 +807,7 @@ func generateAppWiring(res *ProjectResult) (string, error) {
 				switch impPath {
 				case "":
 					return pkgIdent.Name + "." + t.Sel.Name
-				case "github.com/lyn-framework/lyn-go/lyn":
+				case "github.com/lynjsx/lyn-go/lyn":
 					return "lyn." + t.Sel.Name
 				case "context":
 					needContext = true
@@ -985,7 +985,7 @@ func generateAppWiring(res *ProjectResult) (string, error) {
 		out.WriteString("\t\"strconv\"\n")
 	}
 	if regBuf.Len() > 0 {
-		out.WriteString("\t\"github.com/lyn-framework/lyn-go/lyn\"\n")
+		out.WriteString("\t\"github.com/lynjsx/lyn-go/lyn\"\n")
 	}
 	for _, imp := range pkgOrder {
 		alias := pkgAliases[imp]

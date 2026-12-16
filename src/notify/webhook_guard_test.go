@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/notify"
+	"github.com/lynjsx/lyn-go/src/notify"
 )
 
 func webhookNotif() notify.Notification {

@@ -1,7 +1,7 @@
 # `src/lsp` — Language Server (`lyn lsp`)
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/lsp"
+import "github.com/lynjsx/lyn-go/src/lsp"
 ```
 
 Zero-dependency **LSP 3.17** Language Server over JSON-RPC 2.0 stdio (`Content-Length` framing) providing full `.lyng` IDE intelligence in **Neovim, Zed, Helix, VS Code**, and any other LSP-capable editor — with no Node.js runtime required.

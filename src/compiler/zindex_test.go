@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	"github.com/lynjsx/lyn-go/src/compiler"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 func TestCompilerAndBrowserZIndexParity(t *testing.T) {
@@ -14,7 +14,7 @@ func TestCompilerAndBrowserZIndexParity(t *testing.T) {
 
 import (
 	"fmt"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func ModalDemo() lyn.Node {

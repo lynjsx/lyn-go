@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/broadcast"
-	"github.com/lyn-framework/lyn-go/src/lyntest"
-	"github.com/lyn-framework/lyn-go/src/mail"
-	"github.com/lyn-framework/lyn-go/src/trace"
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/src/lyntest"
+	"github.com/lynjsx/lyn-go/src/mail"
+	"github.com/lynjsx/lyn-go/src/trace"
+	"github.com/lynjsx/lyn-go/src/workflow"
 
 	"bank/core"
 )

@@ -1,7 +1,7 @@
 # `src/config`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/config"
+import "github.com/lynjsx/lyn-go/src/config"
 ```
 
 Zero-dependency `.env` loader and dot-notation runtime configuration store.

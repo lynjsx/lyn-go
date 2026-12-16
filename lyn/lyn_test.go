@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func TestHTMLAndIslandRendering(t *testing.T) {

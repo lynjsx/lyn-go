@@ -1,6 +1,6 @@
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 // Wraps every page. With "navigation": "spa", following a link swaps only the page inside <main>:
 // this layout stays mounted so the theme switch and shared cart context survive across pages.

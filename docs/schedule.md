@@ -1,7 +1,7 @@
 # `src/schedule`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/schedule"
+import "github.com/lynjsx/lyn-go/src/schedule"
 ```
 
 In-process 5-field cron task scheduler supporting Go callbacks, queued background jobs (`Job`), OS/shell commands (`Command`), human-readable descriptions (`Describe`), weekday/weekend/weekly helpers, timezone support, and overlap prevention.

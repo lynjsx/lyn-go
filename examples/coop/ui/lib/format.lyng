@@ -1,6 +1,6 @@
 package lib
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 // Fmt formats a peso numeric amount with thousands commas and 2 decimals (browser + SSR).
 func Fmt(n float64) string {

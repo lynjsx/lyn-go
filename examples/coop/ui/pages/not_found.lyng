@@ -1,6 +1,6 @@
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func NotFound() lyn.Node {
 	lyn.PageTitle("Not Found — BayaniCoop")

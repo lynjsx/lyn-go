@@ -33,7 +33,7 @@
     "body": [
       "package ${1:pages}",
       "",
-      "import \"github.com/lyn-framework/lyn-go/lyn\"",
+      "import \"github.com/lynjsx/lyn-go/lyn\"",
       "",
       "func ${2:Index}() lyn.Node {",
       "\tlyn.PageTitle(\"${3:Home}\")",
@@ -52,7 +52,7 @@
     "body": [
       "package pages",
       "",
-      "import \"github.com/lyn-framework/lyn-go/lyn\"",
+      "import \"github.com/lynjsx/lyn-go/lyn\"",
       "",
       "func Layout(children lyn.Node) lyn.Node {",
       "\tlyn.PageTitle(\"${1:My App}\")",

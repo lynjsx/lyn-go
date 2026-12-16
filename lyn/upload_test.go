@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func TestUploadedFileMethodsAndValidation(t *testing.T) {

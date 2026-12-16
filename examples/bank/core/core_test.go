@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
-	"github.com/lyn-framework/lyn-go/src/broadcast"
-	"github.com/lyn-framework/lyn-go/src/config"
-	"github.com/lyn-framework/lyn-go/src/notify"
-	"github.com/lyn-framework/lyn-go/src/queue"
-	"github.com/lyn-framework/lyn-go/src/service"
-	"github.com/lyn-framework/lyn-go/src/storage"
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/notify"
+	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/src/storage"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 func setupTestEngine(t *testing.T) *BankEngine {

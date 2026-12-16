@@ -8,20 +8,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
-	"github.com/lyn-framework/lyn-go/src/broadcast"
-	"github.com/lyn-framework/lyn-go/src/cache"
-	"github.com/lyn-framework/lyn-go/src/config"
-	"github.com/lyn-framework/lyn-go/src/events"
-	"github.com/lyn-framework/lyn-go/src/mail"
-	"github.com/lyn-framework/lyn-go/src/queue"
-	"github.com/lyn-framework/lyn-go/src/schedule"
-	"github.com/lyn-framework/lyn-go/src/service"
-	"github.com/lyn-framework/lyn-go/src/storage"
-	"github.com/lyn-framework/lyn-go/src/trace"
-	"github.com/lyn-framework/lyn-go/src/validate"
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/events"
+	"github.com/lynjsx/lyn-go/src/mail"
+	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/src/storage"
+	"github.com/lynjsx/lyn-go/src/trace"
+	"github.com/lynjsx/lyn-go/src/validate"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 // ============================================================================
@@ -866,7 +866,7 @@ func (e *BankEngine) AccrueSavingsInterest(ctx context.Context, actorID string) 
 			ID: e.nextIDLocked("led"), AccountID: a.ID, AccountNo: a.Number, OwnerID: a.OwnerID,
 			Type: "interest", Amount: daily, BalanceAfter: a.Balance,
 			Reference: e.nextIDLocked("INT"), Counterparty: "Meridian Interest Engine",
-			Memo: fmt.Sprintf("Daily interest accrual (%.2f%% APR)", apr),
+			Memo:    fmt.Sprintf("Daily interest accrual (%.2f%% APR)", apr),
 			ActorID: actorID, ActorRole: "system", CreatedAt: now,
 		}
 		e.ledger = append([]LedgerEntry{le}, e.ledger...)

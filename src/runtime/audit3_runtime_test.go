@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 // Feedback #3 audit: Go semantics helpers (int64, UTF-8 strings, two-value strconv, errors) and the

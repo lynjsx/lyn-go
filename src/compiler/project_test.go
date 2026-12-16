@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func TestProjectSymbolTableLookups(t *testing.T) {
 	u1, err := ParseUnit("a.lyng", "mod/a", `package a
 import (
 	"mod/b"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 type S1 struct {
 	ID int `+"`json:\"id_a\"`"+`
@@ -25,7 +25,7 @@ func FnA() int { return 1 }
 		t.Fatal(err)
 	}
 	u2, err := ParseUnit("b.lyng", "mod/b", `package b
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 type S2 struct {
 	ID int `+"`json:\"id_b\"`"+`
 }
@@ -95,7 +95,7 @@ func TestProjectFullCompileWiringOverlayAndOverrides(t *testing.T) {
 
 	// Root-package page (tests pkgImport == res.ModulePath -> alias == "" & qualRef)
 	mustWrite("root_page.lyng", `package main
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 //lyn:route /root-home
 func RootHome() lyn.Node {
 	return <main>root</main>
@@ -106,7 +106,7 @@ func RootHome() lyn.Node {
 	mustWrite("ui/shared/widget.lyng", `package shared
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 func HelperWidget() lyn.Node {
 	return <span>widget</span>
@@ -119,7 +119,7 @@ func SharedRPC(ctx context.Context, name string) (string, error) {
 
 	// Root layout + nested 2-level layout (ui/pages/admin/users/layout.lyng) + NotFound
 	mustWrite("ui/pages/layout.lyng", `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Layout(children lyn.Node) lyn.Node {
 	return <html><body>{children}</body></html>
 }
@@ -128,7 +128,7 @@ func NotFound() lyn.Node {
 }
 `)
 	mustWrite("ui/pages/admin/users/layout.lyng", `package users
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Layout(children lyn.Node) lyn.Node {
 	return <div class="users-layout">{children}</div>
 }
@@ -142,7 +142,7 @@ func User_Profile(userId int) lyn.Node {
 	mustWrite("ui/pages/item.lyng", `package pages
 import (
 	"demoapp/ui/shared"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 //lyn:route /items/{id}/{big}/{score}/{active}/{slug}
 //lyn:auth member redirect=/signin
@@ -252,11 +252,11 @@ func Ping() string {
 	unsavedPage := filepath.Join(tmp, "ui/pages/virtual.lyng")
 	resOv, err := CompileProjectWithOverrides(tmp, false, map[string]string{
 		existingItem: `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func ItemSimple() lyn.Node { return <p>overridden</p> }
 `,
 		unsavedPage: `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func VirtualPage() lyn.Node { return <p>virtual</p> }
 `,
 	})
@@ -290,7 +290,7 @@ func TestProjectValidationErrorsAndNoGoMod(t *testing.T) {
 	mustWrite("ui/pages/bad.lyng", `package pages
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Layout missing children param
@@ -402,7 +402,7 @@ func TestProjectHelpersEdgeCases(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(blocked, "lyn.json"), []byte(`{"sources":{"ui":""},"cache":"blocker"}`), 0o644)
 	_ = os.WriteFile(filepath.Join(blocked, "blocker"), []byte("not a dir"), 0o644)
 	_ = os.MkdirAll(filepath.Join(blocked, "ui"), 0o755)
-	_ = os.WriteFile(filepath.Join(blocked, "ui", "a.lyng"), []byte("package ui\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc A() lyn.Node { return <div/> }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(blocked, "ui", "a.lyng"), []byte("package ui\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc A() lyn.Node { return <div/> }\n"), 0o644)
 	if _, err := CompileProject(blocked, true); err == nil {
 		t.Fatal("expected error when cache path is a file")
 	}

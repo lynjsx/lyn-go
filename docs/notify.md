@@ -1,7 +1,7 @@
 # `src/notify`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/notify"
+import "github.com/lynjsx/lyn-go/src/notify"
 ```
 
 Multi-channel notification dispatcher routing a single `Notification` across `"mail"`, `"database"`, `"webhook"`, and `"broadcast"` channels.

@@ -2,8 +2,8 @@
 
 ```go
 import (
-    "github.com/lyn-framework/lyn-go/lyn"
-    "github.com/lyn-framework/lyn-go/src/storage"
+    "github.com/lynjsx/lyn-go/lyn"
+    "github.com/lynjsx/lyn-go/src/storage"
 )
 ```
 

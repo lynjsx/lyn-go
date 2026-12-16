@@ -1,7 +1,7 @@
 # `src/auth`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/auth"
+import "github.com/lynjsx/lyn-go/src/auth"
 ```
 
 Session + stateless HMAC-SHA256 bearer authentication, PBKDF2-SHA256 password hashing, OAuth 2.0 Authorization Code + PKCE (S256) social login, authorization gates, CSRF tokens, per-session and dev impersonation, rate limiting, named route middleware, CORS, and security headers.

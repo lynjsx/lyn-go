@@ -1,7 +1,7 @@
 # `src/mail`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/mail"
+import "github.com/lynjsx/lyn-go/src/mail"
 ```
 
 Fluent email builder that renders `.lyng` `lyn.Node` components directly into HTML MIME messages with binary attachments (`AttachData`), supporting SMTP, zero-dependency HTTP API providers (**Resend**, **Postmark**, **Mailgun**), Log, and Memory/Fake drivers (`AssertSent`) plus async queue dispatch.

@@ -3,7 +3,7 @@ package dev
 import (
 	"fmt"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 // Compiler entry points are indirected so tests can inject failures; every call from the dev

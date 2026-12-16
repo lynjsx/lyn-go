@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 func TestSharedContextUpdatesAcrossIslands(t *testing.T) {

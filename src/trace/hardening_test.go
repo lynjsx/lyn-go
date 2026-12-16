@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/db"
-	"github.com/lyn-framework/lyn-go/src/trace"
+	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/trace"
 )
 
 // Finding 16a: outgoing client spans must not carry credentials.

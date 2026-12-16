@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/validate"
+	"github.com/lynjsx/lyn-go/src/validate"
 )
 
 func fieldErrs(t *testing.T, err error) map[string][]string {

@@ -54,7 +54,7 @@ func newTestClientCtx(t *testing.T) *ClientCompileContext {
 
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func PureAdd(a, b int) int {

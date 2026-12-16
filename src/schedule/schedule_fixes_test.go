@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/schedule"
 )
 
 func captureLogs(t *testing.T) func() string {

@@ -1,7 +1,7 @@
 # `src/service`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/service"
+import "github.com/lynjsx/lyn-go/src/service"
 ```
 
 Zero-dependency Microservice RPC Mesh with `//lyn:service <name>` compiler annotations, multi-replica round-robin load balancing & automatic failover (`URLs []string`), `X-Lyn-Hops` forwarding loop detection (`508 Loop Detected`), environment-driven split booting (`BootFromEnv`), deterministic split topology planning (`SplitPlan`), and short-lived HMAC-SHA256 service-to-service authentication (`INTERNAL_SERVICE_KEY`).

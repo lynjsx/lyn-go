@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/lyntest"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/lyntest"
 
 	"coop/data"
 )

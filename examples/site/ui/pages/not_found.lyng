@@ -1,6 +1,6 @@
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 // Shown with HTTP 404 for unmatched URLs and when a page calls lyn.PageNotFound().
 func NotFound() lyn.Node {

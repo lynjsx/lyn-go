@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // maxStructDepth bounds recursion through nested structs (guards against pointer cycles).

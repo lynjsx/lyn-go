@@ -509,7 +509,7 @@ func TestCI2EndpointParamTypeRewriting(t *testing.T) {
 import (
 	"context"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 //lyn:route POST /api/links

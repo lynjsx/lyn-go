@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 // PrintCheck formats diagnostics in text, github, or json format and returns exit code (0 or 1).

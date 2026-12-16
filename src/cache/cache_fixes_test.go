@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/cache"
 )
 
 // Finding 10: MemoryStore.Increment must keep the key's existing expiry (rate limiters).

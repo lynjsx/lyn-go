@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/storage"
+	"github.com/lynjsx/lyn-go/src/storage"
 )
 
 func TestLocalDiskFullOperationsAndErrors(t *testing.T) {

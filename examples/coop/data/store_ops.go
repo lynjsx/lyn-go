@@ -7,8 +7,8 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
 )
 
 // --- Online Store (Coop Mart) ---

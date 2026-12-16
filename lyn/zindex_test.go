@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/ui"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/ui"
 )
 
 func TestZIndexDefaultsStackingConfigureAndCSSVars(t *testing.T) {

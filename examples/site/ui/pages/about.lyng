@@ -1,6 +1,6 @@
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 // /about — zero state, zero JavaScript shipped for this page!
 func About() lyn.Node {

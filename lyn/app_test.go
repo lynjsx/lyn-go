@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	"github.com/lynjsx/lyn-go/lyn"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 type stubEnforcer struct {

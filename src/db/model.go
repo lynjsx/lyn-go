@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Repo provides Active-Record-style typed CRUD helpers (with fillable/hidden/soft-deletes/FindOrFail)

@@ -44,7 +44,7 @@ func TestParseUnitImportsTypesParamsAndSignatures(t *testing.T) {
 import (
 	"context"
 	myfmt "fmt"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 type AliasInt int
@@ -106,7 +106,7 @@ func CompWithMaps(counts map[string]int, labels map[string]string, flags map[str
 func TestAnalyzerReactivityDerivedDependentsAndErrors(t *testing.T) {
 	src := `package p
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func GoodComp() lyn.Node {
 	a := lyn.State[int](1)
@@ -199,7 +199,7 @@ func GoodComp() lyn.Node {
 func TestAnalyzerValidationErrors(t *testing.T) {
 	src := `package p
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func BadStates(x int) lyn.Node {
 	x := lyn.State(0)

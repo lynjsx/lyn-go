@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/lyn-framework/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/src/broadcast"
 )
 
 // Dev-proxy client attribution. `lyn serve` reverse-proxies to the app on 127.0.0.1, so the

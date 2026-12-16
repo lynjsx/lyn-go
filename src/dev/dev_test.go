@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/dev"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/dev"
 )
 
 func TestHMRHubJSONFallbackAndStudioEndpoints(t *testing.T) {

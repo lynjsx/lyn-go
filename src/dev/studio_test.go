@@ -16,17 +16,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
-	"github.com/lyn-framework/lyn-go/src/broadcast"
-	"github.com/lyn-framework/lyn-go/src/cache"
-	"github.com/lyn-framework/lyn-go/src/db"
-	"github.com/lyn-framework/lyn-go/src/live"
-	"github.com/lyn-framework/lyn-go/src/mail"
-	"github.com/lyn-framework/lyn-go/src/queue"
-	"github.com/lyn-framework/lyn-go/src/schedule"
-	"github.com/lyn-framework/lyn-go/src/trace"
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/live"
+	"github.com/lynjsx/lyn-go/src/mail"
+	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/trace"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 // --- Pure Go stdlib stub SQL driver for Studio DB & Migrator tests ---
@@ -212,7 +212,7 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(dir, "ui", "pages"), 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "lyn.json"), []byte(`{"sources":{"ui":""}}`), 0o644)
-	_ = os.WriteFile(filepath.Join(dir, "ui", "pages", "index.lyng"), []byte("package pages\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc Index() lyn.Node { return (<p>ok</p>) }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "ui", "pages", "index.lyng"), []byte("package pages\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc Index() lyn.Node { return (<p>ok</p>) }\n"), 0o644)
 
 	app := lyn.NewApp()
 	app.SetHot(true)

@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/compiler"
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 func newEnabledStudio(t *testing.T) *Studio {

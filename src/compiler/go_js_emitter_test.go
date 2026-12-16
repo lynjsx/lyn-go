@@ -14,7 +14,7 @@ import (
 	"context"
 	myfmt "fmt"
 	_ "net/http"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 //lyn:auth admin redirect=/login
@@ -169,7 +169,7 @@ func TestGoEmitterErrorsAndEdgeCases(t *testing.T) {
 
 	// Non-.lyng filename -> appends _lyn.go
 	cf, err := CompileSingleFile("plain.lyn", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func A() lyn.Node { return <div/> }
 `)
 	if err != nil || cf.OutputGoFile != "plain.lyn_lyn.go" {
@@ -178,7 +178,7 @@ func A() lyn.Node { return <div/> }
 
 	// Component accepting no children passed children -> diagnostic error
 	cf, err = CompileSingleFile("nochild.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Leaf(title string) lyn.Node { return <b>{title}</b> }
 func App() lyn.Node { return <Leaf title="ok"><span>bad</span></Leaf> }
 `)
@@ -188,7 +188,7 @@ func App() lyn.Node { return <Leaf title="ok"><span>bad</span></Leaf> }
 
 	// Non-expr event attr
 	_, err = CompileSingleFile("ev.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App() lyn.Node { return <button onClick="nope">x</button> }
 `)
 	if err == nil || !strings.Contains(err.Error(), "expects an expression handler") {
@@ -197,7 +197,7 @@ func App() lyn.Node { return <button onClick="nope">x</button> }
 
 	// Invalid inline event handler expr
 	_, err = CompileSingleFile("ev2.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App() lyn.Node { return <button onClick={123}>x</button> }
 `)
 	if err == nil || !strings.Contains(err.Error(), "event handler must be a function") {
@@ -206,7 +206,7 @@ func App() lyn.Node { return <button onClick={123}>x</button> }
 
 	// Reactive attribute with dependent var -> compile error
 	_, err = CompileSingleFile("rattr.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App() lyn.Node {
 	x := lyn.State(0)
 	d := x + 1
@@ -220,7 +220,7 @@ func App() lyn.Node {
 
 	// Invalid attribute ternary expression (unsugarable array literal)
 	_, err = CompileSingleFile("badattr.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App(flag bool) lyn.Node {
 	return <div title={flag ? [1] : 2}/>
 }
@@ -231,7 +231,7 @@ func App(flag bool) lyn.Node {
 
 	// Invalid child ternary expression
 	_, err = CompileSingleFile("badchild.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App(flag bool) lyn.Node {
 	return <div>{flag ? [1] : 2}</div>
 }
@@ -242,7 +242,7 @@ func App(flag bool) lyn.Node {
 
 	// Reactive child expression error (dependent var)
 	_, err = CompileSingleFile("rchild.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App(d int) lyn.Node {
 	x := lyn.State(0)
 	if x > 0 {
@@ -257,7 +257,7 @@ func App(d int) lyn.Node {
 
 	// Fragment child error and nested element child error
 	_, err = CompileSingleFile("fragerr.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App() lyn.Node { return <><button onClick="bad"/></> }
 `)
 	if err == nil {
@@ -266,7 +266,7 @@ func App() lyn.Node { return <><button onClick="bad"/></> }
 
 	// Plain function with bad JSX -> plain error path in emit()
 	_, err = CompileSingleFile("plainjsxerr.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Plain() lyn.Node { _ = 1; return nil }
 func Helper() string {
 	n := <button onClick="bad"/>
@@ -280,21 +280,21 @@ func Helper() string {
 	// Component prop errors: resolved component prop error, resolved children error, unresolved prop error, unresolved children error, reactive prop browser JSX error, bad inline handler prop
 	badCompCases := []string{
 		`package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func C(onTap lyn.Handler) lyn.Node { return <div/> }
 func App() lyn.Node { return <C onTap={123} /> }`,
 		`package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func C(children lyn.Node) lyn.Node { return <div>{children}</div> }
 func App() lyn.Node { return <C><button onClick="bad"/></C> }`,
 		`package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App() lyn.Node { return <Unknown onClick={123} /> }`,
 		`package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App() lyn.Node { return <Unknown><button onClick="bad"/></Unknown> }`,
 		`package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func C(v int) lyn.Node { return <div>{v}</div> }
 func App(d int) lyn.Node {
 	x := lyn.State(0)
@@ -312,7 +312,7 @@ func App(d int) lyn.Node {
 
 	// Generated Go syntax error (format.Source failure -> non-CompileError wrapped in CompileUnit)
 	uSyntax, err := ParseUnit("fmtfail.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func App() lyn.Node { return <div/> }
 `)
 	if err != nil {
@@ -329,7 +329,7 @@ func App() lyn.Node { return <div/> }
 func TestGoEmitterInternalHelpers(t *testing.T) {
 	// Missing JSX tree ID inside plain func and component
 	u, err := ParseUnit("missing.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Helper() any { return __lyn_jsx(999) }
 func Comp() lyn.Node { return __lyn_jsx(999) }
 `)
@@ -348,7 +348,7 @@ func Comp() lyn.Node { return __lyn_jsx(999) }
 		t.Fatalf("expected nil fallback for unknown attr kind, got %q %v", v, err)
 	}
 	u2, err := ParseUnit("propjsx.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Card(header lyn.Node) lyn.Node { return <div>{header}</div> }
 func App() lyn.Node { return <Card header={<h1>Title</h1>} /> }
 `)
@@ -364,7 +364,7 @@ func App() lyn.Node { return <Card header={<h1>Title</h1>} /> }
 		t.Fatalf("expected error for nil comp")
 	}
 	uDef, err := ParseUnit("defs.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func NoReturn() lyn.Node {
 	_ = 1
 }
@@ -447,7 +447,7 @@ func BadExpr() lyn.Node {
 import (
 	"context"
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 func App(ctx context.Context) lyn.Node { _ = ctx; return <div/> }
 `)

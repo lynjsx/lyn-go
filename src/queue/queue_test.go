@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/cache"
-	"github.com/lyn-framework/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/queue"
 )
 
 // Failing cache store for overflow error tests

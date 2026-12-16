@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 func TestRenderErrorPageHTMLAndJSON(t *testing.T) {

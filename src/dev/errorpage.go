@@ -11,7 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 // RenderErrorPage renders a dark-mode `.lyn`-mapped dev error page (or JSON when client expects JSON).

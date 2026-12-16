@@ -3,7 +3,7 @@ package components
 import (
 	"math"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Pagination renders an interactive page navigation bar with Prev/Next and item range summary.

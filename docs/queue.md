@@ -1,7 +1,7 @@
 # `src/queue`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/queue"
+import "github.com/lynjsx/lyn-go/src/queue"
 ```
 
 Typed background job queue with Sync, Memory, and SQL Database (`_lyn_jobs` / `_lyn_failed_jobs`) drivers, priority ordering, unique-key deduplication, retries with exponential backoff, dead-letter tracking, oversized payload cache offloading, opt-in live job progress tracking, queue stats, and concurrent workers.

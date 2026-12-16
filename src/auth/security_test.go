@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
 )
 
 // Finding 1: an OAuth state cookie signed with the same secret (APP_KEY) must never authenticate.

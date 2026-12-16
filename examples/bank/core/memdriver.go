@@ -14,7 +14,7 @@ import (
 )
 
 // memDriver is a zero-dependency in-memory database/sql/driver ("meridian_mem")
-// that supports the SQL subset emitted by github.com/lyn-framework/lyn-go/src/db
+// that supports the SQL subset emitted by github.com/lynjsx/lyn-go/src/db
 // (CREATE TABLE, DROP TABLE, INSERT, SELECT with WHERE/ORDER BY/LIMIT/COUNT, DELETE,
 // and sqlite_master table listing). This lets src/db, src/notify ("database" channel),
 // src/db.Migrator, and Lyn Studio's DB/Migrations explorer run cleanly with zero external deps.
@@ -69,9 +69,11 @@ type memConn struct {
 	store *memSQLStore
 }
 
-func (c *memConn) Prepare(query string) (driver.Stmt, error) { return &memStmt{conn: c, query: query}, nil }
-func (c *memConn) Close() error                              { return nil }
-func (c *memConn) Begin() (driver.Tx, error)                 { return &memTx{}, nil }
+func (c *memConn) Prepare(query string) (driver.Stmt, error) {
+	return &memStmt{conn: c, query: query}, nil
+}
+func (c *memConn) Close() error              { return nil }
+func (c *memConn) Begin() (driver.Tx, error) { return &memTx{}, nil }
 func (c *memConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
 	return &memTx{}, nil
 }

@@ -1,7 +1,7 @@
 # `src/ui`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/ui"
+import "github.com/lynjsx/lyn-go/src/ui"
 ```
 
 Semantic Z-Index stacking manager (aliases of `lyn.ZIndex*`, mirroring `Lyn\Ui\ZIndex`) plus the shareable UI Component Kit (`DataTable`, `Pagination`, `Modal`, `CrudPanel`) and `.lyn-ui.json` bundle / GitHub registry installer.
@@ -26,7 +26,7 @@ func ZIndexReset()
 
 ```go
 const BundleSchema = "lyn-ui/v1"
-const DefaultRemoteRepo = "lyn-framework/components"
+const DefaultRemoteRepo = "lynjsx/go-components"
 
 func Catalog() []CatalogEntry
 func Source(name string) (CatalogEntry, string, error)

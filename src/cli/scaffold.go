@@ -98,7 +98,7 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 	}
 
 	files := map[string]string{
-		"go.mod": fmt.Sprintf("module %s\n\ngo 1.24\n\nrequire github.com/lyn-framework/lyn-go v0.1.0\n", modName),
+		"go.mod": fmt.Sprintf("module %s\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.1.0\n", modName),
 		"lyn.json": `{
   "sources": {
     "ui": ""
@@ -110,9 +110,9 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 		"main.go": `package main
 
 import (
-	"github.com/lyn-framework/lyn-go/src/config"
-	"github.com/lyn-framework/lyn-go/src/dev"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/dev"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func main() {
@@ -133,7 +133,7 @@ input { font: inherit; padding: 6px 10px; border: 1px solid #d1d5db; border-radi
 `,
 		"ui/pages/layout.lyng": `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Layout(children lyn.Node) lyn.Node {
 	lyn.PageTitle("` + appName + `")
@@ -154,7 +154,7 @@ func Layout(children lyn.Node) lyn.Node {
 
 import (
 	"strings"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func SaveName(name string) string {
@@ -182,7 +182,7 @@ func Index() lyn.Node {
 `,
 		"ui/pages/not_found.lyng": `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func NotFound() lyn.Node {
 	lyn.PageTitle("Not found")
@@ -248,7 +248,7 @@ func ScaffoldComponent(projectDir, namePath string, island bool, opts ...Scaffol
 	if island {
 		content = fmt.Sprintf(`package %s
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func %s() lyn.Node {
 	count := lyn.State(0)
@@ -264,7 +264,7 @@ func %s() lyn.Node {
 	} else {
 		content = fmt.Sprintf(`package %s
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func %s(title string) lyn.Node {
 	return (
@@ -334,7 +334,7 @@ func ScaffoldModel(projectDir, name string, opts ...ScaffoldOptions) (string, er
 	table := strings.ToLower(name) + "s"
 	content := fmt.Sprintf(`package models
 
-import "github.com/lyn-framework/lyn-go/src/db"
+import "github.com/lynjsx/lyn-go/src/db"
 
 type %s struct {
 	ID        int64  `+"`json:\"id\"`"+`
@@ -359,7 +359,7 @@ func ScaffoldJob(projectDir, name string, opts ...ScaffoldOptions) (string, erro
 import (
 	"context"
 
-	"github.com/lyn-framework/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/queue"
 )
 
 type %s struct {
@@ -383,7 +383,7 @@ func ScaffoldWorkflow(projectDir, name string, opts ...ScaffoldOptions) (string,
 import (
 	"context"
 
-	"github.com/lyn-framework/lyn-go/src/workflow"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 type %sInput struct {
@@ -406,7 +406,7 @@ func init() {
 func ScaffoldMail(projectDir, name string, opts ...ScaffoldOptions) (string, error) {
 	content := fmt.Sprintf(`package mailers
 
-import "github.com/lyn-framework/lyn-go/src/mail"
+import "github.com/lynjsx/lyn-go/src/mail"
 
 func %s(to, subject string) *mail.Message {
 	return mail.New().
@@ -425,7 +425,7 @@ func ScaffoldSeeder(projectDir, name string, opts ...ScaffoldOptions) (string, e
 import (
 	"context"
 
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 func %s() db.Seeder {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/mail"
+	"github.com/lynjsx/lyn-go/src/mail"
 )
 
 // Regression: Subject, Reply-To, From and custom headers were written raw, allowing header injection.

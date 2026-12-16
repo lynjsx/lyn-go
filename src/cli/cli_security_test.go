@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
-	"github.com/lyn-framework/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/schedule"
 )
 
 func TestScaffoldNeverOverwritesWithoutForce(t *testing.T) {

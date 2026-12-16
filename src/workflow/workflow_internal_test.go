@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 // A stale executor whose lease was taken over cannot overwrite the run (MemoryJournal fencing).

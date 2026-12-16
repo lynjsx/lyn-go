@@ -1,7 +1,7 @@
 # `src/live`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/live"
+import "github.com/lynjsx/lyn-go/src/live"
 ```
 
 Realtime reactive subscriptions for `.lyng` components (`lyn.Live(...)` and `lyn.LiveChannel(...)`) backed by deny-by-default channel authorization, opt-in SQL read/write tracking, multiplexed cursor polling with ETag `304 Not Modified`, native SSE (`?stream=1`), and pluggable Memory, SQL Database, pure-Go RESP2 Redis, Mercure Hub, and external Push Hub transports.

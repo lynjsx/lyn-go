@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/mail"
+	"github.com/lynjsx/lyn-go/src/mail"
 )
 
 type smtpOpts struct {

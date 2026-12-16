@@ -149,7 +149,7 @@ A component with no `lyn.State` and no `onClick` ships **zero JavaScript** to th
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Index() lyn.Node {
 	lyn.PageTitle("Hello Lyn")
@@ -174,7 +174,7 @@ func Index() lyn.Node {
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Counter() lyn.Node {
 	count := lyn.State(0)
@@ -202,7 +202,7 @@ Use `onInput={(e) => name = e.target.value}` for keystroke-by-keystroke updates 
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Greeter() lyn.Node {
 	name := lyn.State("")
@@ -233,7 +233,7 @@ package pages
 
 import (
 	"fmt"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func PriceCalc() lyn.Node {
@@ -286,7 +286,7 @@ package pages
 
 import (
 	"strings"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func Todos() lyn.Node {
@@ -330,7 +330,7 @@ Put reusable components in `ui/components/` and call them using JSX tags `<compo
 ```go
 package components
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Badge(label string, color string) lyn.Node {
 	return <span style={"padding:2px 8px;border-radius:99px;color:#fff;background:" + color}>{label}</span>
@@ -342,7 +342,7 @@ func Badge(label string, color string) lyn.Node {
 package pages
 
 import (
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 	"hello-lyn/ui/components"
 )
 
@@ -366,7 +366,7 @@ Any `Layout(children lyn.Node)` inside `ui/pages/` automatically wraps all pages
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Layout(children lyn.Node) lyn.Node {
 	lyn.PageHead(`<link rel="stylesheet" href="/app.css" />`)
@@ -385,7 +385,7 @@ func Layout(children lyn.Node) lyn.Node {
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func NotFound() lyn.Node {
 	lyn.PageTitle("404 Not Found")
@@ -441,7 +441,7 @@ label := fmt.Sprintf("Total: $%s", lyn.FormatNumber(total, 2))
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func FilesPage() lyn.Node {
 	// 1. Auto-fetch JSON on mount (use _ to skip slots you don't need)
@@ -482,9 +482,9 @@ Turn any SSR query or channel into live-updating state with **one line** — `li
 import (
 	"context"
 	"net/http"
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
-	"github.com/lyn-framework/lyn-go/src/live"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/live"
 )
 
 app.Live = live.Default // importing src/live also installs lyn.LiveTracker (per-request read tracking)
@@ -543,7 +543,7 @@ Use a Go doc comment `//lyn:route /path/{param}`. Parameter types (`string`, `in
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 //lyn:route /products/{id}
 func Product(id int) lyn.Node {
@@ -566,7 +566,7 @@ func Product(id int) lyn.Node {
 ```go
 package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Search() lyn.Node {
 	// Read ?q=tea&page=2&debug=true on the server
@@ -610,7 +610,7 @@ package lib
 import (
 	"context"
 	"net/http"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func SetTheme(ctx context.Context, theme string) string {
@@ -647,7 +647,7 @@ package pages
 import (
 	"strings"
 	"sync"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 var (
@@ -807,7 +807,7 @@ curl -X POST http://127.0.0.1:8080/api/v1/upload -F "file=@./photo.png"
 
 ## 7. Full-Stack Backend Batteries (Tiny Copy-Paste Recipes)
 
-Every package lives under `github.com/lyn-framework/lyn-go/src/<pkg>` with **zero external Go dependencies**.
+Every package lives under `github.com/lynjsx/lyn-go/src/<pkg>` with **zero external Go dependencies**.
 
 ### 7.1 Config & `.env` (`src/config`)
 
@@ -820,7 +820,7 @@ APP_DEBUG=true
 
 **File:** `main.go`
 ```go
-import "github.com/lyn-framework/lyn-go/src/config"
+import "github.com/lynjsx/lyn-go/src/config"
 
 _ = config.LoadEnv(".env")
 name  := config.Env("APP_NAME", "Lyn App")
@@ -838,7 +838,7 @@ cur := config.String("billing.currency", "USD")
 
 **Struct tags:**
 ```go
-import "github.com/lyn-framework/lyn-go/src/validate"
+import "github.com/lynjsx/lyn-go/src/validate"
 
 type Signup struct {
 	Email    string `json:"email"    validate:"required|email|max:120"`
@@ -874,7 +874,7 @@ Validation fails closed:
 
 **1. Hash & verify passwords (PBKDF2-SHA256):**
 ```go
-import "github.com/lyn-framework/lyn-go/src/auth"
+import "github.com/lynjsx/lyn-go/src/auth"
 
 hash, _ := auth.HashPassword("s3cr3t!")
 ok := auth.VerifyPassword("s3cr3t!", hash) // true
@@ -991,7 +991,7 @@ func ApproveWire(ctx context.Context, wireID string) (string, error) { ... }
 Works with any Go `database/sql` driver (SQLite, Postgres, MySQL):
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/db"
+import "github.com/lynjsx/lyn-go/src/db"
 
 conn, err := db.Connect("sqlite3", "file:app.db") // auto-registered as db.Default()
 
@@ -1043,7 +1043,7 @@ Good to know:
 ### 7.6 Caching & Tags (`src/cache`)
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/cache"
+import "github.com/lynjsx/lyn-go/src/cache"
 
 // 1. Cache-aside Remember[T] (default in-memory store works out of the box)
 rates, err := cache.Remember(ctx, "fx:rates", 5*time.Minute, func(ctx context.Context) (map[string]float64, error) {
@@ -1068,7 +1068,7 @@ mem.FlushTag("branch") // clears every key tagged "branch"
 ### 7.7 File Storage & Signed Temporary URLs (`src/storage`)
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/storage"
+import "github.com/lynjsx/lyn-go/src/storage"
 
 // 1. Configure Local disk (or storage.NewS3Disk for S3/R2/MinIO)
 disk := storage.NewLocalDisk("./uploads", "/files")
@@ -1102,7 +1102,7 @@ func DownloadFile(ctx context.Context, folder string, name string) (*lyn.Respons
 ### 7.8 Background Jobs & Worker Pool (`src/queue`)
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/queue"
+import "github.com/lynjsx/lyn-go/src/queue"
 
 // 1. Define a typed job struct
 type SendInvoiceJob struct {
@@ -1139,7 +1139,7 @@ The database driver delivers **at least once**: a job is reserved (with a visibi
 ### 7.9 Cron Task Scheduler (`src/schedule`)
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/schedule"
+import "github.com/lynjsx/lyn-go/src/schedule"
 
 schedule.Default.Call("nightly-interest", func(ctx context.Context) error {
 	log.Println("Accruing daily savings interest...")
@@ -1167,7 +1167,7 @@ for name, err := range schedule.Default.Errors() {
 Steps are journaled — if the server crashes or suspends on `Sleep` / `AwaitEvent`, already-completed steps replay from the journal without running twice!
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/workflow"
+import "github.com/lynjsx/lyn-go/src/workflow"
 
 type WireInput struct { WireID string }
 type Approval  struct { Approved bool; By string }
@@ -1217,7 +1217,7 @@ Render a normal `.lyng` component straight into an HTML MIME email!
 ```go
 package components
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func ReceiptEmail(customer string, total string) lyn.Node {
 	return (
@@ -1231,7 +1231,7 @@ func ReceiptEmail(customer string, total string) lyn.Node {
 
 **Send immediately or queue in background:**
 ```go
-import "github.com/lyn-framework/lyn-go/src/mail"
+import "github.com/lynjsx/lyn-go/src/mail"
 
 // Development: mail.Use(mail.NewLogMailer()) or mail.NewMemoryMailer()
 // Production:  SMTP, Resend, Postmark, or Mailgun (all zero external deps!)
@@ -1257,7 +1257,7 @@ err := mail.New().
 Send one notification across `"mail"`, `"database"`, `"webhook"`, and `"broadcast"` at the same time:
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/notify"
+import "github.com/lynjsx/lyn-go/src/notify"
 
 err := notify.Send(ctx,
 	notify.Recipient{
@@ -1284,7 +1284,7 @@ Webhooks only reach public addresses: loopback, private, link-local and CGNAT ta
 Decouple side effects (audit logs, emails, cache flushes) from your core business logic:
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/events"
+import "github.com/lynjsx/lyn-go/src/events"
 
 type TransferPosted struct {
 	From   string
@@ -1310,7 +1310,7 @@ events.Default.DispatchAsync(ctx, TransferPosted{From: "Alice", To: "Bob", Amoun
 
 **Server (`main.go`):**
 ```go
-import "github.com/lyn-framework/lyn-go/src/broadcast"
+import "github.com/lynjsx/lyn-go/src/broadcast"
 
 // Authorize private channels
 broadcast.Default.Auth = func(r *http.Request, channel string) bool {
@@ -1337,7 +1337,7 @@ es.onmessage = (e) => console.log("Live event:", JSON.parse(e.data));
 ### 7.15 OpenTelemetry Tracing (`src/trace`)
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/trace"
+import "github.com/lynjsx/lyn-go/src/trace"
 
 // Configure once in main.go (pass nil exporter for Studio-only local traces)
 trace.Configure("acme-bank", nil) // or trace.NewOTLPExporter("http://localhost:4318/v1/traces", "acme-bank", nil)
@@ -1366,7 +1366,7 @@ func ChargeCard(ctx context.Context, userID string, cents int) (map[string]any, 
 In `main.go`, call `service.BootFromEnv(app.Server)` (and attach `service.Default.HopMiddleware()` for `X-Lyn-Hops` loop protection). In monolith mode it is a no-op; in split mode it automatically forwards `billing` RPCs across replicas with round-robin + failover:
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/service"
+import "github.com/lynjsx/lyn-go/src/service"
 
 if err := service.BootFromEnv(app.Server); err != nil {
 	log.Fatal(err) // e.g. an isolated worker without INTERNAL_SERVICE_KEY
@@ -1457,9 +1457,9 @@ package main
 import (
 	"testing"
 
-	"github.com/lyn-framework/lyn-go/lyn"
-	"github.com/lyn-framework/lyn-go/src/auth"
-	"github.com/lyn-framework/lyn-go/src/lyntest"
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/lyntest"
 )
 
 func TestAppFlows(t *testing.T) {

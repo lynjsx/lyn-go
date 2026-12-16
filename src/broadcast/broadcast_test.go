@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/src/broadcast"
 )
 
 type nonFlusherRW struct {

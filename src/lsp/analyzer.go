@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/lyn-framework/lyn-go/src/compiler"
+	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 // Position represents a 0-based LSP text document position (UTF-16 code units).
@@ -760,7 +760,7 @@ func (a *Analyzer) Complete(uri, text string, line, character int) []CompletionI
 	items = append(items, CompletionItem{
 		Label:      "lyn",
 		Kind:       completionKindModule,
-		Detail:     "github.com/lyn-framework/lyn-go/lyn — reactive state, live, call, page, and UI helpers",
+		Detail:     "github.com/lynjsx/lyn-go/lyn — reactive state, live, call, page, and UI helpers",
 		InsertText: "lyn.",
 	})
 

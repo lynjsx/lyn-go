@@ -1,6 +1,6 @@
 package ui
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 // Semantic Z-Index manager aliases mirroring phpeir's Lyn\Ui\ZIndex.
 

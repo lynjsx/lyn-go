@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 // SymbolLookup resolves cross-file components, server functions, browser helpers, and struct JSON field tags.

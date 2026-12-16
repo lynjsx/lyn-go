@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 // ServeRuntimeAsset serves `/_lyn/lyn.js` (and `?part=nav|hmr|call|live`) from the embedded dist files.

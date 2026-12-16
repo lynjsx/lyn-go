@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	lynrt "github.com/lyn-framework/lyn-go/src/runtime"
+	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
 func writeFile(t *testing.T, root, rel, content string) {
@@ -29,7 +29,7 @@ func TestServiceDirectiveAndProjectDiscovery(t *testing.T) {
 
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 //lyn:service billing
@@ -89,7 +89,7 @@ func Score(amount int) int {
 
 import (
 	"demo/ui/fraud"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func Index() lyn.Node {
@@ -124,7 +124,7 @@ func TestLiveAndLiveChannelCompilation(t *testing.T) {
 
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func ListOrders() []string {
@@ -240,7 +240,7 @@ type Item struct {
 import (
 	"demo/core"
 	"demo/ui/lib"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func Index() lyn.Node {
@@ -285,22 +285,22 @@ func TestLiveErrors(t *testing.T) {
 	}{
 		{
 			name: "nested live",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { if ok { x := lyn.Live(1); _ = x }; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { if ok { x := lyn.Live(1); _ = x }; return <div/> }",
 			want: "top level",
 		},
 		{
 			name: "nested live channel",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { if ok { x := lyn.LiveChannel(\"ch\", 1); _ = x }; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { if ok { x := lyn.LiveChannel(\"ch\", 1); _ = x }; return <div/> }",
 			want: "top level",
 		},
 		{
 			name: "mutate live state",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.Live(1); x = 2; return <div>{x}</div> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.Live(1); x = 2; return <div>{x}</div> }",
 			want: "only be modified inside an event handler",
 		},
 		{
 			name: "live collides with call trigger",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { _, _, _, _, goRun := lyn.Call(\"/a\"); goRun := lyn.Live(1); return <div>{goRun}</div> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { _, _, _, _, goRun := lyn.Call(\"/a\"); goRun := lyn.Live(1); return <div>{goRun}</div> }",
 			want: "collides with call trigger",
 		},
 	}
@@ -317,7 +317,7 @@ func TestLiveErrors(t *testing.T) {
 func TestCallCompilationAndRuntimeAlignment(t *testing.T) {
 	src := `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func LoadUser(id string) string {
 	return "user:" + id
@@ -418,72 +418,72 @@ func TestCallErrors(t *testing.T) {
 	}{
 		{
 			name: "nested call",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { if ok { a, b := lyn.Call(\"/x\"); _, _ = a, b }; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { if ok { a, b := lyn.Call(\"/x\"); _, _ = a, b }; return <div/> }",
 			want: "top level",
 		},
 		{
 			name: "too few lhs",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a := lyn.Call(\"/x\"); return <div>{a}</div> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a := lyn.Call(\"/x\"); return <div>{a}</div> }",
 			want: "2 to 6",
 		},
 		{
 			name: "too many lhs",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a, b, c, d, e, f, g := lyn.Call(\"/x\"); _, _, _, _, _, _, _ = a, b, c, d, e, f, g; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a, b, c, d, e, f, g := lyn.Call(\"/x\"); _, _, _, _, _, _, _ = a, b, c, d, e, f, g; return <div/> }",
 			want: "2 to 6",
 		},
 		{
 			name: "no args",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(); _, _ = a, b; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(); _, _ = a, b; return <div/> }",
 			want: "first argument",
 		},
 		{
 			name: "non-ident lhs",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C(arr []any) lyn.Node { arr[0], b := lyn.Call(\"/x\"); _ = b; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C(arr []any) lyn.Node { arr[0], b := lyn.Call(\"/x\"); _ = b; return <div/> }",
 			want: "identifiers",
 		},
 		{
 			name: "all blank lhs",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { _, _ = lyn.Call(\"/x\"); return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { _, _ = lyn.Call(\"/x\"); return <div/> }",
 			want: "at least one non-blank",
 		},
 		{
 			name: "param collision",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C(data string) lyn.Node { data, status := lyn.Call(\"/x\"); _, _ = data, status; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C(data string) lyn.Node { data, status := lyn.Call(\"/x\"); _, _ = data, status; return <div/> }",
 			want: "collides with component parameter",
 		},
 		{
 			name: "duplicate lhs var",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a, a := lyn.Call(\"/x\"); _ = a; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a, a := lyn.Call(\"/x\"); _ = a; return <div/> }",
 			want: "duplicate call variable",
 		},
 		{
 			name: "non-call option",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(\"/x\", 123); _, _ = a, b; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(\"/x\", 123); _, _ = a, b; return <div/> }",
 			want: "options must be",
 		},
 		{
 			name: "unknown option",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(\"/x\", UnknownOpt(1)); _, _ = a, b; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(\"/x\", UnknownOpt(1)); _, _ = a, b; return <div/> }",
 			want: "unsupported option",
 		},
 		{
 			name: "http opt on callback",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(func() any { return nil }, lyn.CallMethod(\"POST\")); _, _ = a, b; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a, b := lyn.Call(func() any { return nil }, lyn.CallMethod(\"POST\")); _, _ = a, b; return <div/> }",
 			want: "not a callback",
 		},
 		{
 			name: "reassign trigger top-level",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { _, _, _, _, run := lyn.Call(\"/x\"); run = func(...any) {}; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { _, _, _, _, run := lyn.Call(\"/x\"); run = func(...any) {}; return <div/> }",
 			want: "cannot be reassigned",
 		},
 		{
 			name: "reassign trigger in block",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { _, _, _, _, run := lyn.Call(\"/x\"); if ok { run = func(...any) {} }; return <div/> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C(ok bool) lyn.Node { _, _, _, _, run := lyn.Call(\"/x\"); if ok { run = func(...any) {} }; return <div/> }",
 			want: "cannot be reassigned",
 		},
 		{
 			name: "call trigger in render expr",
-			src:  "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { a, _, _, _, run := lyn.Call(\"/x\"); return <div>{a} {run()}</div> }",
+			src:  "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { a, _, _, _, run := lyn.Call(\"/x\"); return <div>{a} {run()}</div> }",
 			want: "only be called inside an event handler",
 		},
 	}
@@ -497,7 +497,7 @@ func TestCallErrors(t *testing.T) {
 	}
 
 	// Direct EmitCallCallback edge cases (expression-bodied arrow + non-func + syntax error + local handler inside callback)
-	unit, _ := ParseUnit("cb.lyng", "p", "package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); bump := func() { x++ }; return <div/> }")
+	unit, _ := ParseUnit("cb.lyng", "p", "package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); bump := func() { x++ }; return <div/> }")
 	ctx := &ClientCompileContext{
 		Unit:           unit,
 		Comp:           unit.Components[0],
@@ -524,7 +524,7 @@ func TestReactivePageEffectsAndShallowNavigate(t *testing.T) {
 	// 1. Reactive PageTitle (branched), PageHead (guarded), PageRedirect, PagePath, and shallow Navigate
 	src := `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Demo(site string) lyn.Node {
 	tab := lyn.State("home")
@@ -597,7 +597,7 @@ func Demo(site string) lyn.Node {
 
 	// 2. Pure static page with PageTitle/PageHead/PagePath ships ZERO JS
 	staticSrc := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func StaticPage() lyn.Node {
 	lyn.PageTitle("Static")
 	lyn.PageHead("<meta name=\"x\" content=\"1\">")
@@ -620,13 +620,13 @@ func StaticPage() lyn.Node {
 		src  string
 		want string
 	}{
-		{"package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PagePath(1)}</p> }", "takes no arguments"},
-		{"package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PageHead(x)}</p> }", "component body or an event handler"},
-		{"package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { return <button onClick={() => lyn.PageHead()}>x</button> }", "takes 1 argument"},
-		{"package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PageTitle(x)}</p> }", "component body or an event handler"},
-		{"package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { return <button onClick={() => lyn.PageTitle()}>x</button> }", "takes 1 argument"},
-		{"package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PageRedirect(x)}</p> }", "component body or an event handler"},
-		{"package p\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc C() lyn.Node { return <button onClick={() => lyn.PageRedirect()}>x</button> }", "takes a URL"},
+		{"package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PagePath(1)}</p> }", "takes no arguments"},
+		{"package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PageHead(x)}</p> }", "component body or an event handler"},
+		{"package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { return <button onClick={() => lyn.PageHead()}>x</button> }", "takes 1 argument"},
+		{"package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PageTitle(x)}</p> }", "component body or an event handler"},
+		{"package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { return <button onClick={() => lyn.PageTitle()}>x</button> }", "takes 1 argument"},
+		{"package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { x := lyn.State(0); return <p>{x} {lyn.PageRedirect(x)}</p> }", "component body or an event handler"},
+		{"package p\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc C() lyn.Node { return <button onClick={() => lyn.PageRedirect()}>x</button> }", "takes a URL"},
 	}
 	for _, tc := range errCases {
 		if _, err := CompileSingleFile("pe.lyng", "p", tc.src); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -650,7 +650,7 @@ func StaticPage() lyn.Node {
 func TestTransitiveLocalHandlersAndCycles(t *testing.T) {
 	src := `package pages
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func SaveCount(n int) int { return n }
 
@@ -725,7 +725,7 @@ func TestFeedback1F102CrossFileReactiveChildModal(t *testing.T) {
 	writeFile(t, dir, "go.mod", "module bank\n\ngo 1.24\n")
 	writeFile(t, dir, "ui/components/modal.lyng", `package components
 
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 
 func Modal(triggerLabel string, title string, bodyText string) lyn.Node {
 	open := lyn.State(false)
@@ -747,7 +747,7 @@ func Modal(triggerLabel string, title string, bodyText string) lyn.Node {
 
 import (
 	"bank/ui/components"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func PreviewTransferRiskRPC(amount int) int {
@@ -808,7 +808,7 @@ type BankUser struct { Role string `+"`json:\"wrong_from_test\"`"+` }
 
 import (
 	"bank/core"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func Index(initial core.BankUser) lyn.Node {
@@ -846,7 +846,7 @@ func Index(initial core.BankUser) lyn.Node {
 func TestFeedback1F104StaticMapLoopVarCapture(t *testing.T) {
 	// 1. Static lyn.Map capturing loop variable in element onClick -> CompileError!
 	bad1 := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 type User struct { Email string }
 func SignIn(email string) {}
 func Login(users []User) lyn.Node {
@@ -879,7 +879,7 @@ func Login(users []User) lyn.Node {
 
 	// 2. Static lyn.MapIndexed capturing index variable -> CompileError!
 	bad2 := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Pick(i int) {}
 func List(items []string) lyn.Node {
 	return (
@@ -895,7 +895,7 @@ func List(items []string) lyn.Node {
 
 	// 3. Static lyn.Map at top-level component return -> CompileError!
 	bad3 := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Pick(s string) {}
 func TopMap(items []string) lyn.Node {
 	return lyn.Map(items, func(item string) lyn.Node {
@@ -909,7 +909,7 @@ func TopMap(items []string) lyn.Node {
 
 	// 4. Static lyn.Map passing handler prop to child component -> CompileError!
 	bad4 := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Pick(s string) {}
 func Btn(onClick lyn.Handler) lyn.Node { return <button onClick={onClick}>Go</button> }
 func Parent(items []string) lyn.Node {
@@ -926,7 +926,7 @@ func Parent(items []string) lyn.Node {
 
 	// 5. Reactive lyn.State list with lyn.Map -> succeeds cleanly!
 	goodReactive := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 type User struct { Email string }
 func SignIn(email string) {}
 func Login(users []User) lyn.Node {
@@ -946,7 +946,7 @@ func Login(users []User) lyn.Node {
 
 	// 6. Static lyn.Map where handler shadows loop var or does not capture it -> succeeds!
 	goodNoCapture := `package pages
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func Ping() {}
 func List(items []string) lyn.Node {
 	return (
@@ -990,7 +990,7 @@ import (
 	"time"
 
 	"bank/core"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 type LocalReq struct {
@@ -1076,7 +1076,7 @@ func RemoteSave(n int) int { return n }
 
 import (
 	"demo/ui/lib"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func Complex(items []int) lyn.Node {
@@ -1114,7 +1114,7 @@ func Complex(items []int) lyn.Node {
 
 	// 2. resolveLocalHandler + localHandlerCallsAsync + EmitPageEffectTree + EmitCallCallback + emitNavigateCall edge cases
 	unit, _ := ParseUnit("edge.lyng", "p", `package p
-import "github.com/lyn-framework/lyn-go/lyn"
+import "github.com/lynjsx/lyn-go/lyn"
 func C() lyn.Node {
 	x := lyn.State(0)
 	return <div/>

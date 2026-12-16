@@ -1,7 +1,7 @@
 # `src/events`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/events"
+import "github.com/lynjsx/lyn-go/src/events"
 ```
 
 Type-safe generic in-process domain event bus supporting sync dispatch, async goroutine dispatch, and test fakes.

@@ -1,7 +1,7 @@
 # `src/broadcast`
 
 ```go
-import "github.com/lyn-framework/lyn-go/src/broadcast"
+import "github.com/lynjsx/lyn-go/src/broadcast"
 ```
 
 Real-time pub/sub channels over zero-dependency RFC 6455 WebSockets (`/_lyn/ws`) and Server-Sent Events (`/_lyn/events`) with channel authorization.

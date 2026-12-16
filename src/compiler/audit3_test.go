@@ -14,7 +14,7 @@ import (
 // Regression tests for the feedback #3 compiler audit (Go statements in browser code, derived
 // values, static types, browser components, endpoints, crash safety).
 
-const a3Header = "package demo\n\nimport (\n\t\"errors\"\n\t\"slices\"\n\t\"strconv\"\n\t\"github.com/lyn-framework/lyn-go/lyn\"\n)\n\nvar _ = errors.New\nvar _ = strconv.Itoa\nvar _ = slices.Sort[[]int]\n\n"
+const a3Header = "package demo\n\nimport (\n\t\"errors\"\n\t\"slices\"\n\t\"strconv\"\n\t\"github.com/lynjsx/lyn-go/lyn\"\n)\n\nvar _ = errors.New\nvar _ = strconv.Itoa\nvar _ = slices.Sort[[]int]\n\n"
 
 // a3Compile compiles src (a .lyng file body after a3Header) and returns the joined production JS.
 func a3Compile(t *testing.T, body string) (string, *CompiledFile, error) {
@@ -608,7 +608,7 @@ import (
 	"bank3/core"
 	c2 "bank3/core"
 
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 //lyn:route /
@@ -679,7 +679,7 @@ func TestAudit3LiveTrackingContext(t *testing.T) {
 
 import (
 	"context"
-	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 func ListOrders(ctx context.Context) []string { return nil }
@@ -1108,7 +1108,7 @@ func Demo(items []string, onPick lyn.Handler) lyn.Node {
 }
 
 func TestAudit3DirectComponentCall(t *testing.T) {
-	u, err := ParseUnit("d.lyng", "demo", "package demo\nimport \"github.com/lyn-framework/lyn-go/lyn\"\nfunc Card() lyn.Node { return <div/> }\n")
+	u, err := ParseUnit("d.lyng", "demo", "package demo\nimport \"github.com/lynjsx/lyn-go/lyn\"\nfunc Card() lyn.Node { return <div/> }\n")
 	if err != nil {
 		t.Fatal(err)
 	}

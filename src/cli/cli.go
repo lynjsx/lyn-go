@@ -16,12 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lyn-framework/lyn-go/src/dev"
-	"github.com/lyn-framework/lyn-go/src/lsp"
-	"github.com/lyn-framework/lyn-go/src/queue"
-	"github.com/lyn-framework/lyn-go/src/schedule"
-	"github.com/lyn-framework/lyn-go/src/service"
-	"github.com/lyn-framework/lyn-go/src/ui"
+	"github.com/lynjsx/lyn-go/src/dev"
+	"github.com/lynjsx/lyn-go/src/lsp"
+	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/src/ui"
 )
 
 var (
