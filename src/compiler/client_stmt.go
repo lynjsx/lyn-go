@@ -1,0 +1,981 @@
+package compiler
+
+import (
+	"fmt"
+	"go/ast"
+	"strings"
+)
+
+// jsReserved are JS reserved words (and globals that can't be rebound) that are valid Go identifiers.
+var jsReserved = map[string]bool{
+	"arguments": true, "await": true, "catch": true, "class": true, "debugger": true, "delete": true, "do": true,
+	"enum": true, "eval": true, "export": true, "extends": true, "finally": true, "function": true, "implements": true,
+	"in": true, "instanceof": true, "let": true, "new": true, "null": true, "private": true, "protected": true,
+	"public": true, "static": true, "super": true, "this": true, "throw": true, "try": true, "typeof": true,
+	"undefined": true, "void": true, "while": true, "with": true, "yield": true, "NaN": true, "Infinity": true,
+}
+
+// typeAsyncFunc marks a local func value that calls the server (calls to it are awaited).
+const typeAsyncFunc = "func async"
+
+// jsName is the JS identifier used for a Go local variable.
+func jsName(name string) string {
+	if jsReserved[name] {
+		return name + "$"
+	}
+	return name
+}
+
+// stdlibTwoValue maps Go stdlib functions returning (T, error) to __pe.go helpers returning [value, err].
+var stdlibTwoValue = map[string]string{
+	"strconv.Atoi":       "strconv_Atoi2",
+	"strconv.ParseInt":   "strconv_ParseInt2",
+	"strconv.ParseFloat": "strconv_ParseFloat2",
+	"strconv.ParseBool":  "strconv_ParseBool2",
+}
+
+func (c *ClientCompileContext) declare(name, typ string) {
+	c.localVars[name] = true
+	if c.localTypes == nil {
+		c.localTypes = make(map[string]string)
+	}
+	c.localTypes[name] = typ
+	if c.blockDecl == nil {
+		c.blockDecl = make(map[string]bool)
+	}
+	c.blockDecl[name] = true
+}
+
+// absorb merges the bookkeeping of a nested scope back into c.
+func (c *ClientCompileContext) absorb(sub *ClientCompileContext) {
+	if sub.NeedAsync {
+		c.NeedAsync = true
+	}
+	c.SiteCounter = sub.SiteCounter
+}
+
+// emitBlock compiles statements in a nested block scope.
+func (c *ClientCompileContext) emitBlock(stmts []cNode) (string, error) {
+	sub := c.cloneScope(c.Mode)
+	sub.NeedAsync = false
+	out, err := sub.emitStmts(stmts)
+	c.absorb(sub)
+	return out, err
+}
+
+func (c *ClientCompileContext) emitStmts(stmts []cNode) (string, error) {
+	var parts []string
+	for _, st := range stmts {
+		s, err := c.emitStmt(st)
+		if err != nil {
+			return "", err
+		}
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " "), nil
+}
+
+func (c *ClientCompileContext) emitStmt(st cNode) (string, error) {
+	switch n := st.(type) {
+	case *cReturn:
+		if n.Value == nil {
+			return c.mark(n.Offset) + "return;", nil
+		}
+		v, err := c.emitNode(n.Value, false)
+		if err != nil {
+			return "", err
+		}
+		return c.mark(n.Offset) + "return " + v + ";", nil
+	case *cDebugger:
+		if c.EmitSourceMarks {
+			return "\x01debugger\x02", nil
+		}
+		return "", nil
+	case *cBranch:
+		return c.mark(n.Offset) + n.Kind + ";", nil
+	case *cIf:
+		sub := c
+		if n.Init != nil {
+			sub = c.cloneScope(c.Mode)
+			sub.NeedAsync = false
+		}
+		initJS := ""
+		if n.Init != nil {
+			s, err := sub.emitStmt(n.Init)
+			if err != nil {
+				return "", err
+			}
+			initJS = s
+		}
+		cond, err := sub.emitNode(n.Cond, false)
+		if err != nil {
+			return "", err
+		}
+		thenJS, err := sub.emitBlock(n.Then)
+		if err != nil {
+			return "", err
+		}
+		out := fmt.Sprintf("%sif(__pe.go.bool(%s)){%s}", c.mark(n.Offset), cond, thenJS)
+		if len(n.Else) > 0 {
+			elseJS, err := sub.emitBlock(n.Else)
+			if err != nil {
+				return "", err
+			}
+			out += "else{" + elseJS + "}"
+		}
+		if n.Init != nil {
+			c.absorb(sub)
+			out = "{" + initJS + " " + out + "}"
+		}
+		return out, nil
+	case *cFor:
+		sub := c.cloneScope(c.Mode)
+		sub.NeedAsync = false
+		var initJS, condJS, postJS string
+		var err error
+		if n.Init != nil {
+			initJS, err = sub.emitNode(n.Init, false)
+			if err != nil {
+				return "", err
+			}
+		}
+		if n.Cond != nil {
+			condJS, err = sub.emitNode(n.Cond, false)
+			if err != nil {
+				return "", err
+			}
+		}
+		if n.Post != nil {
+			postJS, err = sub.emitNode(n.Post, false)
+			if err != nil {
+				return "", err
+			}
+		}
+		bodyJS, err := sub.emitBlock(n.Body)
+		if err != nil {
+			return "", err
+		}
+		c.absorb(sub)
+		return fmt.Sprintf("%sfor(%s;%s;%s){%s}", c.mark(n.Offset), initJS, condJS, postJS, bodyJS), nil
+	case *cForRange:
+		iterJS, err := c.emitNode(n.Iter, false)
+		if err != nil {
+			return "", err
+		}
+		iterType := c.typeOf(n.Iter)
+		kName := n.Key
+		vName := n.Val
+		if kName == "" || kName == "_" {
+			kName = "_k"
+		}
+		sub := c.cloneScope(c.Mode)
+		sub.NeedAsync = false
+		sub.declare(kName, typeKey(iterType))
+		if vName != "" && vName != "_" {
+			sub.declare(vName, typeRangeValue(iterType))
+		}
+		sub.blockDecl = map[string]bool{}
+		bodyJS, err := sub.emitStmts(n.Body)
+		if err != nil {
+			return "", err
+		}
+		c.absorb(sub)
+		if vName == "" || vName == "_" {
+			return fmt.Sprintf("%sfor(const [%s] of __pe.go.entries(%s)){%s}", c.mark(n.Offset), jsName(kName), iterJS, bodyJS), nil
+		}
+		return fmt.Sprintf("%sfor(const [%s,%s] of __pe.go.entries(%s)){%s}", c.mark(n.Offset), jsName(kName), jsName(vName), iterJS, bodyJS), nil
+	case *cSwitch:
+		return c.emitSwitch(n)
+	case *cMultiAssign:
+		s, err := c.emitMultiAssign(n)
+		if err != nil {
+			return "", err
+		}
+		return c.mark(n.Offset) + s, nil
+	case *cVarDecl:
+		s, err := c.emitVarDecl(n)
+		if err != nil {
+			return "", err
+		}
+		return c.mark(n.Offset) + s, nil
+	default:
+		exprJS, err := c.emitNode(st, false)
+		if err != nil {
+			return "", err
+		}
+		return c.mark(nodeOffset(st)) + exprJS + ";", nil
+	}
+}
+
+// emitSwitch compiles a Go switch into a JS `switch(true)` whose cases test Go equality (no fallthrough).
+func (c *ClientCompileContext) emitSwitch(n *cSwitch) (string, error) {
+	sub := c.cloneScope(c.Mode)
+	sub.NeedAsync = false
+	var b strings.Builder
+	b.WriteString(c.mark(n.Offset) + "{")
+	if n.Init != nil {
+		s, err := sub.emitStmt(n.Init)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(s + " ")
+	}
+	tagVar := ""
+	if n.Tag != nil {
+		tagJS, err := sub.emitNode(n.Tag, false)
+		if err != nil {
+			return "", err
+		}
+		tagVar = fmt.Sprintf("__sw%d", n.Offset)
+		b.WriteString(fmt.Sprintf("const %s=%s; ", tagVar, tagJS))
+	}
+	b.WriteString("switch(true){")
+	for _, cs := range n.Cases {
+		if cs.Default {
+			b.WriteString("default:")
+		} else {
+			conds := make([]string, len(cs.Exprs))
+			for i, e := range cs.Exprs {
+				ej, err := sub.emitNode(e, false)
+				if err != nil {
+					return "", err
+				}
+				if tagVar != "" {
+					conds[i] = fmt.Sprintf("__pe.go.eq(%s,%s)", tagVar, ej)
+				} else {
+					conds[i] = "__pe.go.bool(" + ej + ")"
+				}
+			}
+			b.WriteString("case " + strings.Join(conds, "||") + ":")
+		}
+		body, err := sub.emitBlock(cs.Body)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString("{" + body + " break;}")
+	}
+	b.WriteString("}}")
+	c.absorb(sub)
+	return b.String(), nil
+}
+
+// emitVarDecl compiles `var x T [= v]` / `const x = v` (zero values follow Go).
+func (c *ClientCompileContext) emitVarDecl(n *cVarDecl) (string, error) {
+	declType := ""
+	if n.Type != "" {
+		declType = c.canonHere(n.Type)
+	}
+	kw := "let"
+	if n.Const {
+		kw = "const"
+	}
+	if len(n.Values) == 1 && len(n.Names) > 1 {
+		return c.emitMultiAssign(&cMultiAssign{Op: ":=", Targets: identNodes(n.Names, n.Offset), Values: n.Values, Offset: n.Offset})
+	}
+	vals := make([]string, len(n.Names))
+	types := make([]string, len(n.Names))
+	for i := range n.Names {
+		t := declType
+		if i < len(n.Values) {
+			v, err := c.emitNode(n.Values[i], false)
+			if err != nil {
+				return "", err
+			}
+			vals[i] = v
+			if t == "" {
+				t = defaultType(c.typeOf(n.Values[i]))
+			}
+		} else {
+			vals[i] = c.zeroJS(t, 0)
+		}
+		types[i] = t
+	}
+	parts := make([]string, 0, len(n.Names))
+	for i, name := range n.Names {
+		if name == "_" {
+			parts = append(parts, vals[i]+";")
+			continue
+		}
+		c.declare(name, types[i])
+		parts = append(parts, fmt.Sprintf("%s %s = %s;", kw, jsName(name), vals[i]))
+	}
+	return strings.Join(parts, " "), nil
+}
+
+func identNodes(names []string, off int) []cNode {
+	out := make([]cNode, len(names))
+	for i, n := range names {
+		out[i] = &cIdent{Name: n, Offset: off}
+	}
+	return out
+}
+
+// multiTargets prepares the left-hand side of a tuple assignment: JS lvalues ("" for `_`), a `let` prelude for
+// names := declares, and a function recording the declared names' types.
+func (c *ClientCompileContext) multiTargets(n *cMultiAssign, types []string) ([]string, string, error) {
+	lvals := make([]string, len(n.Targets))
+	var fresh []string
+	for i, t := range n.Targets {
+		if id, ok := t.(*cIdent); ok && id.Name == "_" {
+			continue
+		}
+		if n.Op == ":=" {
+			id := t.(*cIdent)
+			if !c.blockDecl[id.Name] || !c.localVars[id.Name] {
+				fresh = append(fresh, id.Name)
+			}
+			typ := ""
+			if i < len(types) {
+				typ = defaultType(types[i])
+			}
+			c.declare(id.Name, typ)
+			lvals[i] = jsName(id.Name)
+			continue
+		}
+		lv, err := c.emitNode(t, true)
+		if err != nil {
+			return nil, "", err
+		}
+		lvals[i] = lv
+	}
+	prelude := ""
+	if len(fresh) > 0 {
+		names := make([]string, len(fresh))
+		for i, f := range fresh {
+			names[i] = jsName(f)
+		}
+		prelude = "let " + strings.Join(names, ",") + "; "
+	}
+	return lvals, prelude, nil
+}
+
+// emitMultiAssign compiles Go tuple assignments: parallel `a, b = b, a`, two-value RPC calls with Go-style
+// errors (`res, err := Save(x)`), stdlib (value, error) helpers and comma-ok map reads (`v, ok := m[k]`).
+func (c *ClientCompileContext) emitMultiAssign(n *cMultiAssign) (string, error) {
+	errAt := func(msg string, sug ...string) error {
+		return NewError(c.Unit.File, c.Unit.Original, n.Offset, msg, sug...)
+	}
+	if len(n.Values) == len(n.Targets) {
+		vals := make([]string, len(n.Values))
+		types := make([]string, len(n.Values))
+		for i, v := range n.Values {
+			if call, ok := v.(*cCall); ok && c.Mode == ModeHandler {
+				if fn := c.resolveUserFunc(call); fn != nil {
+					if rs := funcResultTypes(fn); len(rs) > 1 {
+						return "", errAt(fmt.Sprintf("%s() returns %d values; assign them on their own line (`a, err := %s(...)`)", fn.Name, len(rs), fn.Name))
+					}
+				}
+			}
+			js, err := c.emitNode(v, false)
+			if err != nil {
+				return "", err
+			}
+			vals[i] = js
+			types[i] = c.typeOf(v)
+		}
+		lvals, prelude, err := c.multiTargets(n, types)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s[%s] = [%s];", prelude, strings.Join(lvals, ","), strings.Join(vals, ",")), nil
+	}
+
+	rhs := n.Values[0]
+	switch v := rhs.(type) {
+	case *cIndex:
+		if len(n.Targets) != 2 {
+			return "", errAt(fmt.Sprintf("assignment mismatch: %d variables but a map index yields 2 values", len(n.Targets)))
+		}
+		objJS, err := c.emitNode(v.Obj, false)
+		if err != nil {
+			return "", err
+		}
+		keyJS, err := c.emitNode(v.Key, false)
+		if err != nil {
+			return "", err
+		}
+		objType := c.typeOf(v.Obj)
+		zero := c.inferMapZero(v.Obj)
+		if zero == "" {
+			zero = c.zeroJS(typeElem(objType), 0)
+		}
+		lvals, prelude, err := c.multiTargets(n, []string{typeElem(objType), "bool"})
+		if err != nil {
+			return "", err
+		}
+		m, k, ok := fmt.Sprintf("__m%d", n.Offset), fmt.Sprintf("__k%d", n.Offset), fmt.Sprintf("__ok%d", n.Offset)
+		var b strings.Builder
+		b.WriteString(prelude)
+		b.WriteString(fmt.Sprintf("{const %s=%s,%s=%s,%s=__pe.go.has(%s,%s);", m, objJS, k, keyJS, ok, m, k))
+		if lvals[0] != "" {
+			b.WriteString(fmt.Sprintf("%s=%s?%s[%s]:%s;", lvals[0], ok, m, k, zero))
+		}
+		if lvals[1] != "" {
+			b.WriteString(fmt.Sprintf("%s=%s;", lvals[1], ok))
+		}
+		b.WriteString("}")
+		return b.String(), nil
+	case *cCall:
+		q := qualName(v.Callee)
+		if helper, ok := stdlibTwoValue[q]; ok && !c.localVars[strings.Split(q, ".")[0]] {
+			if len(n.Targets) != 2 {
+				return "", errAt(fmt.Sprintf("assignment mismatch: %d variables but %s returns 2 values", len(n.Targets), q))
+			}
+			args, err := c.emitArgs(v.Args)
+			if err != nil {
+				return "", err
+			}
+			lvals, prelude, err := c.multiTargets(n, []string{stdlibResultTypes[q], "error"})
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s[%s] = __pe.go.%s(%s);", prelude, strings.Join(lvals, ","), helper, strings.Join(args, ",")), nil
+		}
+		fn := c.resolveUserFunc(v)
+		if fn == nil {
+			return "", errAt("multi-value assignment from this call is not supported in browser code",
+				"Browser code supports `res, err := ServerFunc(...)`, `n, err := strconv.Atoi(s)` and `v, ok := m[key]`.")
+		}
+		rs := funcResultTypes(fn)
+		if len(rs) != len(n.Targets) {
+			return "", errAt(fmt.Sprintf("assignment mismatch: %d variables but %s() returns %d values", len(n.Targets), fn.Name, len(rs)))
+		}
+		if c.Mode != ModeHandler {
+			return "", errAt(fmt.Sprintf("%s() returns %d values; multi-value calls are only supported in event handlers", fn.Name, len(rs)))
+		}
+		callJS, err := c.emitNode(v, false)
+		if err != nil {
+			return "", err
+		}
+		lvals, prelude, err := c.multiTargets(n, rs)
+		if err != nil {
+			return "", err
+		}
+		if rs[len(rs)-1] != "error" {
+			return fmt.Sprintf("%s[%s] = %s;", prelude, strings.Join(lvals, ","), callJS), nil
+		}
+		if len(rs) != 2 {
+			return "", errAt(fmt.Sprintf("%s() returns %d values; browser code supports (value, error) results", fn.Name, len(rs)))
+		}
+		x := fmt.Sprintf("__x%d", n.Offset)
+		var ok, bad strings.Builder
+		if lvals[0] != "" {
+			ok.WriteString(fmt.Sprintf("%s=%s;", lvals[0], callJS))
+			bad.WriteString(fmt.Sprintf("%s=%s;", lvals[0], c.zeroJS(rs[0], 0)))
+		} else {
+			ok.WriteString(callJS + ";")
+		}
+		if lvals[1] != "" {
+			ok.WriteString(lvals[1] + "=null;")
+			bad.WriteString(fmt.Sprintf("%s=__pe.go.err(%s);", lvals[1], x))
+		}
+		return fmt.Sprintf("%stry{%s}catch(%s){%s}", prelude, ok.String(), x, bad.String()), nil
+	}
+	return "", errAt("multi-value assignment from this expression is not supported in browser code")
+}
+
+func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, error) {
+	switch n := node.(type) {
+	case *cLit:
+		if n.Kind == "str" {
+			return goStringToJS(n.Raw), nil
+		}
+		if n.Kind == "num" && len(n.Raw) > 1 && n.Raw[0] == '0' && n.Raw[1] >= '0' && n.Raw[1] <= '9' {
+			// Go octal literal 0755 -> JS 0o755
+			return "0o" + strings.TrimLeft(n.Raw, "0"), nil
+		}
+		return n.Raw, nil
+
+	case *cIdent:
+		return c.emitIdent(n, isLValue)
+
+	case *cUnary:
+		x, err := c.emitNode(n.X, false)
+		if err != nil {
+			return "", err
+		}
+		if n.Op == "await" {
+			c.NeedAsync = true
+			return "(await " + x + ")", nil
+		}
+		if n.Op == "!" {
+			return "(!__pe.go.bool(" + x + "))", nil
+		}
+		return "(" + n.Op + x + ")", nil
+
+	case *cBinary:
+		l, err := c.emitNode(n.Left, false)
+		if err != nil {
+			return "", err
+		}
+		r, err := c.emitNode(n.Right, false)
+		if err != nil {
+			return "", err
+		}
+		if op, ok := c.int64Op(n.Op, n.Left, n.Right); ok {
+			if strings.HasPrefix(op, "cmp") {
+				return fmt.Sprintf("(__pe.go.i64cmp(%s,%s) %s 0)", l, r, n.Op), nil
+			}
+			return fmt.Sprintf("__pe.go.i64(%q,%s,%s)", op, l, r), nil
+		}
+		switch n.Op {
+		case "==":
+			return fmt.Sprintf("__pe.go.eq(%s,%s)", l, r), nil
+		case "!=":
+			return fmt.Sprintf("(!__pe.go.eq(%s,%s))", l, r), nil
+		case "+":
+			return fmt.Sprintf("__pe.go.add(%s,%s)", l, r), nil
+		case "&&":
+			return fmt.Sprintf("(__pe.go.bool(%s)&&__pe.go.bool(%s))", l, r), nil
+		case "||":
+			return fmt.Sprintf("(__pe.go.bool(%s)||__pe.go.bool(%s))", l, r), nil
+		case "/":
+			if c.isIntDivision(n.Left, n.Right) {
+				return fmt.Sprintf("__pe.go.idiv(%s,%s)", l, r), nil
+			}
+		}
+		return fmt.Sprintf("(%s %s %s)", l, n.Op, r), nil
+
+	case *cTernary:
+		cond, err := c.emitNode(n.Cond, false)
+		if err != nil {
+			return "", err
+		}
+		th, err := c.emitNode(n.Then, false)
+		if err != nil {
+			return "", err
+		}
+		el, err := c.emitNode(n.Else, false)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(__pe.go.bool(%s)?(%s):(%s))", cond, th, el), nil
+
+	case *cMember:
+		obj, err := c.emitNode(n.Obj, false)
+		if err != nil {
+			return "", err
+		}
+		prop := c.mapFieldProp(n.Obj, n.Prop)
+		if !isJSIdent(prop) {
+			return obj + "[" + jsonKey(prop) + "]", nil
+		}
+		return obj + "." + prop, nil
+
+	case *cIndex:
+		obj, err := c.emitNode(n.Obj, false)
+		if err != nil {
+			return "", err
+		}
+		key, err := c.emitNode(n.Key, false)
+		if err != nil {
+			return "", err
+		}
+		objType := c.typeOf(n.Obj)
+		if !isLValue && strings.TrimPrefix(objType, "*") == "string" {
+			return fmt.Sprintf("__pe.go.byteAt(%s,%s)", obj, key), nil
+		}
+		access := fmt.Sprintf("%s[%s]", obj, key)
+		if !isLValue {
+			zero := c.inferMapZero(n.Obj)
+			if zero == "" && strings.HasPrefix(objType, "map[") {
+				if z := c.zeroJS(typeElem(objType), 0); z != "null" {
+					zero = z
+				}
+			}
+			if zero != "" {
+				return fmt.Sprintf("(%s??%s)", access, zero), nil
+			}
+		}
+		return access, nil
+
+	case *cSlice:
+		obj, err := c.emitNode(n.Obj, false)
+		if err != nil {
+			return "", err
+		}
+		low := "0"
+		if n.Low != nil {
+			low, err = c.emitNode(n.Low, false)
+			if err != nil {
+				return "", err
+			}
+		}
+		high := ""
+		if n.High != nil {
+			high, err = c.emitNode(n.High, false)
+			if err != nil {
+				return "", err
+			}
+		}
+		if strings.TrimPrefix(c.typeOf(n.Obj), "*") == "string" {
+			if high == "" {
+				return fmt.Sprintf("__pe.go.strSlice(%s,%s)", obj, low), nil
+			}
+			return fmt.Sprintf("__pe.go.strSlice(%s,%s,%s)", obj, low, high), nil
+		}
+		if high != "" {
+			return fmt.Sprintf("(%s).slice(%s,%s)", obj, low, high), nil
+		}
+		return fmt.Sprintf("(%s).slice(%s)", obj, low), nil
+
+	case *cArrayLit:
+		elems := make([]string, len(n.Elems))
+		for i, e := range n.Elems {
+			s, err := c.emitNode(e, false)
+			if err != nil {
+				return "", err
+			}
+			elems[i] = s
+		}
+		return "[" + strings.Join(elems, ",") + "]", nil
+
+	case *cObjectLit:
+		parts := make([]string, len(n.Pairs))
+		given := make(map[string]bool, len(n.Pairs))
+		structType := ""
+		if n.TypeName != "" {
+			structType = c.canonHere(n.TypeName)
+		}
+		for i, kv := range n.Pairs {
+			v, err := c.emitNode(kv.Val, false)
+			if err != nil {
+				return "", err
+			}
+			if kv.KeyEx != nil {
+				k, err := c.emitNode(kv.KeyEx, false)
+				if err != nil {
+					return "", err
+				}
+				parts[i] = fmt.Sprintf("[%s]:%s", k, v)
+				continue
+			}
+			key := kv.Key
+			if structType != "" {
+				if f := c.structFieldOf(structType, key, 0); f != nil && f.JSON != "" {
+					key = f.JSON
+				}
+			}
+			parts[i] = fmt.Sprintf("%s:%s", jsonKey(key), v)
+			given[key] = true
+		}
+		// Go composite literals zero the fields they omit: T{} must still have T's JSON shape.
+		if st := c.lookupStruct(structType); st != nil && n.MapType == "" {
+			for _, name := range st.Order {
+				if f := st.Fields[name]; f.JSON != "" && !f.Embedded && !given[f.JSON] && !given[name] {
+					parts = append(parts, fmt.Sprintf("%s:%s", jsonKey(f.JSON), c.zeroJS(f.Type, 1)))
+				}
+			}
+		}
+		return "{" + strings.Join(parts, ",") + "}", nil
+
+	case *cAssign:
+		valType := c.typeOf(n.Value)
+		val, err := c.emitNode(n.Value, false)
+		if err != nil {
+			return "", err
+		}
+		if n.Op == ":=" {
+			id, ok := n.Target.(*cIdent)
+			if !ok {
+				return "", fmt.Errorf("':=' target must be an identifier")
+			}
+			if id.Name == "_" {
+				return val, nil
+			}
+			redecl := c.blockDecl[id.Name] && c.localVars[id.Name]
+			if _, isFn := n.Value.(*cFunc); isFn && strings.HasPrefix(val, "async ") {
+				valType = typeAsyncFunc
+			}
+			c.declare(id.Name, defaultType(valType))
+			if redecl {
+				return fmt.Sprintf("%s = %s", jsName(id.Name), val), nil
+			}
+			return fmt.Sprintf("let %s = %s", jsName(id.Name), val), nil
+		}
+		if id, ok := n.Target.(*cIdent); ok && id.Name == "_" {
+			return val, nil
+		}
+		target, err := c.emitNode(n.Target, true)
+		if err != nil {
+			return "", err
+		}
+		if len(n.Op) == 2 && n.Op[1] == '=' {
+			if op, ok := c.int64Op(n.Op[:1], n.Target, n.Value); ok {
+				return fmt.Sprintf("%s = __pe.go.i64(%q,%s,%s)", target, op, target, val), nil
+			}
+		}
+		switch n.Op {
+		case "+=":
+			return fmt.Sprintf("%s = __pe.go.add(%s,%s)", target, target, val), nil
+		case "/=":
+			if c.isIntDivision(n.Target, n.Value) {
+				return fmt.Sprintf("%s = __pe.go.idiv(%s,%s)", target, target, val), nil
+			}
+		}
+		return fmt.Sprintf("%s %s %s", target, n.Op, val), nil
+
+	case *cIncDec:
+		target, err := c.emitNode(n.Target, true)
+		if err != nil {
+			return "", err
+		}
+		if op, ok := c.int64Op(n.Op[:1], n.Target, nil); ok {
+			return fmt.Sprintf("%s = __pe.go.i64(%q,%s,1)", target, op, target), nil
+		}
+		return target + n.Op, nil
+
+	case *cFunc:
+		return c.emitFuncLit(n, nil)
+
+	case *cCall:
+		return c.emitCall(n)
+
+	case *cJSXRef:
+		if c.Unit == nil || c.Unit.Extracted == nil {
+			return "null", nil
+		}
+		elem := c.Unit.Extracted.Trees[n.ID]
+		if elem == nil {
+			return "null", nil
+		}
+		return c.EmitBrowserJSX(elem)
+
+	default:
+		return "", fmt.Errorf("unsupported expression node %T", node)
+	}
+}
+
+// emitFuncLit compiles a nested func literal / arrow; hints give canonical types for untyped params.
+func (c *ClientCompileContext) emitFuncLit(n *cFunc, hints []string) (string, error) {
+	sub := c.cloneScope(c.Mode)
+	sub.NeedAsync = n.Async
+	if c.Mode == ModeHandler && c.nestedFuncCtx != "" {
+		sub.nestedFunc = c.nestedFuncCtx
+	}
+	sub.nestedFuncCtx = ""
+	sub.blockDecl = map[string]bool{}
+	params := make([]string, len(n.Params))
+	for i, p := range n.Params {
+		t := ""
+		if i < len(n.ParamTypes) && n.ParamTypes[i] != "" {
+			t = c.canonHere(n.ParamTypes[i])
+		} else if i < len(hints) {
+			t = hints[i]
+		}
+		if p != "" && p != "_" {
+			sub.declare(p, t)
+			params[i] = jsName(p)
+		} else {
+			params[i] = fmt.Sprintf("_%d", i)
+		}
+	}
+	var body string
+	if n.Expr != nil {
+		e, err := sub.emitNode(n.Expr, false)
+		if err != nil {
+			return "", err
+		}
+		body = "(" + e + ")"
+	} else {
+		stmts, err := sub.emitStmts(n.Body)
+		if err != nil {
+			return "", err
+		}
+		body = "{" + stmts + "}"
+	}
+	c.SiteCounter = sub.SiteCounter
+	prefix := ""
+	if sub.NeedAsync {
+		prefix = "async "
+	}
+	return fmt.Sprintf("%s(%s)=>%s", prefix, strings.Join(params, ","), body), nil
+}
+
+// isIntDivision reports whether `l / r` divides two integers (Go truncates toward zero).
+// int64Op returns the __pe.go.i64 operator for arithmetic (or "cmp" for an ordering comparison)
+// on int64/uint64 operands, whose values may exceed JavaScript's 2^53 exact-integer range.
+// Other integer types use plain JS numbers.
+func (c *ClientCompileContext) int64Op(op string, l, r cNode) (string, bool) {
+	lt := c.typeOf(l)
+	rt := lt
+	if r != nil {
+		rt = c.typeOf(r)
+	}
+	is64 := func(t string) bool { return t == "int64" || t == "uint64" }
+	if !is64(lt) && !is64(rt) {
+		return "", false
+	}
+	// the other operand must be an integer too (or an untyped constant)
+	if !isIntType(lt) || !isIntType(rt) {
+		return "", false
+	}
+	switch op {
+	case "+", "-", "*", "/", "%":
+		if lt == "uint64" || rt == "uint64" {
+			return op + "u", true
+		}
+		return op, true
+	case "<", "<=", ">", ">=":
+		return "cmp", true
+	}
+	return "", false
+}
+
+func (c *ClientCompileContext) isIntDivision(l, r cNode) bool {
+	lt, rt := c.typeOf(l), c.typeOf(r)
+	return isIntType(lt) && isIntType(rt)
+}
+
+func isJSIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !(isIdentPart(ch) || ch == '$') || (i == 0 && ch >= '0' && ch <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// mapFieldProp maps a Go struct field access to the JSON key the browser data uses, by the static type of obj.
+func (c *ClientCompileContext) mapFieldProp(obj cNode, prop string) string {
+	if pkg, ok := obj.(*cIdent); ok && c.isPackageName(pkg.Name) {
+		return prop
+	}
+	ot := c.typeOf(obj)
+	if ot == typeDOM {
+		return prop
+	}
+	if f := c.structFieldOf(ot, prop, 0); f != nil {
+		if f.JSON != "" {
+			return f.JSON
+		}
+		return prop
+	}
+	if ot == "" && ast.IsExported(prop) {
+		if fb := c.fallbackField(prop); fb != "" {
+			return fb
+		}
+	}
+	return prop
+}
+
+// fallbackField maps a Go field name of a value with unknown static type when every known struct agrees on
+// its JSON key.
+func (c *ClientCompileContext) fallbackField(prop string) string {
+	if ff, ok := c.Symbols.(fieldFallbacker); ok && c.Symbols != nil {
+		return ff.FallbackField(prop)
+	}
+	if c.Unit == nil {
+		return ""
+	}
+	found := ""
+	for _, st := range c.Unit.Structs {
+		f := st.Fields[prop]
+		if f == nil || f.JSON == "" || f.Embedded {
+			continue
+		}
+		if found != "" && found != f.JSON {
+			return ""
+		}
+		found = f.JSON
+	}
+	return found
+}
+
+func (c *ClientCompileContext) emitIdent(n *cIdent, isLValue bool) (string, error) {
+	name := n.Name
+	if c.localVars[name] {
+		return jsName(name), nil
+	}
+	if jsBrowserGlobals[name] {
+		return name, nil
+	}
+	if c.Comp != nil {
+		if _, isState := c.Comp.StateMap[name]; isState {
+			return "__s." + name, nil
+		}
+		if _, isDerived := c.Comp.Derived[name]; isDerived {
+			if isLValue {
+				return "", NewError(c.Unit.File, c.Unit.Original, n.Offset,
+					fmt.Sprintf("cannot assign to %q in browser code: it is computed from state when the component renders", name),
+					"Make it a lyn.State(...) to change it from an event handler.")
+			}
+			return c.derivedExpr(name, n.Offset)
+		}
+		if off, ok := c.Comp.ReactiveParams[name]; ok {
+			_ = off
+			return "", NewError(c.Unit.File, c.Unit.Original, n.Offset,
+				fmt.Sprintf("parameter %q is reassigned depending on state, so browser code can't use it", name),
+				"Copy it into a new local (e.g. `size := "+name+"`) and change that instead.")
+		}
+		if c.Comp.Dependents[name] {
+			return "", NewError(c.Unit.File, c.Unit.Original, n.Offset,
+				fmt.Sprintf("variable %q depends on state in a non-reactive way (loop or reassignment) and cannot be used in browser code", name),
+				"Use a single top-level assignment so Lyn can recompute it in the browser.")
+		}
+		if c.Comp.Locals[name] {
+			if !c.browserDef && c.isNodeLocal(name) {
+				return "", NewError(c.Unit.File, c.Unit.Original, n.Offset,
+					fmt.Sprintf("%q is server-rendered markup (lyn.Node), so it can't be re-rendered by browser code", name),
+					"Keep it outside reactive markup and toggle visibility instead (e.g. hidden={!open} or a reactive class).")
+			}
+			c.CapturedLocals[name] = true
+			return "__p." + name, nil
+		}
+	}
+	return name, nil
+}
+
+// isNodeLocal reports whether a captured component local or parameter holds server-rendered markup.
+func (c *ClientCompileContext) isNodeLocal(name string) bool {
+	for _, p := range c.Comp.Params {
+		if p.Name == name {
+			return p.IsNode
+		}
+	}
+	if d := c.Comp.LocalDecls[name]; d != nil && strings.HasPrefix(strings.TrimSpace(d.Src), "__lyn_jsx(") {
+		return true
+	}
+	return isNodeType(c.componentLocalType(name))
+}
+
+// derivedExpr references a reactive local: through the component's memoised derive function when one is
+// being built (see derive.go), else by inlining its single initialiser.
+func (c *ClientCompileContext) derivedExpr(name string, offset int) (string, error) {
+	if c.deriveRef != nil {
+		if c.usedDerived != nil {
+			c.usedDerived[name] = true
+		}
+		return c.deriveRef(name), nil
+	}
+	src := c.Comp.Derived[name]
+	if src == "" {
+		return "", NewError(c.Unit.File, c.Unit.Original, offset,
+			fmt.Sprintf("variable %q is computed from state by statements this context can't re-run in the browser", name))
+	}
+	exprJS, err := c.EmitRenderExpr(src, offset)
+	if err != nil {
+		return "", err
+	}
+	return "(" + exprJS + ")", nil
+}
+
+func (c *ClientCompileContext) inferMapZero(obj cNode) string {
+	id, ok := obj.(*cIdent)
+	if !ok || c.Comp == nil || c.localVars[id.Name] {
+		return ""
+	}
+	if sv, ok := c.Comp.StateMap[id.Name]; ok && sv.MapValueZeroJS != "" {
+		return sv.MapValueZeroJS
+	}
+	if z, ok := c.Comp.LocalMapZero[id.Name]; ok {
+		return z
+	}
+	return ""
+}

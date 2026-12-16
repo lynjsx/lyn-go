@@ -1,0 +1,241 @@
+package components
+
+import (
+	"context"
+	"math"
+	"slices"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func GetApplianceQuote(ctx context.Context, configID int, principal float64, termMonths int, downPayment float64) data.LoanQuoteResponse {
+	if _, ok := lib.RequireActiveMember(ctx); !ok {
+		return data.LoanQuoteResponse{HasQuote: false, Schedule: []data.ScheduleRow{}}
+	}
+	return data.PreviewLoanQuote(configID, principal, termMonths, downPayment)
+}
+
+func SubmitApplianceLoan(ctx context.Context, configID, applianceProductID int, principal float64, termMonths int, downPayment float64, coMakerIDs []int) data.LoanActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.LoanActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ApplyForLoan(m.ID, configID, applianceProductID, principal, termMonths, downPayment, "", coMakerIDs)
+}
+
+func SubmitApplianceDelivery(ctx context.Context, loanID int) data.LoanActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.LoanActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.MarkApplianceDelivered(m.ID, loanID)
+}
+
+func AppliancePortal(initial data.LoanPageData, appCfg data.LoanConfig, initialQuote data.LoanQuoteResponse) lyn.Node {
+	defaultProdID := 0
+	if len(initial.Appliances) > 0 {
+		defaultProdID = initial.Appliances[0].ID
+	}
+	view := lyn.State(initial)
+	selectedProdID := lyn.State(defaultProdID)
+	downPayment := lyn.State("2500")
+	termMonths := lyn.State("12")
+	selectedCoMakers := lyn.State([]int{})
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+	quote := lyn.State(initialQuote)
+
+	fallbackProd := lyn.FindOr(view.Appliances, func(a data.StoreProduct) bool { return true }, data.StoreProduct{})
+	selectedProd := lyn.FindOr(view.Appliances, func(a data.StoreProduct) bool { return a.ID == selectedProdID }, fallbackProd)
+	cashPrice := selectedProd.MemberPrice
+	financedPrincipal := math.Max(1000, cashPrice-lyn.Float(downPayment))
+	myApplianceLoans := lyn.Filter(view.MyLoans, func(l data.Loan) bool { return l.IsAppliance })
+	canStaff := initial.Member.IsEmployee || initial.Member.IsDirector
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="grid grid-2">
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Appliance Loan Configurator</h2>
+							<div class="card-sub">{appCfg.Name} · {appCfg.InterestRateAnnual}% {appCfg.InterestMethod} p.a.</div>
+						</div>
+						<a class="btn btn-sm" href="/store">Browse Store</a>
+					</div>
+
+					<form class="form-grid" onSubmit={(e) => {
+						e.preventDefault()
+						if selectedProd.ID > 0 {
+							busy = true
+							res := SubmitApplianceLoan(appCfg.ID, selectedProd.ID, financedPrincipal, lyn.Int(termMonths), lyn.Float(downPayment), selectedCoMakers)
+							busy = false
+							if !res.OK {
+								feedbackTone = "danger"
+								feedback = res.Error
+							} else {
+								selectedCoMakers = []int{}
+								feedbackTone = "success"
+								feedback = "Appliance Loan " + res.LoanNumber + " submitted!"
+								view = res.Data
+							}
+						}
+					}}>
+						<div class="field full">
+							<label for="app-prod">Select Appliance / Gadget</label>
+							<select id="app-prod" value={lyn.Str(selectedProdID)} onChange={(e) => {
+								selectedProdID = lyn.Int(e.target.value)
+								picked := lyn.FindOr(view.Appliances, func(a data.StoreProduct) bool { return a.ID == selectedProdID }, fallbackProd)
+								fin := math.Max(1000, picked.MemberPrice-lyn.Float(downPayment))
+								quote = GetApplianceQuote(appCfg.ID, fin, lyn.Int(termMonths), lyn.Float(downPayment))
+							}}>
+								{lyn.Map(view.Appliances, func(a data.StoreProduct) lyn.Node {
+									return <option key={a.ID} value={lyn.Str(a.ID)}>{a.Name} — Member ₱{lib.Fmt(a.MemberPrice)} ({a.Stock} left)</option>
+								})}
+							</select>
+						</div>
+
+						{selectedProd.ID > 0 ? (
+							<div class="field full">
+								<div class="alert alert-info">
+									<strong>{selectedProd.SKU}</strong> · Warranty: {selectedProd.WarrantyMonths} months · Member Price: <strong>₱{lib.Fmt(selectedProd.MemberPrice)}</strong> (Retail ₱{lib.Fmt(selectedProd.RetailPrice)})
+								</div>
+							</div>
+						) : nil}
+
+						<div class="field">
+							<label for="app-dp">Down Payment (₱)</label>
+							<input id="app-dp" type="number" min="0" step="500" value={downPayment} onInput={(e) => {
+								downPayment = e.target.value
+								fin := math.Max(1000, selectedProd.MemberPrice-lyn.Float(downPayment))
+								quote = GetApplianceQuote(appCfg.ID, fin, lyn.Int(termMonths), lyn.Float(downPayment))
+							}} />
+						</div>
+
+						<div class="field">
+							<label for="app-term">Installment Term (Months)</label>
+							<input id="app-term" type="number" min={appCfg.MinTermMonths} max={appCfg.MaxTermMonths} value={termMonths} onInput={(e) => {
+								termMonths = e.target.value
+								quote = GetApplianceQuote(appCfg.ID, financedPrincipal, lyn.Int(termMonths), lyn.Float(downPayment))
+							}} />
+						</div>
+
+						<div class="field full">
+							<label>Co-Maker Selection (Need {appCfg.RequiredCoMakers})</label>
+							<div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
+								{lyn.Map(view.Peers, func(p data.Member) lyn.Node {
+									return (
+										<button key={p.ID} type="button" class={slices.Contains(selectedCoMakers, p.ID) ? "btn btn-primary btn-sm" : "btn btn-sm"} onClick={() => {
+											if slices.Contains(selectedCoMakers, p.ID) {
+												selectedCoMakers = lyn.Filter(selectedCoMakers, func(id int) bool { return id != p.ID })
+											} else {
+												selectedCoMakers = append(selectedCoMakers, p.ID)
+											}
+										}}>{slices.Contains(selectedCoMakers, p.ID) ? "✓ " : "+ "}{p.Name}</button>
+									)
+								})}
+							</div>
+						</div>
+
+						<div class="field full">
+							<button class="btn btn-primary" type="submit" disabled={busy || selectedProd.ID == 0}>Apply for Appliance Loan (₱{lib.Fmt(financedPrincipal)})</button>
+						</div>
+					</form>
+				</div>
+
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">Financing Breakdown</h2>
+					</div>
+					{!quote.HasQuote ? (
+						<div class="empty-state">Calculating installment plan...</div>
+					) : (
+						<div style="display:flex; flex-direction:column; gap:12px;">
+							<div class="grid grid-2">
+								<div class="stat-card">
+									<span class="stat-label">Financed Amount</span>
+									<span class="stat-value">₱{lib.Fmt(quote.Quote.Principal)}</span>
+								</div>
+								<div class="stat-card">
+									<span class="stat-label">Monthly Amortization</span>
+									<span class="stat-value">₱{lib.Fmt(quote.Quote.MonthlyPayment)}</span>
+								</div>
+							</div>
+							<table>
+								<tbody>
+									<tr><td>Member Cash Price</td><td class="num">₱{lib.Fmt(cashPrice)}</td></tr>
+									<tr><td>Less: Down Payment</td><td class="num">-₱{lib.Fmt(lyn.Float(downPayment))}</td></tr>
+									<tr><td>Processing Fee</td><td class="num">₱{lib.Fmt(quote.Quote.ProcessingFee)}</td></tr>
+									<tr><td>Total Interest ({quote.Quote.TermMonths} mos)</td><td class="num">₱{lib.Fmt(quote.Quote.TotalInterest)}</td></tr>
+									<tr><td><strong>Total Financed Payable</strong></td><td class="num"><strong>₱{lib.Fmt(quote.Quote.TotalPayable)}</strong></td></tr>
+								</tbody>
+							</table>
+						</div>
+					)}
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<h2 class="card-title">My Appliance Loan Applications &amp; Delivery Status</h2>
+				</div>
+				{len(myApplianceLoans) == 0 ? (
+					<div class="empty-state">No appliance loans yet.</div>
+				) : (
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Loan #</th>
+									<th>Appliance</th>
+									<th class="num">Financed</th>
+									<th class="num">Monthly</th>
+									<th>Loan Status</th>
+									<th>Delivery</th>
+									<th>Action</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(myApplianceLoans, func(l data.Loan) lyn.Node {
+									return (
+										<tr key={l.ID}>
+											<td class="mono">{l.LoanNumber}</td>
+											<td>{l.ApplianceName != "" ? l.ApplianceName : l.Purpose}</td>
+											<td class="num">₱{lib.Fmt(l.Principal)}</td>
+											<td class="num">₱{lib.Fmt(l.MonthlyPayment)}</td>
+											<td><span class="badge">{l.Status}</span></td>
+											<td><span class="badge badge-info">{l.DeliveryStatus != "" ? l.DeliveryStatus : "pending"}</span></td>
+											<td>
+												{canStaff && l.DeliveryStatus == "approved_for_release" ? (
+													<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+														busy = true
+														res := SubmitApplianceDelivery(l.ID)
+														busy = false
+														if !res.OK {
+															feedbackTone = "danger"
+															feedback = res.Error
+														} else {
+															feedbackTone = "success"
+															feedback = "Appliance marked as delivered & released!"
+															view = res.Data
+														}
+													}}>Mark Delivered</button>
+												) : nil}
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				)}
+			</div>
+		</div>
+	)
+}

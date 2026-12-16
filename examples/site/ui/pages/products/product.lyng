@@ -1,0 +1,40 @@
+package products
+
+import (
+	"fmt"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+	"site/ui"
+)
+
+//lyn:route /products/{sku}
+func Product(sku string) lyn.Node {
+	if sku == "tea" {
+		lyn.PageRedirect(lyn.PageURL("Product", map[string]any{"sku": "green-tea"}))
+	}
+	product, ok := ui.Catalog()[sku]
+	if !ok {
+		lyn.PageNotFound()
+	}
+	lyn.PageTitle(product.Name)
+	qty := lyn.State(1)
+	cart := lyn.Context("cart", map[string]int{})
+	serverTotal := lyn.State(0)
+
+	return (
+		<article>
+			<h1>{product.Name}</h1>
+			<p>{product.About}</p>
+			<p>
+				<button onClick={() => qty = max(1, qty - 1)}>-</button>
+				{" "}{qty}{" "}
+				<button onClick={() => qty++}>+</button>
+				{" "}{ui.Money(product.Price)} each
+				{" "}<button class="add" onClick={() => { cart[sku] = cart[sku] + qty; serverTotal = ui.AddToCart(sku, qty) }}>Add to cart</button>
+			</p>
+			<p class="in-cart">{cart[sku] > 0 ? fmt.Sprintf("%d in your cart", cart[sku]) : ""}</p>
+			{serverTotal > 0 ? <p class="server-total">Server cart total: {serverTotal}</p> : nil}
+			<p><a href="/products">Back to products</a></p>
+		</article>
+	)
+}

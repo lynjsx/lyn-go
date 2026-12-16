@@ -1,0 +1,326 @@
+package config
+
+import (
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+var (
+	envMu      sync.RWMutex
+	loadedEnv  = map[string]string{}
+	cfgMu      sync.RWMutex
+	cfgValues  = map[string]any{}
+	secretMask = regexp.MustCompile(`(?i)(secret|pass|pwd|token|key|salt|private|dsn|credential|cert|auth|signature|cookie|session|(^|_)sk(_|$)|(^|_)pat(_|$))`)
+	varExpand  = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+	// assignLine recognises a new `KEY=value` (or upper-case `KEY=`) assignment while scanning a
+	// quoted multi-line value, without matching base64 bodies such as PEM lines ending in "=" or "==".
+	assignLine = regexp.MustCompile(`^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_.]*\s*=[^=]|[A-Z_][A-Z0-9_]*=\s*$)`)
+	// userinfoDSN matches "user:password@" credentials in non-URL DSNs (e.g. MySQL "u:p@tcp(h)/db").
+	userinfoDSN = regexp.MustCompile(`^([^:@/\s]+):([^@\s]+)@`)
+)
+
+// maskValue is shown instead of secrets in MaskedEnv.
+const maskValue = "••••••••"
+
+// LoadEnv loads one or more `.env` files into process env (without overwriting existing OS vars unless overwrite=true).
+func LoadEnv(paths ...string) error {
+	if len(paths) == 0 {
+		paths = []string{".env"}
+	}
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		parsed := ParseEnv(string(data))
+		envMu.Lock()
+		for k, v := range parsed {
+			loadedEnv[k] = v
+			if _, exists := os.LookupEnv(k); !exists {
+				_ = os.Setenv(k, v)
+			}
+		}
+		envMu.Unlock()
+	}
+	return nil
+}
+
+// ParseEnv parses `.env` text supporting `export`, single/double/multiline quotes, comments, and `${VAR:-default}` expansion.
+//
+//   - Single-quoted values are literal: no escapes and no ${VAR} expansion.
+//   - Double-quoted values may span lines. An opening quote that is never closed (or whose value
+//     would swallow a following `KEY=` line) is treated as a literal to the end of its own line,
+//     so later assignments are never lost.
+//   - ${VAR} prefers a non-empty real OS environment value (which LoadEnv never overrides), then the
+//     value from the same file, then the `:-default`.
+func ParseEnv(src string) map[string]string {
+	raw := make(map[string]string)
+	literal := make(map[string]bool)
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		val := strings.TrimSpace(line[eq+1:])
+		delete(literal, key)
+		if len(val) >= 1 && (val[0] == '"' || val[0] == '\'') {
+			q := val[0]
+			if parsed, consumed, ok := parseQuoted(val[1:], q, lines[i+1:]); ok {
+				val = parsed
+				i += consumed
+				if q == '\'' {
+					literal[key] = true
+				}
+			} else {
+				// Unterminated: keep the raw text of this line only (quote included), unexpanded.
+				val = stripInlineComment(val)
+				literal[key] = true
+			}
+		} else {
+			val = stripInlineComment(val)
+		}
+		raw[key] = val
+	}
+
+	// Resolve ${VAR:-fallback} with cycle protection
+	out := make(map[string]string, len(raw))
+	var resolve func(key string, stack map[string]bool) string
+	resolve = func(key string, stack map[string]bool) string {
+		if v, ok := out[key]; ok {
+			return v
+		}
+		val, ok := raw[key]
+		if !ok {
+			return os.Getenv(key)
+		}
+		if literal[key] {
+			out[key] = val
+			return val
+		}
+		if stack[key] {
+			return val
+		}
+		stack[key] = true
+		expanded := varExpand.ReplaceAllStringFunc(val, func(m string) string {
+			sub := varExpand.FindStringSubmatch(m)
+			ref, fallback := sub[1], sub[2]
+			// The real environment wins over the file, exactly as LoadEnv applies them.
+			if envVal, ok := os.LookupEnv(ref); ok && envVal != "" {
+				return envVal
+			}
+			if refVal := resolve(ref, stack); refVal != "" {
+				return refVal
+			}
+			return fallback
+		})
+		delete(stack, key)
+		out[key] = expanded
+		return expanded
+	}
+	for k := range raw {
+		resolve(k, map[string]bool{})
+	}
+	return out
+}
+
+func stripInlineComment(val string) string {
+	if idx := strings.Index(val, " #"); idx >= 0 {
+		return strings.TrimSpace(val[:idx])
+	}
+	return val
+}
+
+// parseQuoted reads a value opened by quote q. rest is the remainder of the first line and more
+// are the following lines. It returns the unquoted value, the number of extra lines consumed and
+// ok=false when the quote is never closed before EOF or before a line that starts a new assignment.
+func parseQuoted(rest string, q byte, more []string) (string, int, bool) {
+	var buf strings.Builder
+	consumed := 0
+	for {
+		for j := 0; j < len(rest); j++ {
+			if q == '"' && rest[j] == '\\' && j+1 < len(rest) {
+				j++
+				switch rest[j] {
+				case 'n':
+					buf.WriteByte('\n')
+				case 'r':
+					buf.WriteByte('\r')
+				case 't':
+					buf.WriteByte('\t')
+				default:
+					buf.WriteByte(rest[j])
+				}
+				continue
+			}
+			if rest[j] == q {
+				return buf.String(), consumed, true
+			}
+			buf.WriteByte(rest[j])
+		}
+		if consumed >= len(more) || assignLine.MatchString(more[consumed]) {
+			return "", 0, false
+		}
+		buf.WriteByte('\n')
+		rest = more[consumed]
+		consumed++
+	}
+}
+
+// Env returns an environment variable string or defaultVal.
+func Env(key string, defaultVal ...string) string {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		return v
+	}
+	envMu.RLock()
+	if v, ok := loadedEnv[key]; ok && v != "" {
+		envMu.RUnlock()
+		return v
+	}
+	envMu.RUnlock()
+	if len(defaultVal) > 0 {
+		return defaultVal[0]
+	}
+	return ""
+}
+
+// EnvBool parses a boolean environment variable.
+func EnvBool(key string, defaultVal bool) bool {
+	v := strings.ToLower(strings.TrimSpace(Env(key)))
+	if v == "" {
+		return defaultVal
+	}
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return defaultVal
+	}
+}
+
+// EnvInt parses an integer environment variable.
+func EnvInt(key string, defaultVal int) int {
+	v := strings.TrimSpace(Env(key))
+	if v == "" {
+		return defaultVal
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return defaultVal
+	}
+	return n
+}
+
+// MaskedEnv returns sorted loaded .env entries with sensitive values redacted for Lyn Studio.
+func MaskedEnv() map[string]string {
+	envMu.RLock()
+	defer envMu.RUnlock()
+	keys := make([]string, 0, len(loadedEnv))
+	for k := range loadedEnv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if secretMask.MatchString(k) {
+			out[k] = maskValue
+		} else {
+			out[k] = MaskCredentials(loadedEnv[k])
+		}
+	}
+	return out
+}
+
+// MaskCredentials hides the password part of URL userinfo ("postgres://app:••••••••@db/x") and
+// of "user:password@host" DSNs, leaving the rest of the value readable.
+func MaskCredentials(v string) string {
+	if strings.Contains(v, "://") {
+		if u, err := url.Parse(v); err == nil && u.User != nil {
+			if _, hasPass := u.User.Password(); hasPass {
+				scheme, rest, _ := strings.Cut(v, "://")
+				authority := rest
+				if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+					authority = rest[:end]
+				}
+				at := strings.LastIndex(authority, "@") // userinfo ends at the last '@' of the authority
+				return scheme + "://" + u.User.Username() + ":" + maskValue + rest[at:]
+			}
+		}
+		return v
+	}
+	if m := userinfoDSN.FindStringSubmatchIndex(v); m != nil {
+		return v[:m[4]] + maskValue + v[m[5]:]
+	}
+	return v
+}
+
+// Set sets a dot-notation configuration key (e.g. "app.name", "db.dsn").
+func Set(path string, val any) {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	parts := strings.Split(path, ".")
+	cur := cfgValues
+	for i := 0; i < len(parts)-1; i++ {
+		next, ok := cur[parts[i]].(map[string]any)
+		if !ok {
+			next = make(map[string]any)
+			cur[parts[i]] = next
+		}
+		cur = next
+	}
+	cur[parts[len(parts)-1]] = val
+}
+
+// Get retrieves a dot-notation configuration value or defaultVal.
+func Get(path string, defaultVal ...any) any {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	parts := strings.Split(path, ".")
+	var cur any = cfgValues
+	for _, p := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			if len(defaultVal) > 0 {
+				return defaultVal[0]
+			}
+			return nil
+		}
+		v, exists := m[p]
+		if !exists {
+			if len(defaultVal) > 0 {
+				return defaultVal[0]
+			}
+			return nil
+		}
+		cur = v
+	}
+	return cur
+}
+
+// String retrieves a string configuration value or defaultVal.
+func String(path string, defaultVal ...string) string {
+	v := Get(path)
+	if s, ok := v.(string); ok {
+		return s
+	}
+	if len(defaultVal) > 0 {
+		return defaultVal[0]
+	}
+	return ""
+}

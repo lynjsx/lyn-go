@@ -1,0 +1,542 @@
+package components
+
+import (
+	"context"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func EmployeesSaveLoanConfig(ctx context.Context, cfg data.LoanConfig) data.EmployeesActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.EmployeesActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.SaveLoanConfig(m.ID, cfg)
+}
+
+func EmployeesSaveProduct(ctx context.Context, prod data.StoreProduct) data.EmployeesActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.EmployeesActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.SaveStoreProduct(m.ID, prod)
+}
+
+func EmployeesSaveRoles(ctx context.Context, targetMemberID int, isEmployee bool, staffRole string, monthlySalary float64, isDirector bool, boardRole string) data.EmployeesActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.EmployeesActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.UpdateMemberRoles(m.ID, targetMemberID, isEmployee, staffRole, monthlySalary, isDirector, boardRole)
+}
+
+func EmployeesPortal(initial data.EmployeesPageData) lyn.Node {
+	defaultMemberID := 1
+	if len(initial.AllMembers) > 0 {
+		defaultMemberID = initial.AllMembers[0].ID
+	}
+
+	view := lyn.State(initial)
+	tab := lyn.State("loan-config")
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+
+	// Loan config editor state
+	cfgID := lyn.State(0)
+	cfgCode := lyn.State("EDU")
+	cfgName := lyn.State("")
+	cfgDesc := lyn.State("")
+	cfgRate := lyn.State("8")
+	cfgMethod := lyn.State("diminishing")
+	cfgMin := lyn.State("3000")
+	cfgMax := lyn.State("60000")
+	cfgMinT := lyn.State("3")
+	cfgMaxT := lyn.State("18")
+	cfgFee := lyn.State("1")
+	cfgCM := lyn.State("1")
+	cfgCBU := lyn.State("0.2")
+	cfgBoard := lyn.State("40000")
+	cfgAppliance := lyn.State(false)
+	cfgActive := lyn.State(true)
+
+	// Store inventory editor state
+	prodID := lyn.State(0)
+	prodSKU := lyn.State("")
+	prodName := lyn.State("")
+	prodCat := lyn.State("Groceries")
+	prodRetail := lyn.State("1000")
+	prodMember := lyn.State("900")
+	prodStock := lyn.State("20")
+	prodWarranty := lyn.State("0")
+	prodAppliance := lyn.State(false)
+	prodDesc := lyn.State("")
+
+	// Role assignment state
+	roleMemberID := lyn.State(defaultMemberID)
+	roleIsEmp := lyn.State(true)
+	roleStaff := lyn.State("teller")
+	roleSalary := lyn.State("28000")
+	roleIsDir := lyn.State(false)
+	roleBoard := lyn.State("none")
+
+	canStaff := initial.Actor.IsEmployee || initial.Actor.IsDirector
+	canAssignRoles := initial.Actor.IsDirector || initial.Actor.StaffRole == "manager"
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="tabs">
+				<button type="button" class={tab == "loan-config" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "loan-config"}>Configurable Loan Products ({len(view.LoanConfigs)})</button>
+				<button type="button" class={tab == "staff" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "staff"}>Employees &amp; Roles ({len(view.Employees)})</button>
+				<button type="button" class={tab == "inventory" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "inventory"}>Store Inventory ({len(view.StoreProducts)})</button>
+				<button type="button" class={tab == "audit" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "audit"}>Audit Trail</button>
+			</div>
+
+			{tab == "loan-config" ? (
+				<div class="grid grid-2">
+					<div class="card">
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Active Loan Configurations</h2>
+								<div class="card-sub">Click any product to customize rates, terms, co-makers &amp; thresholds</div>
+							</div>
+							<button type="button" class="btn btn-sm" onClick={() => {
+								cfgID = 0
+								cfgCode = "NEW"
+								cfgName = ""
+								cfgDesc = ""
+								cfgRate = "10"
+								cfgMethod = "diminishing"
+								cfgMin = "3000"
+								cfgMax = "50000"
+								cfgMinT = "3"
+								cfgMaxT = "12"
+								cfgFee = "1"
+								cfgCM = "1"
+								cfgCBU = "0.2"
+								cfgBoard = "30000"
+								cfgAppliance = false
+								cfgActive = true
+							}}>+ New Loan Type</button>
+						</div>
+						<div style="display:flex; flex-direction:column; gap:10px;">
+							{lyn.Map(view.LoanConfigs, func(c data.LoanConfig) lyn.Node {
+								return (
+									<div key={c.ID} class="card" style="background:var(--surface-alt); padding:12px;">
+										<div class="card-header" style="margin-bottom:6px;">
+											<div>
+												<strong>{c.Code} · {c.Name}</strong>
+												<div class="card-sub">{c.InterestRateAnnual}% {c.InterestMethod} · {c.RequiredCoMakers} co-maker(s) · Board ≥ ₱{lib.Fmt(c.BoardApprovalAbove)}</div>
+											</div>
+											<button type="button" class="btn btn-sm" onClick={() => {
+												cfgID = c.ID
+												cfgCode = c.Code
+												cfgName = c.Name
+												cfgDesc = c.Description
+												cfgRate = lyn.Str(c.InterestRateAnnual)
+												cfgMethod = c.InterestMethod
+												cfgMin = lyn.Str(c.MinAmount)
+												cfgMax = lyn.Str(c.MaxAmount)
+												cfgMinT = lyn.Str(c.MinTermMonths)
+												cfgMaxT = lyn.Str(c.MaxTermMonths)
+												cfgFee = lyn.Str(c.ProcessingFeePct)
+												cfgCM = lyn.Str(c.RequiredCoMakers)
+												cfgCBU = lyn.Str(c.MinShareCapitalRatio)
+												cfgBoard = lyn.Str(c.BoardApprovalAbove)
+												cfgAppliance = c.IsAppliance
+												cfgActive = c.Active
+											}}>Edit</button>
+										</div>
+										<div class="row-actions">
+											<span class={c.Active ? "badge badge-success" : "badge badge-danger"}>{c.Active ? "Active" : "Disabled"}</span>
+											<span class="badge">₱{lib.Fmt(c.MinAmount)}–₱{lib.Fmt(c.MaxAmount)}</span>
+											<span class="badge">{c.MinTermMonths}–{c.MaxTermMonths} mos</span>
+											{c.IsAppliance ? <span class="badge badge-info">Appliance</span> : nil}
+										</div>
+									</div>
+								)
+							})}
+						</div>
+					</div>
+
+					<div class="card">
+						<div class="card-header">
+							<h2 class="card-title">{cfgID > 0 ? "Edit Loan Configuration" : "Create Configurable Loan Product"}</h2>
+						</div>
+						{!canStaff ? (
+							<div class="alert alert-warning">Sign in as Staff or Board Director to edit loan product rules.</div>
+						) : (
+							<form class="form-grid" onSubmit={(e) => {
+								e.preventDefault()
+								busy = true
+								res := EmployeesSaveLoanConfig(data.LoanConfig{
+									ID:                   cfgID,
+									Code:                 cfgCode,
+									Name:                 cfgName,
+									Description:          cfgDesc,
+									InterestRateAnnual:   lyn.Float(cfgRate),
+									InterestMethod:       cfgMethod,
+									MinAmount:            lyn.Float(cfgMin),
+									MaxAmount:            lyn.Float(cfgMax),
+									MinTermMonths:        lyn.Int(cfgMinT),
+									MaxTermMonths:        lyn.Int(cfgMaxT),
+									ProcessingFeePct:     lyn.Float(cfgFee),
+									RequiredCoMakers:     lyn.Int(cfgCM),
+									MinShareCapitalRatio: lyn.Float(cfgCBU),
+									BoardApprovalAbove:   lyn.Float(cfgBoard),
+									IsAppliance:          cfgAppliance,
+									Active:               cfgActive,
+								})
+								busy = false
+								if !res.OK {
+									feedbackTone = "danger"
+									feedback = res.Error
+								} else {
+									feedbackTone = "success"
+									feedback = "Configurable loan product saved!"
+									cfgID = 0
+									cfgName = ""
+									cfgDesc = ""
+									view = res.Data
+								}
+							}}>
+								<div class="field">
+									<label for="lc-code">Code</label>
+									<input id="lc-code" value={cfgCode} onInput={(e) => cfgCode = e.target.value} required={true} />
+								</div>
+								<div class="field">
+									<label for="lc-name">Product Name</label>
+									<input id="lc-name" value={cfgName} onInput={(e) => cfgName = e.target.value} required={true} placeholder="Educational Assistance Loan" />
+								</div>
+								<div class="field full">
+									<label for="lc-desc">Description</label>
+									<input id="lc-desc" value={cfgDesc} onInput={(e) => cfgDesc = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-rate">Annual Interest Rate (%)</label>
+									<input id="lc-rate" type="number" step="0.25" value={cfgRate} onInput={(e) => cfgRate = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-method">Interest Method</label>
+									<select id="lc-method" value={cfgMethod} onChange={(e) => cfgMethod = e.target.value}>
+										<option value="diminishing">Diminishing Balance</option>
+										<option value="flat">Flat Rate</option>
+									</select>
+								</div>
+								<div class="field">
+									<label for="lc-min">Min Amount (₱)</label>
+									<input id="lc-min" type="number" value={cfgMin} onInput={(e) => cfgMin = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-max">Max Amount (₱)</label>
+									<input id="lc-max" type="number" value={cfgMax} onInput={(e) => cfgMax = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-mint">Min Term (mos)</label>
+									<input id="lc-mint" type="number" value={cfgMinT} onInput={(e) => cfgMinT = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-maxt">Max Term (mos)</label>
+									<input id="lc-maxt" type="number" value={cfgMaxT} onInput={(e) => cfgMaxT = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-fee">Processing Fee (%)</label>
+									<input id="lc-fee" type="number" step="0.1" value={cfgFee} onInput={(e) => cfgFee = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-cm">Required Co-Makers</label>
+									<input id="lc-cm" type="number" min="0" max="4" value={cfgCM} onInput={(e) => cfgCM = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-cbu">Min Share Capital Ratio (0–1)</label>
+									<input id="lc-cbu" type="number" step="0.05" min="0" max="1" value={cfgCBU} onInput={(e) => cfgCBU = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="lc-brd">Board Approval Above (₱)</label>
+									<input id="lc-brd" type="number" step="1000" value={cfgBoard} onInput={(e) => cfgBoard = e.target.value} />
+								</div>
+								<div class="field">
+									<label><input type="checkbox" checked={cfgAppliance} onChange={(e) => cfgAppliance = e.target.checked} /> Appliance Loan Product</label>
+								</div>
+								<div class="field">
+									<label><input type="checkbox" checked={cfgActive} onChange={(e) => cfgActive = e.target.checked} /> Product Active</label>
+								</div>
+								<div class="field full">
+									<button class="btn btn-primary" type="submit" disabled={busy}>Save Loan Configuration</button>
+								</div>
+							</form>
+						)}
+					</div>
+				</div>
+			) : (tab == "staff" ? (
+				<div class="grid grid-2">
+					<div class="card">
+						<div class="card-header">
+							<h2 class="card-title">Cooperative Employees</h2>
+						</div>
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr>
+										<th>Employee</th>
+										<th>Staff Role</th>
+										<th>Department</th>
+										<th class="num">Monthly Pay</th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.Map(view.Employees, func(emp data.Member) lyn.Node {
+										return (
+											<tr key={emp.ID}>
+												<td><strong>{emp.Name}</strong><div class="card-sub mono">{emp.MemberCode}</div></td>
+												<td><span class="badge badge-primary">{emp.StaffRole}</span></td>
+												<td>{emp.Department}</td>
+												<td class="num">₱{lib.Fmt(emp.MonthlySalary)}</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					</div>
+
+					<div class="card">
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Assign Employee &amp; Board Roles</h2>
+								<div class="card-sub">Board Directors or Manager can promote/assign staff and board seats</div>
+							</div>
+						</div>
+						{!canAssignRoles ? (
+							<div class="alert alert-warning">Only Board Directors or Coop Manager can modify staff/board appointments.</div>
+						) : (
+							<form class="form-grid" onSubmit={(e) => {
+								e.preventDefault()
+								busy = true
+								res := EmployeesSaveRoles(roleMemberID, roleIsEmp, roleStaff, lyn.Float(roleSalary), roleIsDir, roleBoard)
+								busy = false
+								if !res.OK {
+									feedbackTone = "danger"
+									feedback = res.Error
+								} else {
+									feedbackTone = "success"
+									feedback = "Member employee / board roles updated!"
+									view = res.Data
+								}
+							}}>
+								<div class="field full">
+									<label for="rl-mem">Select Active Member</label>
+									<select id="rl-mem" value={lyn.Str(roleMemberID)} onChange={(e) => roleMemberID = lyn.Int(e.target.value)}>
+										{lyn.Map(view.AllMembers, func(mem data.Member) lyn.Node {
+											return <option key={mem.ID} value={lyn.Str(mem.ID)}>{mem.Name} ({mem.MemberCode})</option>
+										})}
+									</select>
+								</div>
+								<div class="field">
+									<label><input type="checkbox" checked={roleIsEmp} onChange={(e) => roleIsEmp = e.target.checked} /> Cooperative Employee</label>
+								</div>
+								<div class="field">
+									<label for="rl-st">Staff Role</label>
+									<select id="rl-st" value={roleStaff} onChange={(e) => roleStaff = e.target.value}>
+										<option value="teller">Teller / Cashier</option>
+										<option value="loan_officer">Loan Officer</option>
+										<option value="store_clerk">Store Clerk</option>
+										<option value="accountant">Accountant / Bookkeeper</option>
+										<option value="manager">General Manager</option>
+									</select>
+								</div>
+								<div class="field full">
+									<label for="rl-sal">Monthly Salary (₱)</label>
+									<input id="rl-sal" type="number" step="500" value={roleSalary} onInput={(e) => roleSalary = e.target.value} />
+								</div>
+								<div class="field">
+									<label><input type="checkbox" checked={roleIsDir} onChange={(e) => roleIsDir = e.target.checked} /> Board of Directors Seat</label>
+								</div>
+								<div class="field">
+									<label for="rl-bd">Board Seat</label>
+									<select id="rl-bd" value={roleBoard} onChange={(e) => roleBoard = e.target.value}>
+										<option value="none">None</option>
+										<option value="director">Director</option>
+										<option value="secretary">Board Secretary</option>
+										<option value="treasurer">Board Treasurer</option>
+										<option value="vice_chair">Vice Chairperson</option>
+										<option value="chair">Chairperson</option>
+									</select>
+								</div>
+								<div class="field full">
+									<button class="btn btn-primary" type="submit" disabled={busy}>Save Role Assignment</button>
+								</div>
+							</form>
+						)}
+					</div>
+				</div>
+			) : (tab == "inventory" ? (
+				<div class="grid grid-2">
+					<div class="card">
+						<div class="card-header">
+							<h2 class="card-title">Store Catalog &amp; Stock</h2>
+						</div>
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr>
+										<th>SKU</th>
+										<th>Product</th>
+										<th class="num">Member ₱</th>
+										<th class="num">Stock</th>
+										<th></th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.Map(view.StoreProducts, func(p data.StoreProduct) lyn.Node {
+										return (
+											<tr key={p.ID}>
+												<td class="mono">{p.SKU}</td>
+												<td>{p.Name}</td>
+												<td class="num">₱{lib.Fmt(p.MemberPrice)}</td>
+												<td class="num">{p.Stock}</td>
+												<td><button type="button" class="btn btn-sm" onClick={() => {
+													prodID = p.ID
+													prodSKU = p.SKU
+													prodName = p.Name
+													prodCat = p.Category
+													prodRetail = lyn.Str(p.RetailPrice)
+													prodMember = lyn.Str(p.MemberPrice)
+													prodStock = lyn.Str(p.Stock)
+													prodWarranty = lyn.Str(p.WarrantyMonths)
+													prodAppliance = p.ApplianceEligible
+													prodDesc = p.Description
+												}}>Edit</button></td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					</div>
+
+					<div class="card">
+						<div class="card-header">
+							<h2 class="card-title">{prodID > 0 ? "Update Store Item" : "Add Store Product"}</h2>
+						</div>
+						{!canStaff ? (
+							<div class="alert alert-warning">Staff authorization required to manage store inventory.</div>
+						) : (
+							<form class="form-grid" onSubmit={(e) => {
+								e.preventDefault()
+								busy = true
+								res := EmployeesSaveProduct(data.StoreProduct{
+									ID:                prodID,
+									SKU:               prodSKU,
+									Name:              prodName,
+									Category:          prodCat,
+									RetailPrice:       lyn.Float(prodRetail),
+									MemberPrice:       lyn.Float(prodMember),
+									Stock:             lyn.Int(prodStock),
+									ApplianceEligible: prodAppliance,
+									WarrantyMonths:    lyn.Int(prodWarranty),
+									Description:       prodDesc,
+								})
+								busy = false
+								if !res.OK {
+									feedbackTone = "danger"
+									feedback = res.Error
+								} else {
+									feedbackTone = "success"
+									feedback = "Store product saved!"
+									prodID = 0
+									prodSKU = ""
+									prodName = ""
+									prodDesc = ""
+									view = res.Data
+								}
+							}}>
+								<div class="field">
+									<label for="pr-sku">SKU</label>
+									<input id="pr-sku" value={prodSKU} onInput={(e) => prodSKU = e.target.value} required={true} placeholder="GRO-SUG-02" />
+								</div>
+								<div class="field">
+									<label for="pr-cat">Category</label>
+									<select id="pr-cat" value={prodCat} onChange={(e) => prodCat = e.target.value}>
+										<option value="Groceries">Groceries</option>
+										<option value="Appliances">Appliances</option>
+										<option value="Tech & Work">Tech &amp; Work</option>
+										<option value="Home & Living">Home &amp; Living</option>
+									</select>
+								</div>
+								<div class="field full">
+									<label for="pr-name">Product Name</label>
+									<input id="pr-name" value={prodName} onInput={(e) => prodName = e.target.value} required={true} />
+								</div>
+								<div class="field">
+									<label for="pr-ret">Retail Price (₱)</label>
+									<input id="pr-ret" type="number" value={prodRetail} onInput={(e) => prodRetail = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="pr-mem">Member Price (₱)</label>
+									<input id="pr-mem" type="number" value={prodMember} onInput={(e) => prodMember = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="pr-stk">Stock Qty</label>
+									<input id="pr-stk" type="number" value={prodStock} onInput={(e) => prodStock = e.target.value} />
+								</div>
+								<div class="field">
+									<label for="pr-war">Warranty (mos)</label>
+									<input id="pr-war" type="number" value={prodWarranty} onInput={(e) => prodWarranty = e.target.value} />
+								</div>
+								<div class="field full">
+									<label><input type="checkbox" checked={prodAppliance} onChange={(e) => prodAppliance = e.target.checked} /> Eligible for Appliance Loan Financing</label>
+								</div>
+								<div class="field full">
+									<label for="pr-desc">Description</label>
+									<input id="pr-desc" value={prodDesc} onInput={(e) => prodDesc = e.target.value} />
+								</div>
+								<div class="field full">
+									<button class="btn btn-primary" type="submit" disabled={busy}>Save Store Product</button>
+								</div>
+							</form>
+						)}
+					</div>
+				</div>
+			) : (
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">Cooperative System Audit Trail</h2>
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Time</th>
+									<th>Actor</th>
+									<th>Action</th>
+									<th>Target</th>
+									<th>Detail</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.AuditLogs, func(a data.AuditLog) lyn.Node {
+									return (
+										<tr key={a.ID}>
+											<td class="mono">{strings.ReplaceAll(lyn.Substr(a.CreatedAt, 0, 16), "T", " ")}</td>
+											<td><strong>{a.ActorName}</strong></td>
+											<td><span class="badge">{a.Action}</span></td>
+											<td class="mono">{a.Target}</td>
+											<td>{a.Detail}</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			)))}
+		</div>
+	)
+}

@@ -1,0 +1,67 @@
+package components
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lyn-framework/lyn-go/src/auth"
+
+	"bank/core"
+	"bank/ui/lib"
+)
+
+// BankShell renders the persistent banking chrome with semantic Z-Index sticky header and role nav.
+func BankShell(user core.BankUser, active string, children lyn.Node) lyn.Node {
+	impEmail := ""
+	if iu := auth.Default.ImpersonatedUser(); iu != nil {
+		impEmail = iu.Email
+	}
+	isClerk := user.Role == core.RoleClerk || user.Role == core.RoleManager
+	isMgr := user.Role == core.RoleManager
+	signingOut := lyn.State(false)
+
+	return (
+		<div>
+			<header class="bank-header" style={"z-index:" + lyn.Str(lyn.ZIndex("sticky"))}>
+				<div class="bank-brand">
+					<span class="bank-brand-mark">M</span>
+					<span>Meridian Core Bank</span>
+				</div>
+				<nav class="bank-nav">
+					<a href="/" class={active == "home" ? "active" : ""}>Overview</a>
+					<a href="/accounts" class={active == "accounts" ? "active" : ""}>Customer Portal</a>
+					{isClerk ? <a href="/clerk" class={active == "clerk" ? "active" : ""}>Clerk Desk</a> : nil}
+					{isMgr ? <a href="/manager" class={active == "manager" ? "active" : ""}>Manager Console</a> : nil}
+					<a href="/api/v1/health" target="_blank">API Health</a>
+				</nav>
+				<div class="bank-user-bar">
+					<span id="live-sse-pill" class="live-pill">SSE Live</span>
+					<span class={"badge badge-" + user.Role}>{user.Role}</span>
+					<span>{user.Name}</span>
+					<button
+						type="button"
+						class="btn btn-sm btn-ghost"
+						disabled={signingOut}
+						onClick={() => {
+							signingOut = true
+							lib.SignOut()
+							lyn.Navigate("/login")
+						}}
+					>{signingOut ? "..." : "Sign Out"}</button>
+				</div>
+			</header>
+
+			{impEmail != "" ? (
+				<div class="impersonate-banner">
+					<span><strong>Supervised Impersonation Active:</strong> Viewing portal as <code>{impEmail}</code></span>
+					<button type="button" class="btn btn-sm btn-warn" onClick={() => {
+						lib.StopImpersonation()
+						lyn.Navigate("/manager")
+					}}>Stop Impersonating</button>
+				</div>
+			) : nil}
+
+			<main class="bank-main">
+				{children}
+			</main>
+		</div>
+	)
+}

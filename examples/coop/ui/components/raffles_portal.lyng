@@ -1,0 +1,317 @@
+package components
+
+import (
+	"context"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func SubmitNewRaffleCampaign(ctx context.Context, title, description, drawDate, prizesText string) data.RaffleActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.RaffleActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.CreateRaffleCampaign(m.ID, title, description, drawDate, prizesText)
+}
+
+func SubmitRaffleTickets(ctx context.Context, campaignID, targetMemberID, count int, reason string) data.RaffleActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.RaffleActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.IssueRaffleTickets(m.ID, campaignID, targetMemberID, count, reason)
+}
+
+func SubmitRaffleBulkTickets(ctx context.Context, campaignID int, amountPerTicket float64) data.RaffleActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.RaffleActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.BulkIssueSavingsTickets(m.ID, campaignID, amountPerTicket)
+}
+
+func SubmitRaffleDraw(ctx context.Context, campaignID, prizeIdx int) data.RaffleActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.RaffleActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.DrawRafflePrize(m.ID, campaignID, prizeIdx)
+}
+
+func RafflesPortal(initial data.RafflesPageData) lyn.Node {
+	defaultCampID := 1
+	if len(initial.Raffles) > 0 {
+		defaultCampID = initial.Raffles[0].ID
+	}
+	defaultTargetID := 1
+	if len(initial.ActiveMembers) > 0 {
+		defaultTargetID = initial.ActiveMembers[0].ID
+	}
+
+	view := lyn.State(initial)
+	selectedCampaignID := lyn.State(defaultCampID)
+	targetMemberID := lyn.State(defaultTargetID)
+	ticketCount := lyn.State("2")
+	ticketReason := lyn.State("Store Promo Bonus")
+	newTitle := lyn.State("")
+	newDate := lyn.State("2026-12-30")
+	newDesc := lyn.State("")
+	newPrizes := lyn.State("Grand Prize: Smart Inverter TV\n2nd Prize: ₱10,000 Savings Credit\n3rd Prize: Rice Cooker & Grocery Pack")
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+	winnerModalZ := lyn.State(0)
+	winnerTicket := lyn.State("")
+	winnerName := lyn.State("")
+	winnerPrize := lyn.State("")
+
+	bulkThreshold := 10000.0
+	actorID := initial.Actor.ID
+	canManage := initial.Actor.IsEmployee || initial.Actor.IsDirector
+	fallbackCamp := lyn.FindOr(view.Raffles, func(r data.RaffleCampaign) bool { return true }, data.RaffleCampaign{})
+	campaign := lyn.FindOr(view.Raffles, func(r data.RaffleCampaign) bool { return r.ID == selectedCampaignID }, fallbackCamp)
+	myTickets := lyn.Filter(campaign.Tickets, func(t data.RaffleTicket) bool { return t.MemberID == actorID })
+	myTicketNums := strings.Join(lyn.MapSlice(myTickets, func(t data.RaffleTicket) string { return t.TicketNo }), ", ")
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			{winnerModalZ > 0 ? (
+				<div style={"position:fixed; inset:0; background:rgba(15,23,42,0.55); display:flex; align-items:center; justify-content:center; padding:20px; z-index:" + lyn.Str(lyn.ZIndex("overlay"))}>
+					<div class="card" style={"max-width:440px; width:100%; text-align:center; padding:28px; box-shadow:0 20px 50px rgba(0,0,0,0.25); z-index:" + lyn.Str(winnerModalZ)}>
+						<div class="badge badge-success" style="margin-bottom:10px;">Official Crypto-Random Winner</div>
+						<h2 style="margin:0 0 8px;">{winnerName}</h2>
+						<div class="mono" style="font-size:1.15rem; font-weight:700; color:var(--primary); margin-bottom:10px;">Ticket {winnerTicket}</div>
+						<p class="muted" style="margin:0 0 20px;">Won <strong>{winnerPrize}</strong></p>
+						<button type="button" class="btn btn-primary" onClick={() => {
+							lyn.ZIndexRelease("modal", winnerModalZ)
+							winnerModalZ = 0
+						}}>Close Winner Banner</button>
+					</div>
+				</div>
+			) : nil}
+
+			<div class="tabs">
+				{lyn.Map(view.Raffles, func(r data.RaffleCampaign) lyn.Node {
+					return (
+						<button key={r.ID} type="button" class={campaign.ID == r.ID ? "tab-btn active" : "tab-btn"} onClick={() => selectedCampaignID = r.ID}>
+							{r.Title} ({r.Status})
+						</button>
+					)
+				})}
+			</div>
+
+			{campaign.ID > 0 ? (
+				<div style="display:flex; flex-direction:column; gap:20px;">
+					<div class="grid grid-3">
+						<div class="stat-card">
+							<span class="stat-label">Draw Date</span>
+							<span class="stat-value" style="font-size:1.25rem;">{campaign.DrawDate}</span>
+							<span class="stat-note">{campaign.Description}</span>
+						</div>
+						<div class="stat-card">
+							<span class="stat-label">Total Drum Entries</span>
+							<span class="stat-value">{len(campaign.Tickets)}</span>
+							<span class="stat-note">Unique verified raffle stubs</span>
+						</div>
+						<div class="stat-card">
+							<span class="stat-label">Your Active Stubs</span>
+							<span class="stat-value">{len(myTickets)}</span>
+							<span class="stat-note">{len(myTickets) > 0 ? myTicketNums : "No stubs yet"}</span>
+						</div>
+					</div>
+
+					<div class="card">
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Prize Tiers &amp; Live Raffle Draw</h2>
+								<div class="card-sub">Cryptographically random selection using server-side Go crypto/rand</div>
+							</div>
+							<span class={campaign.Status == "completed" ? "badge badge-success" : "badge badge-info"}>{campaign.Status}</span>
+						</div>
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr>
+										<th>Tier</th>
+										<th>Prize</th>
+										<th>Winning Ticket</th>
+										<th>Winner</th>
+										<th>Draw</th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.MapIndexed(campaign.Prizes, func(idx int, p data.RafflePrize) lyn.Node {
+										return (
+											<tr key={idx}>
+												<td><strong>{p.Tier}</strong></td>
+												<td>{p.PrizeName}</td>
+												<td class="mono">{p.WinnerTicketNo != "" ? p.WinnerTicketNo : "—"}</td>
+												<td>{p.WinnerName != "" ? <strong>{p.WinnerName}</strong> : <span class="muted">Awaiting draw</span>}</td>
+												<td>
+													{canManage && p.WinnerTicketNo == "" ? (
+														<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitRaffleDraw(campaign.ID, idx)
+															busy = false
+															if !res.OK {
+																feedbackTone = "danger"
+																feedback = res.Error
+															} else {
+																feedbackTone = "success"
+																feedback = "Winner Drawn! Ticket " + res.WinnerTicketNo + " — " + res.WinnerName + " won " + res.WinnerPrize + "!"
+																winnerTicket = res.WinnerTicketNo
+																winnerName = res.WinnerName
+																winnerPrize = res.WinnerPrize
+																winnerModalZ = lyn.ZIndexNext("modal")
+																view = res.Data
+															}
+														}}>Draw Winner</button>
+													) : (p.WinnerTicketNo != "" ? <span class="badge badge-success">Awarded</span> : nil)}
+												</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					</div>
+
+					{canManage && campaign.Status == "open" ? (
+						<div class="grid grid-2">
+							<div class="card">
+								<div class="card-header">
+									<h2 class="card-title">Issue Raffle Tickets</h2>
+									<button type="button" class="btn btn-sm" disabled={busy} onClick={() => {
+										busy = true
+										res := SubmitRaffleBulkTickets(campaign.ID, bulkThreshold)
+										busy = false
+										if !res.OK {
+											feedbackTone = "danger"
+											feedback = res.Error
+										} else {
+											feedbackTone = "success"
+											feedback = "Bulk-issued " + lyn.Str(res.TotalIssued) + " tickets based on member savings!"
+											view = res.Data
+										}
+									}}>Bulk Issue (1 per ₱{lib.Fmt(bulkThreshold)})</button>
+								</div>
+								<form class="form-grid" onSubmit={(e) => {
+									e.preventDefault()
+									busy = true
+									res := SubmitRaffleTickets(campaign.ID, targetMemberID, lyn.Int(ticketCount), ticketReason)
+									busy = false
+									if !res.OK {
+										feedbackTone = "danger"
+										feedback = res.Error
+									} else {
+										feedbackTone = "success"
+										feedback = "Issued " + lyn.Str(res.Issued) + " ticket(s)!"
+										view = res.Data
+									}
+								}}>
+									<div class="field">
+										<label for="rf-mem">Member</label>
+										<select id="rf-mem" value={lyn.Str(targetMemberID)} onChange={(e) => targetMemberID = lyn.Int(e.target.value)}>
+											{lyn.Map(view.ActiveMembers, func(am data.Member) lyn.Node {
+												return <option key={am.ID} value={lyn.Str(am.ID)}>{am.Name} ({am.MemberCode})</option>
+											})}
+										</select>
+									</div>
+									<div class="field">
+										<label for="rf-qty">Ticket Count</label>
+										<input id="rf-qty" type="number" min="1" max="25" value={ticketCount} onInput={(e) => ticketCount = e.target.value} />
+									</div>
+									<div class="field full">
+										<label for="rf-rsn">Reason</label>
+										<input id="rf-rsn" value={ticketReason} onInput={(e) => ticketReason = e.target.value} />
+									</div>
+									<div class="field full">
+										<button class="btn btn-primary" type="submit" disabled={busy}>Issue Tickets</button>
+									</div>
+								</form>
+							</div>
+
+							<div class="card">
+								<div class="card-header">
+									<h2 class="card-title">Create New Raffle Campaign</h2>
+								</div>
+								<form class="form-grid" onSubmit={(e) => {
+									e.preventDefault()
+									busy = true
+									res := SubmitNewRaffleCampaign(newTitle, newDesc, newDate, newPrizes)
+									busy = false
+									if !res.OK {
+										feedbackTone = "danger"
+										feedback = res.Error
+									} else {
+										newTitle = ""
+										newDesc = ""
+										feedbackTone = "success"
+										feedback = "New raffle campaign created!"
+										view = res.Data
+									}
+								}}>
+									<div class="field">
+										<label for="nc-title">Campaign Title</label>
+										<input id="nc-title" value={newTitle} onInput={(e) => newTitle = e.target.value} required={true} placeholder="Q1 Coop Bonanza" />
+									</div>
+									<div class="field">
+										<label for="nc-date">Draw Date</label>
+										<input id="nc-date" type="date" value={newDate} onInput={(e) => newDate = e.target.value} required={true} />
+									</div>
+									<div class="field full">
+										<label for="nc-desc">Eligibility Rule</label>
+										<input id="nc-desc" value={newDesc} onInput={(e) => newDesc = e.target.value} placeholder="1 ticket per ₱5,000 savings deposit" />
+									</div>
+									<div class="field full">
+										<label for="nc-pr">Prizes (One per line)</label>
+										<textarea id="nc-pr" rows="3" value={newPrizes} onInput={(e) => newPrizes = e.target.value}></textarea>
+									</div>
+									<div class="field full">
+										<button class="btn btn-primary" type="submit" disabled={busy}>Launch Campaign</button>
+									</div>
+								</form>
+							</div>
+						</div>
+					) : nil}
+
+					<div class="card">
+						<div class="card-header">
+							<h2 class="card-title">Issued Ticket Drum ({len(campaign.Tickets)})</h2>
+						</div>
+						<div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+							<table>
+								<thead>
+									<tr>
+										<th>Ticket #</th>
+										<th>Member</th>
+										<th>Qualification</th>
+										<th>Issued</th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.Map(campaign.Tickets, func(t data.RaffleTicket) lyn.Node {
+										return (
+											<tr key={t.ID}>
+												<td class="mono"><strong>{t.TicketNo}</strong></td>
+												<td>{t.MemberName}</td>
+												<td>{t.Reason}</td>
+												<td class="mono">{lyn.Substr(t.IssuedAt, 0, 10)}</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+			) : nil}
+		</div>
+	)
+}

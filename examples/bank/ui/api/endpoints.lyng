@@ -1,0 +1,130 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lyn-framework/lyn-go/src/auth"
+	"github.com/lyn-framework/lyn-go/src/broadcast"
+	"github.com/lyn-framework/lyn-go/src/config"
+	"github.com/lyn-framework/lyn-go/src/mail"
+	"github.com/lyn-framework/lyn-go/src/schedule"
+	"github.com/lyn-framework/lyn-go/src/trace"
+	"github.com/lyn-framework/lyn-go/src/validate"
+	"github.com/lyn-framework/lyn-go/src/workflow"
+
+	"bank/core"
+	"bank/ui/lib"
+)
+
+//lyn:route GET /api/v1/health
+func Health(ctx context.Context) (map[string]any, error) {
+	eng := core.Default()
+	sum, err := eng.GetBranchSummary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	runs, _ := workflow.Default.Store.ListRuns(ctx)
+	tables, _ := eng.DB().Tables(ctx)
+	return map[string]any{
+		"ok":           true,
+		"bank":         config.String("bank.name", "Meridian Core Bank"),
+		"deposits":     sum.TotalDeposits,
+		"fraudService": eng.FraudServiceURL() != "",
+		"sqlTables":    tables,
+		"workflows":    len(runs),
+		"schedules":    len(schedule.Default.Tasks()),
+		"sentMails":    len(mail.SentHistory()),
+		"traceSpans":   len(trace.RecentSpans()),
+		"broadcast":    broadcast.Default.Stats(),
+	}, nil
+}
+
+//lyn:route POST /api/v1/tokens
+//lyn:ratelimit 20 60
+func IssueAPIToken(ctx context.Context, email string, password string) (map[string]any, error) {
+	body := core.TokenRequestInput{Email: email, Password: password}
+	if err := validate.Struct(body); err != nil {
+		return nil, err
+	}
+	w := lyn.ResponseWriter(ctx)
+	r := lyn.Request(ctx)
+	u, err := auth.Default.Attempt(w, r, body.Email, body.Password)
+	if err != nil {
+		return nil, err
+	}
+	tok, err := auth.Default.IssueToken(u, 12*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"token": tok,
+		"user":  map[string]any{"id": u.ID, "email": u.Email, "role": u.Role},
+	}, nil
+}
+
+//lyn:route GET /api/v1/me
+//lyn:auth
+func Me(ctx context.Context) (core.CustomerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.CustomerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	return core.Default().GetCustomerDashboard(ctx, u.ID), nil
+}
+
+//lyn:route POST /api/v1/transfers
+//lyn:auth
+//lyn:ratelimit 30 60
+//lyn:middleware AuditTrail
+func CreateTransferAPI(ctx context.Context, fromAccountId string, toAccountNo string, amount float64, memo string) (core.TransferOutcome, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.TransferOutcome{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	res, err := core.Default().CustomerTransfer(ctx, u, core.TransferInput{
+		FromAccountID: fromAccountId,
+		ToAccountNo:   toAccountNo,
+		Amount:        amount,
+		Memo:          memo,
+	})
+	if err != nil {
+		return core.TransferOutcome{}, err
+	}
+	core.Default().DrainQueues(ctx)
+	return res, nil
+}
+
+//lyn:route GET /api/v1/branch-metrics
+//lyn:auth manager
+func BranchMetrics(ctx context.Context) (core.BranchSummary, error) {
+	return core.Default().GetBranchSummary(ctx)
+}
+
+//lyn:route GET /files/{folder}/{name}
+func ServeSignedFile(ctx context.Context, folder string, name string) (*lyn.Response, error) {
+	r := lyn.Request(ctx)
+	if r == nil {
+		return nil, lyn.NewRpcError("Missing HTTP request", http.StatusBadRequest)
+	}
+	key := folder + "/" + name
+	data, err := core.Default().ReadSignedStorageFile(ctx, key, r.URL.Query())
+	if err != nil {
+		return nil, err
+	}
+	ct := "text/plain; charset=utf-8"
+	if strings.HasSuffix(strings.ToLower(name), ".csv") {
+		ct = "text/csv; charset=utf-8"
+	}
+	return &lyn.Response{
+		Status: http.StatusOK,
+		Headers: http.Header{
+			"Content-Type":  []string{ct},
+			"Cache-Control": []string{"private, no-store"},
+		},
+		Body: data,
+	}, nil
+}

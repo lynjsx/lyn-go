@@ -1,0 +1,328 @@
+package components
+
+import (
+	"context"
+	"math"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func SubmitPettyVoucher(ctx context.Context, payee, category string, amount float64, purpose, receiptRef string) data.PettyCashActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.PettyCashActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.CreatePettyCashVoucher(m.ID, payee, category, amount, purpose, receiptRef)
+}
+
+func SubmitVoucherStep(ctx context.Context, voucherID int, action string, actualSpent float64, receiptRef string) data.PettyCashActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.PettyCashActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ActionPettyCashVoucher(m.ID, voucherID, action, actualSpent, receiptRef)
+}
+
+func SubmitReplenish(ctx context.Context, amount float64, note string) data.PettyCashActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.PettyCashActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ReplenishPettyCash(m.ID, amount, note)
+}
+
+func PettyCashPortal(initial data.PettyCashPageData) lyn.Node {
+	view := lyn.State(initial)
+	payee := lyn.State("")
+	category := lyn.State("Office Supplies")
+	amount := lyn.State("1500")
+	purpose := lyn.State("")
+	receiptRef := lyn.State("")
+	repAmount := lyn.State("5000")
+	repNote := lyn.State("")
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+	liqVoucherID := lyn.State(0)
+	liqSpent := lyn.State("")
+	liqReceipt := lyn.State("")
+
+	canStaff := initial.Actor.IsEmployee || initial.Actor.IsDirector
+	pc := view.PettyCash
+	pct := int(math.Min(100, math.Round(pc.Balance/math.Max(1, pc.FundLimit)*100)))
+	isLow := pc.Balance <= pc.LowThreshold
+	activeVouchers := lyn.Count(pc.Vouchers, func(v data.PettyCashVoucher) bool {
+		return v.Status != "liquidated" && v.Status != "rejected"
+	})
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{isLow ? (
+				<div class="alert alert-warning">
+					Low Petty Cash Alert: Current balance (₱{lib.Fmt(pc.Balance)}) is at or below threshold (₱{lib.Fmt(pc.LowThreshold)}).
+				</div>
+			) : nil}
+
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="grid grid-3">
+				<div class="stat-card">
+					<span class="stat-label">Petty Cash Balance</span>
+					<span class="stat-value">₱{lib.Fmt(pc.Balance)}</span>
+					<span class="stat-note">{pct}% of ₱{lib.Fmt(pc.FundLimit)} revolving ceiling</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Fund Custodian</span>
+					<span class="stat-value" style="font-size:1.2rem;">{pc.CustodianName}</span>
+					<span class="stat-note">Low-balance threshold: ₱{lib.Fmt(pc.LowThreshold)}</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Active Vouchers</span>
+					<span class="stat-value">{activeVouchers}</span>
+					<span class="stat-note">Total vouchers recorded: {len(pc.Vouchers)}</span>
+				</div>
+			</div>
+
+			<div class="grid grid-2">
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">Request Petty Cash Voucher</h2>
+					</div>
+					{!canStaff ? (
+						<div class="alert alert-warning">Only Cooperative Employees or Board Directors can request petty cash vouchers.</div>
+					) : (
+						<form class="form-grid" onSubmit={(e) => {
+							e.preventDefault()
+							busy = true
+							res := SubmitPettyVoucher(payee, category, lyn.Float(amount), purpose, receiptRef)
+							busy = false
+							if res.OK {
+								payee = ""
+								purpose = ""
+								receiptRef = ""
+								feedbackTone = "success"
+								feedback = "Petty cash voucher requested!"
+								view = res.Data
+							} else {
+								feedbackTone = "danger"
+								feedback = res.Error
+							}
+						}}>
+							<div class="field">
+								<label for="pc-payee">Payee / Vendor</label>
+								<input id="pc-payee" value={payee} onInput={(e) => payee = e.target.value} required={true} placeholder="National Book Store" />
+							</div>
+							<div class="field">
+								<label for="pc-cat">Expense Category</label>
+								<select id="pc-cat" value={category} onChange={(e) => category = e.target.value}>
+									<option value="Office Supplies">Office Supplies</option>
+									<option value="Delivery Fuel">Delivery Fuel</option>
+									<option value="Board Meeting">Board Meeting</option>
+									<option value="Repairs & Maintenance">Repairs &amp; Maintenance</option>
+									<option value="Utilities & Postage">Utilities &amp; Postage</option>
+								</select>
+							</div>
+							<div class="field">
+								<label for="pc-amt">Requested Amount (₱)</label>
+								<input id="pc-amt" type="number" min="50" step="50" value={amount} onInput={(e) => amount = e.target.value} required={true} />
+							</div>
+							<div class="field">
+								<label for="pc-ref">Estimate / OR Ref</label>
+								<input id="pc-ref" value={receiptRef} onInput={(e) => receiptRef = e.target.value} placeholder="EST-2026-01" />
+							</div>
+							<div class="field full">
+								<label for="pc-purp">Purpose</label>
+								<input id="pc-purp" value={purpose} onInput={(e) => purpose = e.target.value} required={true} placeholder="Describe operational expense..." />
+							</div>
+							<div class="field full">
+								<button class="btn btn-primary" type="submit" disabled={busy}>Submit Petty Cash Voucher</button>
+							</div>
+						</form>
+					)}
+				</div>
+
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">Replenish Revolving Fund</h2>
+					</div>
+					{!canStaff ? (
+						<div class="empty-state">Treasury / Staff authorization required.</div>
+					) : (
+						<form class="form-grid" style="margin-bottom:16px;" onSubmit={(e) => {
+							e.preventDefault()
+							busy = true
+							res := SubmitReplenish(lyn.Float(repAmount), repNote)
+							busy = false
+							if res.OK {
+								repNote = ""
+								feedbackTone = "success"
+								feedback = "Petty cash fund replenished from treasury!"
+								view = res.Data
+							} else {
+								feedbackTone = "danger"
+								feedback = res.Error
+							}
+						}}>
+							<div class="field">
+								<label for="rep-amt">Replenishment Amount (₱)</label>
+								<input id="rep-amt" type="number" min="100" step="100" value={repAmount} onInput={(e) => repAmount = e.target.value} required={true} />
+							</div>
+							<div class="field">
+								<label for="rep-note">Treasury Reference</label>
+								<input id="rep-note" value={repNote} onInput={(e) => repNote = e.target.value} placeholder="Check # / Batch ref" />
+							</div>
+							<div class="field full">
+								<button class="btn btn-primary" type="submit" disabled={busy}>Replenish Fund</button>
+							</div>
+						</form>
+					)}
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Date</th>
+									<th>By</th>
+									<th>Note</th>
+									<th class="num">Amount</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(pc.Replenishments, func(r data.PettyCashReplenishment) lyn.Node {
+									return (
+										<tr key={r.ID}>
+											<td class="mono">{lyn.Substr(r.CreatedAt, 0, 10)}</td>
+											<td>{r.ByName}</td>
+											<td>{r.Note}</td>
+											<td class="num">₱{lib.Fmt(r.Amount)}</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<h2 class="card-title">Petty Cash Vouchers (PCV)</h2>
+				</div>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>PCV #</th>
+								<th>Payee &amp; Purpose</th>
+								<th>Requested By</th>
+								<th class="num">Requested</th>
+								<th class="num">Actual Spent</th>
+								<th>OR Ref</th>
+								<th>Status</th>
+								<th>Action</th>
+							</tr>
+						</thead>
+						<tbody>
+							{lyn.Map(pc.Vouchers, func(v data.PettyCashVoucher) lyn.Node {
+								return (
+									<tr key={v.ID}>
+										<td class="mono">{v.VoucherNo}</td>
+										<td>
+											<strong>{v.Payee}</strong> · <span class="badge">{v.Category}</span>
+											<div class="card-sub">{v.Purpose}</div>
+										</td>
+										<td>{v.RequestedByName}</td>
+										<td class="num">₱{lib.Fmt(v.Amount)}</td>
+										<td class="num">{v.HasActualSpent ? "₱" + lib.Fmt(v.ActualSpent) : "—"}</td>
+										<td class="mono">{v.ReceiptRef}</td>
+										<td><span class={v.Status == "liquidated" ? "badge badge-success" : (v.Status == "rejected" ? "badge badge-danger" : "badge badge-warning")}>{v.Status}</span></td>
+										<td>
+											{canStaff && v.Status == "requested" ? (
+												<div class="row-actions">
+													<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+														busy = true
+														res := SubmitVoucherStep(v.ID, "approve", 0, "")
+														busy = false
+														if res.OK {
+															feedbackTone = "success"
+															feedback = "Voucher updated (approve)."
+															view = res.Data
+														} else {
+															feedbackTone = "danger"
+															feedback = res.Error
+														}
+													}}>Approve</button>
+													<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+														busy = true
+														res := SubmitVoucherStep(v.ID, "reject", 0, "")
+														busy = false
+														if res.OK {
+															feedbackTone = "success"
+															feedback = "Voucher updated (reject)."
+															view = res.Data
+														} else {
+															feedbackTone = "danger"
+															feedback = res.Error
+														}
+													}}>Reject</button>
+												</div>
+											) : (canStaff && v.Status == "approved" ? (
+												<button type="button" class="btn btn-accent btn-sm" disabled={busy} onClick={() => {
+													busy = true
+													res := SubmitVoucherStep(v.ID, "disburse", 0, "")
+													busy = false
+													if res.OK {
+														feedbackTone = "success"
+														feedback = "Voucher updated (disburse)."
+														view = res.Data
+													} else {
+														feedbackTone = "danger"
+														feedback = res.Error
+													}
+												}}>Disburse Cash</button>
+											) : (canStaff && v.Status == "disbursed" ? (
+												<div>
+													{liqVoucherID == v.ID ? (
+														<div style="display:flex; flex-direction:column; gap:6px; min-width:190px;">
+															<input type="number" value={liqSpent} onInput={(e) => liqSpent = e.target.value} placeholder="Actual spent" />
+															<input value={liqReceipt} onInput={(e) => liqReceipt = e.target.value} placeholder="Final OR #" />
+															<div class="row-actions">
+																<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+																	busy = true
+																	res := SubmitVoucherStep(v.ID, "liquidate", lyn.Float(liqSpent), liqReceipt)
+																	busy = false
+																	liqVoucherID = 0
+																	if res.OK {
+																		feedbackTone = "success"
+																		feedback = "Voucher updated (liquidate)."
+																		view = res.Data
+																	} else {
+																		feedbackTone = "danger"
+																		feedback = res.Error
+																	}
+																}}>Confirm</button>
+																<button type="button" class="btn btn-sm" onClick={() => liqVoucherID = 0}>Cancel</button>
+															</div>
+														</div>
+													) : (
+														<button type="button" class="btn btn-sm" onClick={() => {
+															liqVoucherID = v.ID
+															liqSpent = lyn.Str(v.Amount)
+															liqReceipt = v.ReceiptRef
+														}}>Liquidate</button>
+													)}
+												</div>
+											) : nil))}
+										</td>
+									</tr>
+								)
+							})}
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</div>
+	)
+}

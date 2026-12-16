@@ -1,0 +1,38 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Pending() lyn.Node {
+	m, ok := lib.CurrentMember(lyn.PageContext())
+	if !ok {
+		lyn.PageRedirect("/login")
+	}
+	if m.Status == "active" {
+		lyn.PageRedirect("/")
+	}
+	lyn.PageTitle("Application Pending — BayaniCoop")
+
+	return (
+		<div class="auth-page">
+			<div class="auth-card">
+				<h2>Membership Application Pending Approval</h2>
+				<p class="muted">
+					Welcome, <strong>{m.Name}</strong> ({m.MemberCode}). Your membership application with an initial Share Capital pledge of{" "}
+					<strong>₱{lib.Fmt(m.PledgedShareCapital)}</strong> is currently queued for review by Cooperative Staff or the Board of Directors.
+				</p>
+				<div class="alert alert-info" style="margin:16px 0;">
+					Tip: You can sign out and log in as <strong>Marco Reyes</strong> (Staff) or <strong>Elena Santos</strong> (Board Chair) to approve this application in the Approvals Queue!
+				</div>
+				<div class="row-actions">
+					<a class="btn btn-primary" href="/pending">Refresh Status</a>
+					<components.SignOutButton btnClass="btn" btnStyle="" />
+				</div>
+			</div>
+		</div>
+	)
+}

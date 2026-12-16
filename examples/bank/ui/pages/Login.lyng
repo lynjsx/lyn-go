@@ -1,0 +1,128 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"bank/core"
+	"bank/ui/lib"
+)
+
+func Login() lyn.Node {
+	lyn.PageTitle("Sign In — Meridian Core Bank")
+	allUsers := lyn.State(core.Default().ListBankUsers())
+	customers := lyn.Filter(allUsers, func(u core.BankUser) bool { return u.Role == "customer" })
+	clerks := lyn.Filter(allUsers, func(u core.BankUser) bool { return u.Role == "clerk" })
+	managers := lyn.Filter(allUsers, func(u core.BankUser) bool { return u.Role == "manager" })
+
+	email := lyn.State("alice@meridian.bank")
+	password := lyn.State("bank1234")
+	errMsg := lyn.State("")
+	busy := lyn.State(false)
+
+	return (
+		<div class="login-wrap">
+			<div class="card" style="background:linear-gradient(135deg,#0c1b33,#162b4d); color:#fff; border:none;">
+				<div style="display:flex; align-items:center; gap:12px;">
+					<span class="bank-brand-mark" style="width:40px;height:40px;font-size:1.15rem;">M</span>
+					<div>
+						<h1 style="margin:0; font-size:1.55rem;">Meridian Core Bank</h1>
+						<p style="margin:2px 0 0; color:#cbd5e1; font-size:0.9rem;">
+							Multi-Role Core Banking System — Customers, Clerks/Tellers &amp; Branch Manager Dual-Control Workflows
+						</p>
+					</div>
+				</div>
+			</div>
+
+			<div class="grid-2">
+				<div class="card">
+					<h2>Sign In with Credentials (PBKDF2-SHA256)</h2>
+					{errMsg != "" ? <div class="alert alert-err">{errMsg}</div> : nil}
+					<div class="form-row">
+						<label>Email</label>
+						<input type="email" value={email} onInput={(e) => email = e.target.value} />
+					</div>
+					<div class="form-row">
+						<label>Password (demo: <code>bank1234</code>)</label>
+						<input type="password" value={password} onInput={(e) => password = e.target.value} />
+					</div>
+					<button
+						type="button"
+						class="btn btn-primary"
+						disabled={busy}
+						onClick={() => {
+							busy = true
+							errMsg = ""
+							u := lib.SignIn(email, password)
+							if u.Role == "manager" {
+								lyn.Navigate("/manager")
+							} else if u.Role == "clerk" {
+								lyn.Navigate("/clerk")
+							} else {
+								lyn.Navigate("/accounts")
+							}
+						}}
+					>{busy ? "Authenticating..." : "Sign In"}</button>
+				</div>
+
+				<div class="card">
+					<h2>Quick Role Switcher (Demo Personas)</h2>
+					<p class="page-sub" style="margin-bottom:12px;">Test Customer → Clerk → Manager dual-control wire &amp; loan workflows in one click.</p>
+
+					<h3 style="margin-top:0; font-size:0.86rem; color:#64748b; text-transform:uppercase;">Customers</h3>
+					<div class="grid-3" style="margin-bottom:12px;">
+						{lyn.Map(customers, func(u core.BankUser) lyn.Node {
+							return (
+								<div key={u.ID} class="persona-card">
+									<div>
+										<strong>{u.Name}</strong>
+										<div style="font-size:0.78rem; color:#64748b;">{u.Email}</div>
+										<span class={"badge badge-" + u.KYCStatus}>KYC: {u.KYCStatus}</span>
+									</div>
+									<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+										lib.QuickSignIn(u.Email)
+										lyn.Navigate("/accounts")
+									}}>Enter Customer Portal</button>
+								</div>
+							)
+						})}
+					</div>
+
+					<h3 style="font-size:0.86rem; color:#64748b; text-transform:uppercase;">Clerks &amp; Tellers</h3>
+					<div class="grid-2" style="margin-bottom:12px;">
+						{lyn.Map(clerks, func(u core.BankUser) lyn.Node {
+							return (
+								<div key={u.ID} class="persona-card">
+									<div>
+										<strong>{u.Name}</strong>
+										<div style="font-size:0.78rem; color:#64748b;">{u.Title}</div>
+									</div>
+									<button type="button" class="btn btn-sm btn-warn" onClick={() => {
+										lib.QuickSignIn(u.Email)
+										lyn.Navigate("/clerk")
+									}}>Enter Clerk Desk</button>
+								</div>
+							)
+						})}
+					</div>
+
+					<h3 style="font-size:0.86rem; color:#64748b; text-transform:uppercase;">Branch Manager</h3>
+					<div>
+						{lyn.Map(managers, func(u core.BankUser) lyn.Node {
+							return (
+								<div key={u.ID} class="persona-card">
+									<div>
+										<strong>{u.Name}</strong> — <span style="font-size:0.82rem; color:#64748b;">{u.Title} ({u.Email})</span>
+									</div>
+									<button type="button" class="btn btn-sm btn-navy" onClick={() => {
+										lib.QuickSignIn(u.Email)
+										lyn.Navigate("/manager")
+									}}>Enter Manager Console</button>
+								</div>
+							)
+						})}
+					</div>
+				</div>
+			</div>
+		</div>
+	)
+}

@@ -1,0 +1,19 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Savings() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	view := data.GetSavingsPageData(m.ID)
+	return (
+		<components.Shell title="Savings & Share Capital" subtitle="Deposits, Withdrawals, Internal Transfers & Cooperative Dividend Posting" activePath="/savings" member={view.Member} badges={data.GetNavBadges(m.ID)}>
+			<components.SavingsManager initial={view} />
+		</components.Shell>
+	)
+}

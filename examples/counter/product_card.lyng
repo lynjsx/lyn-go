@@ -1,0 +1,40 @@
+package counter
+
+import (
+	"fmt"
+	"sync"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+)
+
+var (
+	mu   sync.Mutex
+	cart = map[string]int{}
+)
+
+func AddToCart(sku string, qty int) int {
+	mu.Lock()
+	defer mu.Unlock()
+	cart[sku] += qty
+	total := 0
+	for _, n := range cart {
+		total += n
+	}
+	return total
+}
+
+func ProductCard(sku string, name string, price float64) lyn.Node {
+	qty := lyn.State(1)
+	inCart := lyn.State(0)
+
+	return (
+		<article>
+			<h2>{name}</h2>
+			<p>{qty} × {fmt.Sprintf("%.2f", price)} = <b>{fmt.Sprintf("%.2f", float64(qty)*price)}</b></p>
+			<button onClick={() => qty = max(1, qty - 1)}>−</button>
+			<button onClick={() => qty++}>+</button>
+			<button onClick={() => inCart = AddToCart(sku, qty)}>Add to cart</button>
+			{inCart > 0 ? <p>{inCart} in your cart</p> : nil}
+		</article>
+	)
+}

@@ -1,0 +1,17 @@
+package pages
+
+import "github.com/lyn-framework/lyn-go/lyn"
+
+func NotFound() lyn.Node {
+	lyn.PageTitle("404 Not Found — Meridian Core Bank")
+	lyn.PageStatus(404)
+	return (
+		<div class="login-wrap">
+			<div class="card">
+				<h1>404 — Page Not Found</h1>
+				<p class="page-sub">The requested Meridian Core Bank resource does not exist.</p>
+				<a href="/" class="btn btn-primary" style="margin-top:12px;">Return to Overview</a>
+			</div>
+		</div>
+	)
+}

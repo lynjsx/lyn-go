@@ -1,0 +1,99 @@
+package components
+
+import (
+	"context"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func RespondDashCoMaker(ctx context.Context, requestID int, decision string) data.LoanActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.LoanActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.RespondCoMaker(m.ID, requestID, decision, "Responded from dashboard")
+}
+
+func DashboardCoMakerAlerts(initial []data.CoMakerRequest) lyn.Node {
+	list := lyn.State(initial)
+	msg := lyn.State("")
+
+	return (
+		<div class="card">
+			<div class="card-header">
+				<div>
+					<h2 class="card-title">Co-Maker Guarantee Requests</h2>
+					<div class="card-sub">Members asking you to co-guarantee their loan application</div>
+				</div>
+				<a class="btn btn-sm" href="/loans">Open Loans Portal</a>
+			</div>
+			{msg != "" ? <div class="alert alert-info" style="margin-bottom:12px;">{msg}</div> : nil}
+			{len(list) == 0 ? (
+				<div class="empty-state">No pending co-maker invitations right now.</div>
+			) : (
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Loan #</th>
+								<th>Borrower</th>
+								<th class="num">Guaranteed Share</th>
+								<th>Action</th>
+							</tr>
+						</thead>
+						<tbody>
+							{lyn.Map(list, func(r data.CoMakerRequest) lyn.Node {
+								return (
+									<tr key={r.ID}>
+										<td class="mono">{r.LoanNumber}</td>
+										<td>{r.BorrowerName}</td>
+										<td class="num">₱{lib.Fmt(r.GuaranteedAmount)}</td>
+										<td>
+											<div class="row-actions">
+												<button class="btn btn-primary btn-sm" type="button" onClick={() => {
+													res := RespondDashCoMaker(r.ID, "accept")
+													if res.OK {
+														list = lyn.Filter(list, func(x data.CoMakerRequest) bool { return x.ID != r.ID })
+														msg = "Co-maker guarantee accepted."
+													} else {
+														msg = res.Error
+													}
+												}}>Accept</button>
+												<button class="btn btn-danger btn-sm" type="button" onClick={() => {
+													res := RespondDashCoMaker(r.ID, "decline")
+													if res.OK {
+														list = lyn.Filter(list, func(x data.CoMakerRequest) bool { return x.ID != r.ID })
+														msg = "Co-maker request declined."
+													} else {
+														msg = res.Error
+													}
+												}}>Decline</button>
+											</div>
+										</td>
+									</tr>
+								)
+							})}
+						</tbody>
+					</table>
+				</div>
+			)}
+		</div>
+	)
+}
+
+func RoleSwitcher() lyn.Node {
+	busy := lyn.State(false)
+	return (
+		<div class="row-actions">
+			<button class="btn btn-sm" type="button" disabled={busy} onClick={() => { busy = true; lyn.Navigate(lib.SwitchDemo("elena@coop.local")) }}>Elena (Board Chair)</button>
+			<button class="btn btn-sm" type="button" disabled={busy} onClick={() => { busy = true; lyn.Navigate(lib.SwitchDemo("marco@coop.local")) }}>Marco (Loan Officer)</button>
+			<button class="btn btn-sm" type="button" disabled={busy} onClick={() => { busy = true; lyn.Navigate(lib.SwitchDemo("carla@coop.local")) }}>Carla (Member)</button>
+			<button class="btn btn-sm" type="button" disabled={busy} onClick={() => { busy = true; lyn.Navigate(lib.SwitchDemo("sofia@coop.local")) }}>Sofia (Store &amp; Petty Cash)</button>
+			<button class="btn btn-sm" type="button" disabled={busy} onClick={() => { busy = true; lyn.Navigate(lib.SwitchDemo("david@coop.local")) }}>David (Treasurer)</button>
+			<button class="btn btn-sm" type="button" disabled={busy} onClick={() => { busy = true; lyn.Navigate(lib.SwitchDemo("ramon@coop.local")) }}>Ramon (Director)</button>
+		</div>
+	)
+}

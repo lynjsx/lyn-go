@@ -1,0 +1,86 @@
+package components
+
+import (
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+)
+
+type CrudRecord struct {
+	ID   int
+	Name string
+	Note string
+}
+
+// CrudPanel renders an interactive searchable Create/Edit/Delete panel.
+func CrudPanel(title string, initial []CrudRecord) lyn.Node {
+	items := lyn.State(initial)
+	search := lyn.State("")
+	editID := lyn.State(0)
+	name := lyn.State("")
+	note := lyn.State("")
+	nextID := lyn.State(len(initial) + 1)
+
+	q := strings.ToLower(strings.TrimSpace(search))
+	filtered := lyn.Filter(items, func(r CrudRecord) bool {
+		return q == "" || strings.Contains(strings.ToLower(r.Name), q) || strings.Contains(strings.ToLower(r.Note), q)
+	})
+
+	return (
+		<section class="lyn-crud-panel">
+			<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+				<h2 style="margin:0;">{title} ({len(filtered)})</h2>
+				<input type="search" value={search} placeholder="Filter records..." onInput={(e) => search = e.target.value} />
+			</div>
+
+			<form style="display:flex; gap:8px; margin-bottom:14px;" onSubmit={(e) => {
+				e.preventDefault()
+				if strings.TrimSpace(name) != "" {
+					if editID > 0 {
+						items = lyn.MapSlice(items, func(r CrudRecord) CrudRecord {
+							if r.ID == editID {
+								return CrudRecord{ID: r.ID, Name: name, Note: note}
+							}
+							return r
+						})
+						editID = 0
+					} else {
+						items = append(items, CrudRecord{ID: nextID, Name: name, Note: note})
+						nextID++
+					}
+					name = ""
+					note = ""
+				}
+			}}>
+				<input value={name} placeholder="Name" required={true} onInput={(e) => name = e.target.value} />
+				<input value={note} placeholder="Note" onInput={(e) => note = e.target.value} />
+				<button type="submit">{editID > 0 ? "Update" : "Add"}</button>
+				{editID > 0 ? <button type="button" onClick={() => { editID = 0; name = ""; note = "" }}>Cancel</button> : nil}
+			</form>
+
+			{len(filtered) == 0 ? (
+				<p>No records yet.</p>
+			) : (
+				<table>
+					<thead>
+						<tr><th>Name</th><th>Note</th><th>Actions</th></tr>
+					</thead>
+					<tbody>
+						{lyn.Map(filtered, func(r CrudRecord) lyn.Node {
+							return (
+								<tr key={r.ID}>
+									<td><strong>{r.Name}</strong></td>
+									<td>{r.Note}</td>
+									<td>
+										<button type="button" onClick={() => { editID = r.ID; name = r.Name; note = r.Note }}>Edit</button>
+										<button type="button" onClick={() => { items = lyn.Filter(items, func(x CrudRecord) bool { return x.ID != r.ID }) }}>Delete</button>
+									</td>
+								</tr>
+							)
+						})}
+					</tbody>
+				</table>
+			)}
+		</section>
+	)
+}

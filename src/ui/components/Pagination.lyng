@@ -1,0 +1,39 @@
+package components
+
+import (
+	"math"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+)
+
+// Pagination renders an interactive page navigation bar with Prev/Next and item range summary.
+func Pagination(totalItems int, perPage int, initialPage int) lyn.Node {
+	if perPage <= 0 {
+		perPage = 10
+	}
+	if initialPage <= 0 {
+		initialPage = 1
+	}
+	page := lyn.State(initialPage)
+	totalPages := max(1, int(math.Ceil(float64(totalItems)/float64(perPage))))
+	safePage := min(max(1, page), totalPages)
+	from := 0
+	to := 0
+	if totalItems > 0 {
+		from = (safePage-1)*perPage + 1
+		to = min(totalItems, safePage*perPage)
+	}
+
+	return (
+		<nav aria-label="Pagination" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+			<span>Showing {from}–{to} of {totalItems}</span>
+			<div style="display:flex; gap:6px; align-items:center;">
+				<button type="button" disabled={safePage <= 1} onClick={() => page = 1}>First</button>
+				<button type="button" disabled={safePage <= 1} onClick={() => page = max(1, safePage-1)}>Prev</button>
+				<span>Page {safePage} / {totalPages}</span>
+				<button type="button" disabled={safePage >= totalPages} onClick={() => page = min(totalPages, safePage+1)}>Next</button>
+				<button type="button" disabled={safePage >= totalPages} onClick={() => page = totalPages}>Last</button>
+			</div>
+		</nav>
+	)
+}

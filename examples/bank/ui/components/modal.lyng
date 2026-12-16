@@ -1,0 +1,33 @@
+package components
+
+import "github.com/lyn-framework/lyn-go/lyn"
+
+// Modal renders a Z-Index-managed accessible dialog with automatic stacking via lyn.ZIndexNext("modal").
+func Modal(triggerLabel string, title string, bodyText string) lyn.Node {
+	modalZ := lyn.State(0)
+
+	return (
+		<div class="lyn-modal-host">
+			<button type="button" class="btn btn-primary" onClick={() => modalZ = lyn.ZIndexNext("modal")}>{triggerLabel}</button>
+
+			{modalZ > 0 ? (
+				<div
+					role="dialog"
+					aria-modal="true"
+					style={"position:fixed; inset:0; background:rgba(15,23,42,0.55); display:flex; align-items:center; justify-content:center; padding:20px; z-index:" + lyn.Str(lyn.ZIndex("overlay"))}
+				>
+					<div class="card" style={"max-width:480px; width:100%; padding:24px; z-index:" + lyn.Str(modalZ)}>
+						<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+							<h3 style="margin:0;">{title}</h3>
+							<button type="button" class="btn btn-sm" onClick={() => {
+								lyn.ZIndexRelease("modal", modalZ)
+								modalZ = 0
+							}}>Close</button>
+						</div>
+						<p style="margin:0;">{bodyText}</p>
+					</div>
+				</div>
+			) : nil}
+		</div>
+	)
+}

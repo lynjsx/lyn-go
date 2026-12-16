@@ -1,0 +1,433 @@
+package components
+
+import (
+	"context"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func LoansQuote(ctx context.Context, configID int, principal float64, termMonths int) data.LoanQuoteResponse {
+	if _, ok := lib.RequireActiveMember(ctx); !ok {
+		return data.LoanQuoteResponse{HasQuote: false, Schedule: []data.ScheduleRow{}}
+	}
+	return data.PreviewLoanQuote(configID, principal, termMonths, 0)
+}
+
+func LoansApply(ctx context.Context, configID int, principal float64, termMonths int, purpose string, coMakerIDs []int) data.LoanActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.LoanActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ApplyForLoan(m.ID, configID, 0, principal, termMonths, 0, purpose, coMakerIDs)
+}
+
+func LoansCoMakerDecision(ctx context.Context, requestID int, decision, note string) data.LoanActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.LoanActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.RespondCoMaker(m.ID, requestID, decision, note)
+}
+
+func LoansRepay(ctx context.Context, loanID int, source string) data.LoanActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.LoanActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.RepayLoanInstallment(m.ID, loanID, source)
+}
+
+func LoansPortal(initial data.LoanPageData, initialQuote data.LoanQuoteResponse) lyn.Node {
+	defaultCfgID := 1
+	if len(initial.Configs) > 0 {
+		defaultCfgID = initial.Configs[0].ID
+	}
+	view := lyn.State(initial)
+	activeTab := lyn.State("apply")
+	selectedConfigID := lyn.State(defaultCfgID)
+	principal := lyn.State("20000")
+	termMonths := lyn.State("12")
+	purpose := lyn.State("")
+	selectedCoMakers := lyn.State([]int{})
+	expandedLoanID := lyn.State(0)
+	coMakerNote := lyn.State("")
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+	quote := lyn.State(initialQuote)
+
+	activeConfigs := lyn.Filter(view.Configs, func(c data.LoanConfig) bool { return c.Active })
+	fallbackCfg := lyn.FindOr(activeConfigs, func(c data.LoanConfig) bool { return true }, data.LoanConfig{})
+	currentCfg := lyn.FindOr(activeConfigs, func(c data.LoanConfig) bool { return c.ID == selectedConfigID }, fallbackCfg)
+	minCbuNeeded := math.Round(lyn.Float(principal) * currentCfg.MinShareCapitalRatio)
+	pendingCoMakerCount := lyn.Count(view.IncomingCoMaker, func(r data.CoMakerRequest) bool { return r.Status == "pending" })
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="tabs">
+				<button type="button" class={activeTab == "apply" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "apply"}>Apply &amp; Loan Calculator</button>
+				<button type="button" class={activeTab == "myloans" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "myloans"}>My Loans ({len(view.MyLoans)})</button>
+				<button type="button" class={activeTab == "comakers" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "comakers"}>Co-Maker Requests ({pendingCoMakerCount} pending)</button>
+			</div>
+
+			{activeTab == "apply" ? (
+				<div class="grid grid-2">
+					<div class="card">
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Configurable Loan Application</h2>
+								<div class="card-sub">Rates, terms, CBU ratio &amp; required co-makers are configured by Coop Staff / Board</div>
+							</div>
+							<a class="btn btn-sm" href="/appliances">Appliance Loans</a>
+						</div>
+
+						<form class="form-grid" onSubmit={(e) => {
+							e.preventDefault()
+							if currentCfg.ID > 0 {
+								busy = true
+								res := LoansApply(currentCfg.ID, lyn.Float(principal), lyn.Int(termMonths), purpose, selectedCoMakers)
+								busy = false
+								if res.OK {
+									purpose = ""
+									selectedCoMakers = []int{}
+									feedbackTone = "success"
+									feedback = "Loan " + res.LoanNumber + " submitted! Awaiting co-maker / staff approval."
+									activeTab = "myloans"
+									view = res.Data
+								} else {
+									feedbackTone = "danger"
+									feedback = res.Error
+								}
+							}
+						}}>
+							<div class="field full">
+								<label for="ln-cfg">Loan Product</label>
+								<select id="ln-cfg" value={lyn.Str(selectedConfigID)} onChange={(e) => {
+									selectedConfigID = lyn.Int(e.target.value)
+									quote = LoansQuote(selectedConfigID, lyn.Float(principal), lyn.Int(termMonths))
+								}}>
+									{lyn.Map(activeConfigs, func(c data.LoanConfig) lyn.Node {
+										return <option key={c.ID} value={lyn.Str(c.ID)}>{c.Name} ({c.InterestRateAnnual}% {c.InterestMethod})</option>
+									})}
+								</select>
+							</div>
+
+							{currentCfg.ID > 0 ? (
+								<div class="field full">
+									<div class="alert alert-info">
+										<strong>{currentCfg.Code} Rules:</strong> Amount ₱{lib.Fmt(currentCfg.MinAmount)}–₱{lib.Fmt(currentCfg.MaxAmount)} · Term {currentCfg.MinTermMonths}–{currentCfg.MaxTermMonths} mos · Fee {currentCfg.ProcessingFeePct}% · Co-makers required: <strong>{currentCfg.RequiredCoMakers}</strong> · Board approval above ₱{lib.Fmt(currentCfg.BoardApprovalAbove)}
+									</div>
+								</div>
+							) : nil}
+
+							<div class="field">
+								<label for="ln-amt">Loan Amount (₱)</label>
+								<input id="ln-amt" type="number" min="1000" step="500" value={principal} onInput={(e) => {
+									principal = e.target.value
+									quote = LoansQuote(selectedConfigID, lyn.Float(principal), lyn.Int(termMonths))
+								}} required={true} />
+								<span class="card-sub">Required CBU: ₱{lib.Fmt(minCbuNeeded)} (Your CBU: ₱{lib.Fmt(view.Member.ShareCapital)})</span>
+							</div>
+
+							<div class="field">
+								<label for="ln-term">Term (Months)</label>
+								<input id="ln-term" type="number" min="1" max="60" value={termMonths} onInput={(e) => {
+									termMonths = e.target.value
+									quote = LoansQuote(selectedConfigID, lyn.Float(principal), lyn.Int(termMonths))
+								}} required={true} />
+							</div>
+
+							<div class="field full">
+								<label for="ln-purpose">Loan Purpose</label>
+								<input id="ln-purpose" value={purpose} onInput={(e) => purpose = e.target.value} placeholder="Education, medical, home improvement, livelihood..." required={true} />
+							</div>
+
+							<div class="field full">
+								<label>Select Co-Makers ({len(selectedCoMakers)} selected)</label>
+								<div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
+									{lyn.Map(view.Peers, func(p data.Member) lyn.Node {
+										return (
+											<button key={p.ID} type="button" class={slices.Contains(selectedCoMakers, p.ID) ? "btn btn-primary btn-sm" : "btn btn-sm"}
+												onClick={() => {
+													if slices.Contains(selectedCoMakers, p.ID) {
+														selectedCoMakers = lyn.Filter(selectedCoMakers, func(id int) bool { return id != p.ID })
+													} else {
+														selectedCoMakers = append(selectedCoMakers, p.ID)
+													}
+												}}>
+												{slices.Contains(selectedCoMakers, p.ID) ? "✓ " : "+ "}{p.Name} ({p.MemberCode})
+											</button>
+										)
+									})}
+								</div>
+							</div>
+
+							<div class="field full">
+								<button class="btn btn-primary" type="submit" disabled={busy}>Submit Loan Application</button>
+							</div>
+						</form>
+					</div>
+
+					<div class="card">
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Live Amortization Quote</h2>
+								<div class="card-sub">Calculated server-side from active loan rules</div>
+							</div>
+						</div>
+						{!quote.HasQuote ? (
+							<div class="empty-state">Calculating loan quote...</div>
+						) : (
+							<div style="display:flex; flex-direction:column; gap:14px;">
+								<div class="grid grid-2">
+									<div class="stat-card">
+										<span class="stat-label">Monthly Payment</span>
+										<span class="stat-value">₱{lib.Fmt(quote.Quote.MonthlyPayment)}</span>
+									</div>
+									<div class="stat-card">
+										<span class="stat-label">Net Cash Proceeds</span>
+										<span class="stat-value">₱{lib.Fmt(quote.Quote.NetProceeds)}</span>
+										<span class="stat-note">Processing fee: ₱{lib.Fmt(quote.Quote.ProcessingFee)}</span>
+									</div>
+								</div>
+								<table>
+									<tbody>
+										<tr><td>Total Interest ({quote.Quote.InterestRateAnnual}% {quote.Quote.InterestMethod})</td><td class="num">₱{lib.Fmt(quote.Quote.TotalInterest)}</td></tr>
+										<tr><td>Total Payable</td><td class="num"><strong>₱{lib.Fmt(quote.Quote.TotalPayable)}</strong></td></tr>
+									</tbody>
+								</table>
+								<div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+									<table>
+										<thead>
+											<tr>
+												<th>#</th>
+												<th>Due Date</th>
+												<th class="num">Principal</th>
+												<th class="num">Interest</th>
+												<th class="num">Total</th>
+											</tr>
+										</thead>
+										<tbody>
+											{lyn.Map(quote.Schedule, func(row data.ScheduleRow) lyn.Node {
+												return (
+													<tr key={row.Installment}>
+														<td>{row.Installment}</td>
+														<td class="mono">{row.DueDate}</td>
+														<td class="num">₱{lib.Fmt(row.Principal)}</td>
+														<td class="num">₱{lib.Fmt(row.Interest)}</td>
+														<td class="num">₱{lib.Fmt(row.Total)}</td>
+													</tr>
+												)
+											})}
+										</tbody>
+									</table>
+								</div>
+							</div>
+						)}
+					</div>
+				</div>
+			) : (activeTab == "myloans" ? (
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">My Loan Applications &amp; Repayment Schedules</h2>
+					</div>
+					{len(view.MyLoans) == 0 ? (
+						<div class="empty-state">You have not applied for any loans yet.</div>
+					) : (
+						<div style="display:flex; flex-direction:column; gap:14px;">
+							{lyn.Map(view.MyLoans, func(l data.Loan) lyn.Node {
+								return (
+									<div key={l.ID} class="card" style="background:var(--surface-alt);">
+										<div class="card-header">
+											<div>
+												<strong>{l.LoanNumber}</strong> · {l.ConfigName}
+												{l.IsAppliance && l.ApplianceName != "" ? <span class="badge badge-info" style="margin-left:8px;">{l.ApplianceName}</span> : nil}
+												<div class="card-sub">{l.Purpose} · Applied {lyn.Substr(l.CreatedAt, 0, 10)}</div>
+											</div>
+											<div class="row-actions">
+												<span class={l.Status == "active" || l.Status == "paid" ? "badge badge-success" : (l.Status == "rejected" ? "badge badge-danger" : "badge badge-warning")}>
+													{l.Status}
+												</span>
+												{len(l.Schedule) > 0 ? (
+													<button type="button" class="btn btn-sm" onClick={() => {
+														if expandedLoanID == l.ID {
+															expandedLoanID = 0
+														} else {
+															expandedLoanID = l.ID
+														}
+													}}>
+														{expandedLoanID == l.ID ? "Hide Schedule" : "View Schedule"}
+													</button>
+												) : nil}
+											</div>
+										</div>
+
+										<div class="grid grid-4" style="margin-bottom:10px;">
+											<div><span class="card-sub">Principal</span><div><strong>₱{lib.Fmt(l.Principal)}</strong></div></div>
+											<div><span class="card-sub">Monthly Due</span><div><strong>₱{lib.Fmt(l.MonthlyPayment)}</strong></div></div>
+											<div><span class="card-sub">Remaining</span><div><strong>₱{lib.Fmt(l.RemainingBalance)}</strong></div></div>
+											<div>
+												<span class="card-sub">Co-Makers</span>
+												<div><strong>{strings.Join(lyn.MapSlice(lyn.Filter(view.CoMakerDetails, func(c data.CoMakerRequest) bool { return c.LoanID == l.ID }), func(c data.CoMakerRequest) string { return c.CoMakerName + " (" + c.Status + ")" }), ", ")}</strong></div>
+											</div>
+										</div>
+
+										{l.RejectionReason != "" ? <div class="alert alert-danger" style="margin-bottom:10px;">{l.RejectionReason}</div> : nil}
+
+										{l.Status == "active" ? (
+											<div class="row-actions">
+												<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+													busy = true
+													res := LoansRepay(l.ID, "savings")
+													busy = false
+													if res.OK {
+														feedbackTone = "success"
+														feedback = "Installment payment recorded!"
+														view = res.Data
+													} else {
+														feedbackTone = "danger"
+														feedback = res.Error
+													}
+												}}>Pay Next Installment from Savings</button>
+												<button type="button" class="btn btn-sm" disabled={busy} onClick={() => {
+													busy = true
+													res := LoansRepay(l.ID, "cash")
+													busy = false
+													if res.OK {
+														feedbackTone = "success"
+														feedback = "Installment payment recorded!"
+														view = res.Data
+													} else {
+														feedbackTone = "danger"
+														feedback = res.Error
+													}
+												}}>Record Cash Counter Payment</button>
+											</div>
+										) : nil}
+
+										{expandedLoanID == l.ID && len(l.Schedule) > 0 ? (
+											<div class="table-wrap" style="margin-top:12px;">
+												<table>
+													<thead>
+														<tr>
+															<th>#</th>
+															<th>Due Date</th>
+															<th class="num">Principal</th>
+															<th class="num">Interest</th>
+															<th class="num">Total Due</th>
+															<th>Status</th>
+														</tr>
+													</thead>
+													<tbody>
+														{lyn.Map(l.Schedule, func(row data.ScheduleRow) lyn.Node {
+															return (
+																<tr key={row.Installment}>
+																	<td>{row.Installment}</td>
+																	<td class="mono">{row.DueDate}</td>
+																	<td class="num">₱{lib.Fmt(row.Principal)}</td>
+																	<td class="num">₱{lib.Fmt(row.Interest)}</td>
+																	<td class="num">₱{lib.Fmt(row.Total)}</td>
+																	<td><span class={row.Paid ? "badge badge-success" : "badge badge-warning"}>{row.Paid ? "Paid" : "Due"}</span></td>
+																</tr>
+															)
+														})}
+													</tbody>
+												</table>
+											</div>
+										) : nil}
+									</div>
+								)
+							})}
+						</div>
+					)}
+				</div>
+			) : (
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Co-Maker Guarantee Requests</h2>
+							<div class="card-sub">Loans where fellow members nominated you as a co-maker</div>
+						</div>
+					</div>
+					<div class="field" style="max-width:420px; margin-bottom:12px;">
+						<label for="cm-note">Optional Note for Response</label>
+						<input id="cm-note" value={coMakerNote} onInput={(e) => coMakerNote = e.target.value} placeholder="e.g., Confirmed borrower repayment capacity" />
+					</div>
+					{len(view.IncomingCoMaker) == 0 ? (
+						<div class="empty-state">No co-maker requests assigned to you.</div>
+					) : (
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr>
+										<th>Loan #</th>
+										<th>Borrower</th>
+										<th class="num">Guaranteed Amount</th>
+										<th>Status</th>
+										<th>Action</th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.Map(view.IncomingCoMaker, func(r data.CoMakerRequest) lyn.Node {
+										return (
+											<tr key={r.ID}>
+												<td class="mono">{r.LoanNumber}</td>
+												<td>{r.BorrowerName}</td>
+												<td class="num">₱{lib.Fmt(r.GuaranteedAmount)}</td>
+												<td><span class={r.Status == "accepted" ? "badge badge-success" : (r.Status == "declined" ? "badge badge-danger" : "badge badge-warning")}>{r.Status}</span></td>
+												<td>
+													{r.Status == "pending" ? (
+														<div class="row-actions">
+															<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+																busy = true
+																res := LoansCoMakerDecision(r.ID, "accept", coMakerNote)
+																busy = false
+																if res.OK {
+																	coMakerNote = ""
+																	feedbackTone = "success"
+																	feedback = "Co-maker guarantee accepted."
+																	view = res.Data
+																} else {
+																	feedbackTone = "danger"
+																	feedback = res.Error
+																}
+															}}>Accept</button>
+															<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+																busy = true
+																res := LoansCoMakerDecision(r.ID, "decline", coMakerNote)
+																busy = false
+																if res.OK {
+																	coMakerNote = ""
+																	feedbackTone = "success"
+																	feedback = "Co-maker guarantee declined."
+																	view = res.Data
+																} else {
+																	feedbackTone = "danger"
+																	feedback = res.Error
+																}
+															}}>Decline</button>
+														</div>
+													) : (
+														<span class="muted">{r.Note != "" ? r.Note : "Responded"}</span>
+													)}
+												</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</div>
+			))}
+		</div>
+	)
+}

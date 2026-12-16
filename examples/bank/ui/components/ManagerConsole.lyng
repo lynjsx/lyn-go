@@ -1,0 +1,555 @@
+package components
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lyn-framework/lyn-go/src/auth"
+
+	"bank/core"
+	"bank/ui/lib"
+)
+
+// --- Manager RPCs ---
+
+// ManagerDecideWireRPC completes Stage-2 dual-control wire settlement or rejection.
+//lyn:auth manager
+//lyn:middleware AuditTrail
+func ManagerDecideWireRPC(ctx context.Context, wireID string, approved bool, note string) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ManagerDecideWire(ctx, u, wireID, approved, note); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	core.Default().DrainQueues(ctx)
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerDecideLoanRPC completes Stage-2 loan approval & disbursement or decline.
+//lyn:auth manager
+func ManagerDecideLoanRPC(ctx context.Context, loanID string, approved bool, note string) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ManagerDecideLoan(ctx, u, loanID, approved, note); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerToggleFreezeRPC freezes or unfreezes a customer account.
+//lyn:auth manager
+func ManagerToggleFreezeRPC(ctx context.Context, accountID string, freeze bool, reason string) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ManagerSetAccountStatus(ctx, u, accountID, freeze, reason); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerResolveAlertRPC resolves an open AML alert as cleared or escalated.
+//lyn:auth manager
+func ManagerResolveAlertRPC(ctx context.Context, alertID string, status string, resolution string) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ManagerResolveAlert(ctx, u, alertID, status, resolution); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerRunSchedulesRPC runs scheduled interest accrual & vault reconciliation immediately.
+//lyn:auth manager
+func ManagerRunSchedulesRPC(ctx context.Context) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ManagerRunScheduledTasks(ctx, u); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerSimulateDLQRPC triggers a dead-letter job so managers can verify RetryFailed.
+//lyn:auth manager
+func ManagerSimulateDLQRPC(ctx context.Context) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ManagerSimulateFailedJob(ctx, u); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerRetryJobRPC retries a dead-letter job by ID.
+//lyn:auth manager
+func ManagerRetryJobRPC(ctx context.Context, jobID string) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if err := core.Default().ManagerRetryFailedJob(ctx, u, jobID); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerUpdatePolicyRPC updates dual-control wire threshold & savings APR via src/config.
+//lyn:auth manager
+func ManagerUpdatePolicyRPC(ctx context.Context, wireLimit float64, savingsAPR float64) (core.ManagerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ManagerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ManagerUpdatePolicy(ctx, u, core.BankPolicyInput{
+		WireDualLimit: wireLimit,
+		SavingsAPR:    savingsAPR,
+	}); err != nil {
+		return core.ManagerDashboard{}, err
+	}
+	return core.Default().GetManagerDashboard(ctx, u.ID), nil
+}
+
+// ManagerImpersonateRPC starts supervised impersonation via auth.Default.Impersonate.
+//lyn:auth manager
+func ManagerImpersonateRPC(ctx context.Context, userID string) (bool, error) {
+	target, err := core.Default().FindByID(userID)
+	if err != nil {
+		return false, lyn.NewRpcError("User not found", http.StatusNotFound)
+	}
+	auth.Default.Impersonate(target)
+	return true, nil
+}
+
+// ManagerConsole renders the Branch Manager Dual-Control, Risk, Workflows & Observability console.
+func ManagerConsole(initial core.ManagerDashboard) lyn.Node {
+	dash := lyn.State(initial)
+	activeTab := lyn.State("approvals")
+	wireLimit := lyn.State(fmt.Sprintf("%.0f", initial.Summary.WireDualLimit))
+	savingsAPR := lyn.State(fmt.Sprintf("%.2f", initial.Summary.SavingsAPR))
+	impTarget := lyn.State("u-alice")
+	banner := lyn.State("")
+
+	mgrWires := lyn.Filter(dash.Wires, func(w core.WireTransfer) bool {
+		return w.Status == "awaiting_manager"
+	})
+	mgrLoans := lyn.Filter(dash.Loans, func(ln core.LoanApplication) bool {
+		return ln.Status == "awaiting_manager"
+	})
+
+	return (
+		<div>
+			<div class="page-head">
+				<div>
+					<h1>Branch Manager &amp; Risk Console</h1>
+					<p class="page-sub">Dual-control wire/loan approvals, AML compliance, durable workflows, scheduler, mail outbox, SQL &amp; OpenTelemetry traces.</p>
+				</div>
+				<div style="display:flex; gap:8px; flex-wrap:wrap;">
+					<button type="button" class="btn btn-primary" onClick={() => {
+						dash = ManagerRunSchedulesRPC()
+						banner = "Executed scheduled EOD interest accrual & branch vault reconciliation."
+					}}>Run EOD Interest &amp; Reconcile</button>
+					<a href="/_lyn/studio" target="_blank" class="btn btn-navy">Open Lyn Studio</a>
+				</div>
+			</div>
+
+			{banner != "" ? <div class="alert alert-ok">{banner}</div> : nil}
+
+			<div class="grid-4">
+				<div class="kpi-card">
+					<div class="kpi-label">Branch Vault Deposits</div>
+					<div class="kpi-value">{fmt.Sprintf("$%.2f", dash.Summary.TotalDeposits)}</div>
+					<div class="kpi-sub">Held: {fmt.Sprintf("$%.2f", dash.Summary.TotalHeld)} · Cached</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Awaiting Manager</div>
+					<div class="kpi-value">{len(mgrWires) + len(mgrLoans)}</div>
+					<div class="kpi-sub">{len(mgrWires)} wires · {len(mgrLoans)} loans</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Active / Frozen Accts</div>
+					<div class="kpi-value">{dash.Summary.ActiveAccounts} / {dash.Summary.FrozenAccounts}</div>
+					<div class="kpi-sub">Open AML Alerts: {dash.Summary.OpenAlerts}</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Interest Runs &amp; Workflows</div>
+					<div class="kpi-value">{dash.Summary.InterestRunsCount} / {len(dash.Workflows)}</div>
+					<div class="kpi-sub">Mail Outbox: {len(dash.MailOutbox)} · Spans: {len(dash.Traces)}</div>
+				</div>
+			</div>
+
+			<div class="tabs">
+				<button type="button" class={activeTab == "approvals" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "approvals"}>Dual-Control Approvals</button>
+				<button type="button" class={activeTab == "accounts" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "accounts"}>Accounts &amp; AML Risk</button>
+				<button type="button" class={activeTab == "workflows" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "workflows"}>Workflows &amp; Queues</button>
+				<button type="button" class={activeTab == "observability" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "observability"}>Traces, SQL &amp; Mail</button>
+				<button type="button" class={activeTab == "policy" ? "tab-btn active" : "tab-btn"} onClick={() => activeTab = "policy"}>Policy &amp; Impersonation</button>
+			</div>
+
+			{activeTab == "approvals" ? (
+				<div>
+					<div class="card">
+						<h2>Stage-2 Dual-Control Wire Sign-Off ({len(mgrWires)} ready)</h2>
+						{len(mgrWires) == 0 ? (
+							<div class="empty-state">No clerk-verified wires awaiting final manager sign-off.</div>
+						) : (
+							<table>
+								<thead>
+									<tr><th>Wire</th><th>Route</th><th>Amount</th><th>Clerk Note</th><th>Final Decision</th></tr>
+								</thead>
+								<tbody>
+									{lyn.Map(mgrWires, func(w core.WireTransfer) lyn.Node {
+										return (
+											<tr key={w.ID}>
+												<td class="mono">{w.ID}</td>
+												<td>{w.FromAccountNo} → {w.ToAccountNo}<div style="font-size:0.78rem;color:#64748b;">{w.Memo}</div></td>
+												<td><strong>{fmt.Sprintf("$%.2f", w.Amount)}</strong></td>
+												<td>{w.ClerkNote}</td>
+												<td style="display:flex; gap:6px;">
+													<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+														dash = ManagerDecideWireRPC(w.ID, true, "Dual-control approved & released for settlement")
+														banner = "Wire " + w.ID + " settled via workflow completion!"
+													}}>Approve &amp; Settle</button>
+													<button type="button" class="btn btn-sm btn-danger" onClick={() => {
+														dash = ManagerDecideWireRPC(w.ID, false, "Rejected by branch manager")
+														banner = "Wire " + w.ID + " rejected and funds released."
+													}}>Reject</button>
+												</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						)}
+					</div>
+
+					<div class="card">
+						<h2>Stage-2 Credit Committee Loan Disbursement ({len(mgrLoans)} ready)</h2>
+						{len(mgrLoans) == 0 ? (
+							<div class="empty-state">No clerk-recommended loans awaiting manager approval.</div>
+						) : (
+							<table>
+								<thead>
+									<tr><th>Loan</th><th>Applicant</th><th>Principal</th><th>Clerk Note</th><th>Decision</th></tr>
+								</thead>
+								<tbody>
+									{lyn.Map(mgrLoans, func(ln core.LoanApplication) lyn.Node {
+										return (
+											<tr key={ln.ID}>
+												<td class="mono">{ln.ID}</td>
+												<td>{ln.ApplicantName} — {ln.Purpose}</td>
+												<td><strong>{fmt.Sprintf("$%.2f", ln.Principal)}</strong> ({ln.TermMonths}m @ {fmt.Sprintf("%.1f%%", ln.APR)})</td>
+												<td>{ln.ClerkNote}</td>
+												<td style="display:flex; gap:6px;">
+													<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+														dash = ManagerDecideLoanRPC(ln.ID, true, "Approved and disbursed to checking account")
+														banner = "Loan " + ln.ID + " disbursed to customer account!"
+													}}>Approve &amp; Disburse</button>
+													<button type="button" class="btn btn-sm btn-danger" onClick={() => {
+														dash = ManagerDecideLoanRPC(ln.ID, false, "Declined by credit committee")
+														banner = "Loan " + ln.ID + " declined."
+													}}>Decline</button>
+												</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						)}
+					</div>
+				</div>
+			) : nil}
+
+			{activeTab == "accounts" ? (
+				<div>
+					<div class="card">
+						<h2>Branch Accounts &amp; Compliance Freeze Controls</h2>
+						<table>
+							<thead><tr><th>Account</th><th>Owner</th><th>Type</th><th>Balance</th><th>Held</th><th>Status</th><th>Control</th></tr></thead>
+							<tbody>
+								{lyn.Map(dash.Accounts, func(a core.Account) lyn.Node {
+									return (
+										<tr key={a.ID}>
+											<td class="mono">{a.Number}</td>
+											<td>{a.OwnerName}</td>
+											<td>{a.Type}</td>
+											<td>{fmt.Sprintf("$%.2f", a.Balance)}</td>
+											<td>{fmt.Sprintf("$%.2f", a.HeldAmount)}</td>
+											<td><span class={"badge badge-" + a.Status}>{a.Status}</span></td>
+											<td>
+												{a.Status == "active" ? (
+													<button type="button" class="btn btn-sm btn-danger" onClick={() => {
+														dash = ManagerToggleFreezeRPC(a.ID, true, "Pending AML source-of-funds review")
+														banner = "Account " + a.Number + " frozen and customer notified."
+													}}>Freeze</button>
+												) : (
+													<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+														dash = ManagerToggleFreezeRPC(a.ID, false, "Compliance review cleared")
+														banner = "Account " + a.Number + " unfrozen."
+													}}>Unfreeze</button>
+												)}
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+
+					<div class="card">
+						<h2>AML &amp; Fraud Compliance Alerts ({len(dash.Alerts)})</h2>
+						<table>
+							<thead><tr><th>Alert</th><th>Account</th><th>Amount</th><th>Severity</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
+							<tbody>
+								{lyn.Map(dash.Alerts, func(al core.FraudAlert) lyn.Node {
+									return (
+										<tr key={al.ID}>
+											<td class="mono">{al.ID}</td>
+											<td class="mono">{al.AccountNo}</td>
+											<td>{fmt.Sprintf("$%.2f", al.Amount)}</td>
+											<td><span class={"badge badge-" + al.Severity}>{al.Severity}</span></td>
+											<td>{al.Reason}</td>
+											<td><span class={"badge badge-" + al.Status}>{al.Status}</span></td>
+											<td style="display:flex; gap:6px;">
+												{al.Status == "open" ? (
+													<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+														dash = ManagerResolveAlertRPC(al.ID, "cleared", "False positive confirmed with supporting invoice")
+														banner = "Cleared alert " + al.ID
+													}}>Clear</button>
+												) : nil}
+												{al.Status == "open" ? (
+													<button type="button" class="btn btn-sm btn-warn" onClick={() => {
+														dash = ManagerResolveAlertRPC(al.ID, "escalated", "Filed SAR with regulatory unit")
+														banner = "Escalated alert " + al.ID + " to SAR"
+													}}>Escalate</button>
+												) : nil}
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			) : nil}
+
+			{activeTab == "workflows" ? (
+				<div>
+					<div class="card">
+						<h2>Durable Workflow Runs (src/workflow)</h2>
+						{len(dash.Workflows) == 0 ? (
+							<div class="empty-state">No workflow runs recorded yet. Submit a high-value wire or loan application to launch one.</div>
+						) : (
+							<table>
+								<thead><tr><th>Run ID</th><th>Workflow</th><th>Status</th><th>Waiting Event</th><th>Journaled Steps</th></tr></thead>
+								<tbody>
+									{lyn.Map(dash.Workflows, func(wf core.WorkflowRunView) lyn.Node {
+										return (
+											<tr key={wf.ID}>
+												<td class="mono">{wf.ID}</td>
+												<td class="mono">{wf.Name}</td>
+												<td><span class={"badge badge-" + wf.Status}>{wf.Status}</span></td>
+												<td class="mono">{wf.WaitingEvent == "" ? "—" : wf.WaitingEvent}</td>
+												<td>{wf.StepsCount}</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						)}
+					</div>
+
+					<div class="grid-2">
+						<div class="card">
+							<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+								<h2 style="margin:0;">Background Queue &amp; Dead-Letter ({len(dash.FailedJobs)})</h2>
+								<button type="button" class="btn btn-sm btn-warn" onClick={() => {
+									dash = ManagerSimulateDLQRPC()
+									banner = "Simulated a failing compliance job into the dead-letter queue."
+								}}>Simulate DLQ Job</button>
+							</div>
+							{len(dash.FailedJobs) == 0 ? (
+								<div class="empty-state">Queue healthy — 0 failed jobs ({dash.QueuedCount} queued).</div>
+							) : (
+								<table>
+									<thead><tr><th>Job</th><th>Queue</th><th>Error</th><th>Retry</th></tr></thead>
+									<tbody>
+										{lyn.Map(dash.FailedJobs, func(fj core.FailedJobView) lyn.Node {
+											return (
+												<tr key={fj.ID}>
+													<td class="mono">{fj.JobName}</td>
+													<td>{fj.Queue}</td>
+													<td style="font-size:0.78rem;">{fj.LastError}</td>
+													<td>
+														<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+															dash = ManagerRetryJobRPC(fj.ID)
+															banner = "Retried dead-letter job " + fj.ID
+														}}>Retry</button>
+													</td>
+												</tr>
+											)
+										})}
+									</tbody>
+								</table>
+							)}
+						</div>
+
+						<div class="card">
+							<h2>Scheduled Cron Tasks (src/schedule)</h2>
+							<table>
+								<thead><tr><th>Task</th><th>Cron</th><th>Last Run</th></tr></thead>
+								<tbody>
+									{lyn.Map(dash.ScheduleTasks, func(st core.ScheduleTaskView) lyn.Node {
+										return (
+											<tr key={st.Name}>
+												<td class="mono">{st.Name}</td>
+												<td class="mono">{st.Expr}</td>
+												<td style="font-size:0.78rem;">{st.LastRun}</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+			) : nil}
+
+			{activeTab == "observability" ? (
+				<div>
+					<div class="grid-2">
+						<div class="card">
+							<h2>OpenTelemetry Trace Spans ({len(dash.Traces)})</h2>
+							<table>
+								<thead><tr><th>Span</th><th>Kind</th><th>Status</th><th>Duration</th></tr></thead>
+								<tbody>
+									{lyn.Map(dash.Traces, func(sp core.SpanView) lyn.Node {
+										return (
+											<tr key={sp.SpanID}>
+												<td class="mono">{sp.Name}</td>
+												<td>{sp.Kind}</td>
+												<td><span class={"badge badge-" + sp.Status}>{sp.Status}</span></td>
+												<td>{fmt.Sprintf("%.2f ms", sp.DurationMs)}</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+
+						<div class="card">
+							<h2>Mail Outbox (src/mail + .lyng HTML Templates)</h2>
+							{len(dash.MailOutbox) == 0 ? (
+								<div class="empty-state">No emails sent yet. Trigger a deposit, transfer, or approval to inspect MIME HTML mail.</div>
+							) : (
+								<table>
+									<thead><tr><th>To</th><th>Subject</th><th>HTML</th></tr></thead>
+									<tbody>
+										{lyn.MapIndexed(dash.MailOutbox, func(idx int, m core.MailOutboxView) lyn.Node {
+											return (
+												<tr key={idx}>
+													<td class="mono">{m.To}</td>
+													<td>{m.Subject}</td>
+													<td>{m.HasHTML ? "Yes" : "Text"}</td>
+												</tr>
+											)
+										})}
+									</tbody>
+								</table>
+							)}
+						</div>
+					</div>
+
+					<div class="grid-2">
+						<div class="card">
+							<h2>Embedded SQL Query Log (src/db)</h2>
+							<p class="page-sub" style="margin-bottom:8px;">Tables: {lyn.Str(dash.SQLTables)}</p>
+							<table>
+								<thead><tr><th>SQL Statement</th><th>ms</th></tr></thead>
+								<tbody>
+									{lyn.MapIndexed(dash.SQLQueries, func(idx int, ql core.QueryLogView) lyn.Node {
+										return (
+											<tr key={idx}>
+												<td class="mono" style="font-size:0.76rem;">{ql.SQL}</td>
+												<td>{fmt.Sprintf("%.2f", ql.DurationMs)}</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+
+						<div class="card">
+							<h2>Audit Trail &amp; Storage Files</h2>
+							<p class="page-sub" style="margin-bottom:8px;">Storage Objects ({len(dash.StorageFiles)}): {lyn.Str(dash.StorageFiles)}</p>
+							<table>
+								<thead><tr><th>Actor</th><th>Action</th><th>Detail</th></tr></thead>
+								<tbody>
+									{lyn.Map(dash.Audit, func(au core.AuditEntry) lyn.Node {
+										return (
+											<tr key={au.ID}>
+												<td>{au.ActorID} <span class={"badge badge-" + au.ActorRole}>{au.ActorRole}</span></td>
+												<td class="mono">{au.Action}</td>
+												<td style="font-size:0.8rem;">{au.Detail}</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+			) : nil}
+
+			{activeTab == "policy" ? (
+				<div class="grid-2">
+					<div class="card">
+						<h2>Branch Policy Thresholds (src/config)</h2>
+						<div class="form-row">
+							<label>Dual-Control Wire Limit (USD)</label>
+							<input type="number" value={wireLimit} onInput={(e) => wireLimit = e.target.value} />
+						</div>
+						<div class="form-row">
+							<label>Default Savings APR (%)</label>
+							<input type="number" step="0.05" value={savingsAPR} onInput={(e) => savingsAPR = e.target.value} />
+						</div>
+						<button type="button" class="btn btn-primary" onClick={() => {
+							dash = ManagerUpdatePolicyRPC(lyn.Float(wireLimit), lyn.Float(savingsAPR))
+							banner = "Updated live bank policy in src/config and invalidated branch cache."
+						}}>Save Policy</button>
+					</div>
+
+					<div class="card">
+						<h2>Supervised User Impersonation (src/auth)</h2>
+						<p class="page-sub" style="margin-bottom:12px;">Switch into any Customer or Clerk session to verify their view without knowing their password.</p>
+						<div class="form-row">
+							<label>Target User</label>
+							<select value={impTarget} onChange={(e) => impTarget = e.target.value}>
+								{lyn.Map(dash.Users, func(u core.BankUser) lyn.Node {
+									return <option key={u.ID} value={u.ID}>{u.Name} ({u.Role} — {u.Email})</option>
+								})}
+							</select>
+						</div>
+						<button type="button" class="btn btn-warn" onClick={() => {
+							ManagerImpersonateRPC(impTarget)
+							lyn.Navigate("/accounts")
+						}}>Start Impersonation</button>
+					</div>
+				</div>
+			) : nil}
+		</div>
+	)
+}

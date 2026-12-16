@@ -1,0 +1,525 @@
+package lyn
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ProjectConfig mirrors `lyn.json` in a Lyn Go project.
+type ProjectConfig struct {
+	Sources    map[string]string `json:"sources"`
+	Cache      string            `json:"cache,omitempty"`
+	Pages      string            `json:"pages,omitempty"`
+	Navigation string            `json:"navigation,omitempty"` // "spa" or "ssr"
+	PublicDir  string            `json:"public,omitempty"`     // defaults to "public"
+}
+
+// Middleware wraps an http.Handler in the App pipeline.
+type Middleware func(http.Handler) http.Handler
+
+// RequestRecord holds observability metadata for Lyn Studio's Request & SQL Profiler.
+type RequestRecord struct {
+	ID         string      `json:"id"`
+	Method     string      `json:"method"`
+	Path       string      `json:"path"`
+	Status     int         `json:"status"`
+	DurationMs float64     `json:"durationMs"`
+	Kind       string      `json:"kind"` // "page", "rpc", "endpoint", "static"
+	Timestamp  time.Time   `json:"timestamp"`
+	Headers    http.Header `json:"headers,omitempty"`
+	Error      string      `json:"error,omitempty"`
+}
+
+// ProfilerHook records HTTP requests when Lyn Studio / dev profiling is enabled.
+type ProfilerHook func(rec RequestRecord)
+
+// ErrorPageHook renders a rich dev error page on panic or 500 error.
+type ErrorPageHook func(w http.ResponseWriter, r *http.Request, recovered any)
+
+// App is the complete net/http.Handler for a Lyn Go web application.
+type App struct {
+	Config     ProjectConfig
+	BaseDir    string
+	Routes     *RouteTable
+	Server     *ServerRegistry
+	Components *ComponentRegistry
+	Contexts   *ContextRegistry
+	Enforcer   PolicyEnforcer
+	SPA        bool
+	Hot        bool
+	Debug      bool
+	NonceFunc  func(r *http.Request) string
+	Studio     http.Handler
+	HMR        http.Handler
+	Broadcast  http.Handler
+	Live       http.Handler
+	OnRequest  ProfilerHook
+	// OnPanic renders a rich error page for recovered panics. It is only invoked
+	// when the App runs in Debug or Hot mode; in production a plain generic 500
+	// (HTML or JSON depending on Accept) is written and the panic value is never shown.
+	OnPanic ErrorPageHook
+	// MaxUploadBytes caps the total size of multipart/form-data endpoint request
+	// bodies (0 = DefaultMaxUploadBytes, 32 MiB; negative = unlimited). Larger
+	// bodies are rejected with 413.
+	MaxUploadBytes int64
+	// TrustedOrigins lists extra origins (e.g. "https://admin.example.com") allowed
+	// to send unsafe-method (POST/PUT/PATCH/DELETE) requests to //lyn:route endpoints.
+	// Same-origin requests and requests carrying an Authorization header are always
+	// allowed. Use "*" to disable the endpoint cross-site check entirely.
+	TrustedOrigins []string
+	middlewares    []Middleware
+}
+
+// NewApp creates a new App backed by the global Default* registries.
+func NewApp() *App {
+	app := &App{
+		Routes:     DefaultRoutes,
+		Server:     DefaultServer,
+		Components: DefaultComponents,
+		Contexts:   DefaultContexts,
+		SPA:        true,
+	}
+	if os.Getenv("LYN_HOT") == "1" {
+		app.Hot = true
+		app.Debug = true
+		app.Server.Debug = true
+	}
+	return app
+}
+
+// FromConfig loads `lyn.json` (or defaults if missing) and configures an App.
+func FromConfig(path string) *App {
+	app := NewApp()
+	abs, err := filepath.Abs(path)
+	if err == nil {
+		app.BaseDir = filepath.Dir(abs)
+	}
+	if data, err := os.ReadFile(path); err == nil {
+		var cfg ProjectConfig
+		if json.Unmarshal(data, &cfg) == nil {
+			app.Config = cfg
+			if cfg.Navigation == "ssr" {
+				app.SPA = false
+			} else if cfg.Navigation == "spa" {
+				app.SPA = true
+			}
+		}
+	}
+	if app.Config.PublicDir == "" {
+		app.Config.PublicDir = "public"
+	}
+	return app
+}
+
+// Use appends global HTTP middleware(s) to the App pipeline.
+func (a *App) Use(mw ...Middleware) *App {
+	a.middlewares = append(a.middlewares, mw...)
+	return a
+}
+
+// SetHot enables/disables hot reload mode and debug error output.
+func (a *App) SetHot(hot bool) *App {
+	a.Hot = hot
+	a.Debug = hot
+	a.Server.Debug = hot
+	return a
+}
+
+// ServeHTTP dispatches all Lyn HTTP routes through the middleware pipeline.
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var handler http.Handler = http.HandlerFunc(a.dispatch)
+	for i := len(a.middlewares) - 1; i >= 0; i-- {
+		handler = a.middlewares[i](handler)
+	}
+	handler.ServeHTTP(w, r)
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Flush() {
+	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := sr.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, fmt.Errorf("lyn: underlying ResponseWriter does not support hijacking")
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
+func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	r = r.WithContext(WithHTTP(r.Context(), sr, r))
+	kind := "page"
+
+	defer func() {
+		if rec := recover(); rec != nil {
+			if a.OnRequest != nil {
+				a.OnRequest(RequestRecord{
+					Method:     r.Method,
+					Path:       r.URL.Path,
+					Status:     http.StatusInternalServerError,
+					DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
+					Kind:       kind,
+					Timestamp:  start,
+					Headers:    r.Header.Clone(),
+					Error:      fmt.Sprint(rec),
+				})
+			}
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			if a.OnPanic != nil && (a.Debug || a.Hot) {
+				a.OnPanic(sr, r, rec)
+				return
+			}
+			writeGenericServerError(sr, r)
+			return
+		}
+		if a.OnRequest != nil && !strings.HasPrefix(r.URL.Path, "/_lyn/studio") && r.URL.Path != "/_lyn/hmr" {
+			a.OnRequest(RequestRecord{
+				Method:     r.Method,
+				Path:       r.URL.Path,
+				Status:     sr.status,
+				DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
+				Kind:       kind,
+				Timestamp:  start,
+				Headers:    r.Header.Clone(),
+			})
+		}
+	}()
+
+	p := r.URL.Path
+
+	// 1. Embedded JS runtime
+	if p == "/_lyn/lyn.js" {
+		kind = "static"
+		ServeRuntimeAsset(sr, r)
+		return
+	}
+
+	// 2. RPC endpoint
+	if p == "/_lyn/rpc" {
+		kind = "rpc"
+		enforcer := a.Server.Enforcer
+		if enforcer == nil {
+			enforcer = a.Enforcer
+		}
+		a.Server.handleHTTP(sr, r, enforcer)
+		return
+	}
+
+	// 3. HMR endpoint
+	if p == "/_lyn/hmr" && a.HMR != nil {
+		kind = "hmr"
+		a.HMR.ServeHTTP(sr, r)
+		return
+	}
+
+	// 3b. Real-time Broadcast WebSocket & SSE endpoint
+	if (p == "/_lyn/ws" || p == "/_lyn/events") && a.Broadcast != nil {
+		kind = "broadcast"
+		a.Broadcast.ServeHTTP(sr, r)
+		return
+	}
+
+	// 3c. Realtime live() cursor-polling / SSE hub endpoint
+	if p == "/_lyn/live" && a.Live != nil {
+		kind = "live"
+		a.Live.ServeHTTP(sr, r)
+		return
+	}
+
+	// 4. Lyn Studio
+	if (p == "/_lyn/studio" || strings.HasPrefix(p, "/_lyn/studio/")) && a.Studio != nil {
+		kind = "studio"
+		a.Studio.ServeHTTP(sr, r)
+		return
+	}
+
+	// 5. Static files in public/
+	if a.servePublicFile(sr, r) {
+		kind = "static"
+		return
+	}
+
+	// 6. Trailing slash canonicalization (308). The target is built from the
+	// escaped path and always starts with exactly one "/" so it can never become
+	// a scheme-relative ("//evil.com") or backslash ("/\evil.com") open redirect.
+	esc := r.URL.EscapedPath()
+	if len(esc) > 1 && strings.HasSuffix(esc, "/") {
+		target := canonicalRedirectPath(esc)
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		sr.Header().Set("Location", target)
+		sr.WriteHeader(http.StatusPermanentRedirect)
+		return
+	}
+
+	// 7. JSON Endpoints (matched on the escaped path; each segment is unescaped exactly once)
+	isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
+	ep, params, allowed := a.Routes.MatchEndpoint(r.Method, esc)
+	if ep != nil {
+		kind = "endpoint"
+		ServeEndpointWith(sr, r, ep, params, a.endpointOptions())
+		return
+	}
+
+	var route *PageRoute
+	var pathParams map[string]string
+	var matched bool
+	if len(allowed) > 0 || isRead {
+		route, pathParams, matched = a.Routes.MatchPage(esc)
+	}
+	if len(allowed) > 0 && !(isRead && matched) {
+		// The path belongs to endpoint(s) with other methods and no page serves it.
+		kind = "endpoint"
+		sr.Header().Set("Allow", allowHeader(allowed, matched))
+		if r.Method == http.MethodOptions {
+			sr.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeEndpointError(sr, NewRpcError("Method not allowed", http.StatusMethodNotAllowed), a.Debug)
+		return
+	}
+
+	// 8. Page routes (GET / HEAD)
+	if !isRead {
+		sr.Header().Set("Allow", "GET, HEAD")
+		http.Error(sr, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	if matched && a.Enforcer != nil {
+		if err := a.Enforcer.Enforce(sr, r, route.Component, route.Auth, route.RateLimit, route.Middleware); err != nil {
+			status, msg := errorStatusAndMessage(err, a.Debug)
+			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
+				http.Redirect(sr, r, route.Auth.Redirect, http.StatusFound)
+				return
+			}
+			if acceptsHTML(r.Header.Get("Accept")) {
+				writeHTMLError(sr, status, msg)
+				return
+			}
+			writeEndpointError(sr, err, a.Debug)
+			return
+		}
+	}
+
+	session := NewRenderSession(r.Context(), r, a.Routes, a.Contexts, a.Components)
+	nonce := ""
+	if a.NonceFunc != nil {
+		nonce = a.NonceFunc(r)
+	}
+	renderStart := time.Now()
+	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot, a.Debug, nonce)
+	if redirURL != "" {
+		http.Redirect(sr, r, redirURL, status)
+		return
+	}
+
+	sr.Header().Set("Content-Type", "text/html; charset=utf-8")
+	sr.Header().Set("Vary", "X-Lyn-Navigate")
+	if a.Hot || a.Debug {
+		durMs := float64(time.Since(renderStart).Microseconds()) / 1000.0
+		sr.Header().Set("Server-Timing", fmt.Sprintf("lyn-render;dur=%.2f", durMs))
+	}
+	sr.WriteHeader(status)
+	if r.Method != http.MethodHead {
+		_, _ = sr.Write([]byte(doc))
+	}
+}
+
+// canonicalRedirectPath strips trailing slashes from an escaped request path and
+// collapses leading slashes/backslashes so the result always starts with exactly
+// one "/" (never "//host" or "/\host", which browsers treat as another origin).
+func canonicalRedirectPath(escaped string) string {
+	cleaned := path.Clean("/" + strings.Trim(escaped, "/"))
+	return "/" + strings.TrimLeft(cleaned, "/\\")
+}
+
+var allowOrder = map[string]int{
+	http.MethodGet: 1, http.MethodHead: 2, http.MethodPost: 3, http.MethodPut: 4,
+	http.MethodPatch: 5, http.MethodDelete: 6, http.MethodOptions: 7,
+}
+
+// allowHeader builds the Allow header value for a path served by endpoints
+// (and optionally a page), always including HEAD for GET and OPTIONS.
+func allowHeader(endpointMethods []string, page bool) string {
+	set := map[string]bool{http.MethodOptions: true}
+	for _, m := range endpointMethods {
+		set[m] = true
+		if m == http.MethodGet {
+			set[http.MethodHead] = true
+		}
+	}
+	if page {
+		set[http.MethodGet] = true
+		set[http.MethodHead] = true
+	}
+	out := make([]string, 0, len(set))
+	for m := range set {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		oi, oj := allowOrder[out[i]], allowOrder[out[j]]
+		if oi == 0 {
+			oi = 100
+		}
+		if oj == 0 {
+			oj = 100
+		}
+		if oi != oj {
+			return oi < oj
+		}
+		return out[i] < out[j]
+	})
+	return strings.Join(out, ", ")
+}
+
+// writeGenericServerError writes a 500 response that never reveals panic details.
+func writeGenericServerError(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if acceptsHTML(r.Header.Get("Accept")) {
+		writeHTMLError(w, http.StatusInternalServerError, "Internal server error")
+		return
+	}
+	writeEndpointError(w, errors.New("internal server error"), false)
+}
+
+func (a *App) endpointOptions() EndpointOptions {
+	opts := EndpointOptions{
+		Enforcer:       a.Enforcer,
+		Debug:          a.Debug,
+		MaxUploadBytes: a.MaxUploadBytes,
+		TrustedOrigins: a.TrustedOrigins,
+	}
+	if a.Server != nil {
+		opts.MaxBodyBytes = a.Server.MaxBodyBytes
+	}
+	return opts
+}
+
+func errorStatusAndMessage(err error, debug bool) (int, string) {
+	var rpcErr *RpcError
+	if errors.As(err, &rpcErr) {
+		status := rpcErr.Status
+		if status == 0 {
+			status = http.StatusBadRequest
+		}
+		return status, rpcErr.Message
+	}
+	if debug {
+		return http.StatusInternalServerError, err.Error()
+	}
+	return http.StatusInternalServerError, "Internal server error"
+}
+
+func acceptsHTML(accept string) bool {
+	if accept == "" {
+		return false
+	}
+	lower := strings.ToLower(accept)
+	htmlIdx := strings.Index(lower, "text/html")
+	if htmlIdx < 0 {
+		return false
+	}
+	jsonIdx := strings.Index(lower, "application/json")
+	return jsonIdx < 0 || htmlIdx < jsonIdx
+}
+
+func writeHTMLError(w http.ResponseWriter, status int, msg string) {
+	title := http.StatusText(status)
+	if title == "" {
+		title = "Error"
+	}
+	if msg == "" {
+		msg = title
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w,
+		`<!DOCTYPE html><html><head><meta charset="utf-8"><title>%d %s</title></head><body><h1>%d %s</h1><p>%s</p></body></html>`,
+		status, Escape(title), status, Escape(title), Escape(msg),
+	)
+}
+
+func (a *App) servePublicFile(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	pub := a.Config.PublicDir
+	if pub == "" {
+		pub = "public"
+	}
+	if !filepath.IsAbs(pub) && a.BaseDir != "" {
+		pub = filepath.Join(a.BaseDir, pub)
+	}
+	cleaned := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
+	if cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		return false
+	}
+	full := filepath.Join(pub, cleaned)
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	http.ServeFile(w, r, full)
+	return true
+}
+
+// ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or ":8080").
+func (a *App) ListenAndServe(addr string) error {
+	if addr == "" {
+		addr = os.Getenv("LYN_ADDR")
+	}
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           a,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	return srv.ListenAndServe()
+}
+
+// MustRun starts ListenAndServe and exits fatally on error.
+func (a *App) MustRun() {
+	addr := os.Getenv("LYN_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	log.Printf("Lyn listening on http://%s", addr)
+	if err := a.ListenAndServe(addr); err != nil {
+		log.Fatal(err)
+	}
+}

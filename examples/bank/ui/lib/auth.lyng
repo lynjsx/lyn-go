@@ -1,0 +1,76 @@
+package lib
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lyn-framework/lyn-go/src/auth"
+
+	"bank/core"
+)
+
+// CurrentBankUser returns the authenticated BankUser for the current HTTP/page request.
+func CurrentBankUser(ctx context.Context) (core.BankUser, bool) {
+	r := lyn.Request(ctx)
+	u := auth.Default.User(r)
+	if u == nil {
+		return core.BankUser{}, false
+	}
+	for _, bu := range core.Default().ListBankUsers() {
+		if bu.ID == u.ID {
+			return bu, true
+		}
+	}
+	return core.BankUser{ID: u.ID, Email: u.Email, Name: u.Name, Role: u.Role, Abilities: u.Abilities}, true
+}
+
+// SignIn verifies PBKDF2 credentials via src/auth and binds an HttpOnly session cookie.
+//lyn:ratelimit 30 60
+func SignIn(ctx context.Context, email string, password string) (core.BankUser, error) {
+	w := lyn.ResponseWriter(ctx)
+	r := lyn.Request(ctx)
+	u, err := auth.Default.Attempt(w, r, email, password)
+	if err != nil {
+		return core.BankUser{}, err
+	}
+	for _, bu := range core.Default().ListBankUsers() {
+		if bu.ID == u.ID {
+			return bu, nil
+		}
+	}
+	return core.BankUser{ID: u.ID, Email: u.Email, Name: u.Name, Role: u.Role}, nil
+}
+
+// QuickSignIn signs into one of the demo personas for rapid role switching.
+func QuickSignIn(ctx context.Context, email string) (core.BankUser, error) {
+	return SignIn(ctx, email, "bank1234")
+}
+
+// SignOut destroys the active session cookie and stops any active impersonation.
+func SignOut(ctx context.Context) (bool, error) {
+	auth.Default.StopImpersonating()
+	w := lyn.ResponseWriter(ctx)
+	r := lyn.Request(ctx)
+	auth.Default.Logout(w, r)
+	return true, nil
+}
+
+// IssuePersonalToken mints a stateless HMAC-SHA256 Bearer token for /api/v1/* access.
+//lyn:auth
+func IssuePersonalToken(ctx context.Context) (string, error) {
+	r := lyn.Request(ctx)
+	u := auth.Default.User(r)
+	if u == nil {
+		return "", lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	return auth.Default.IssueToken(u, 12*time.Hour)
+}
+
+// StopImpersonation clears supervised impersonation on auth.Default.
+//lyn:auth
+func StopImpersonation(ctx context.Context) (bool, error) {
+	auth.Default.StopImpersonating()
+	return true, nil
+}

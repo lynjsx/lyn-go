@@ -1,0 +1,138 @@
+# Lyn for Go (`lyn-go`)
+
+**Interactive web apps in plain Go.** Write components as Go functions returning `lyn.Node` with JSX in `.lyng` files. Lyn renders them on the server with full static typing, compiles the reactive parts into tiny JavaScript on top of a **3.9 KB** gzipped runtime, turns the Go functions your event handlers call into typed RPC endpoints automatically, and compiles the whole app into a **single native Go binary** with zero external dependencies and no Node.js required.
+
+> New to Lyn-Go? Start with the step-by-step **[Developer User Guide (`USERGUIDE.md`)](USERGUIDE.md)** (tiny copy-paste examples for every feature) or browse **[`llms.txt`](llms.txt)** and **[`docs/`](docs/)**.
+
+```go
+package counter
+
+import (
+    "fmt"
+    "sync"
+
+    "github.com/lyn-framework/lyn-go/lyn"
+)
+
+var (
+    mu   sync.Mutex
+    cart = map[string]int{}
+)
+
+func AddToCart(sku string, qty int) int {
+    mu.Lock()
+    defer mu.Unlock()
+    cart[sku] += qty
+    total := 0
+    for _, n := range cart {
+        total += n
+    }
+    return total
+}
+
+func ProductCard(sku string, name string, price float64) lyn.Node {
+    qty := lyn.State(1)
+    inCart := lyn.State(0)
+
+    return (
+        <article>
+            <h2>{name}</h2>
+            <p>{qty} × {fmt.Sprintf("%.2f", price)} = <b>{fmt.Sprintf("%.2f", float64(qty)*price)}</b></p>
+            <button onClick={() => qty = max(1, qty - 1)}>−</button>
+            <button onClick={() => qty++}>+</button>
+            <button onClick={() => inCart = AddToCart(sku, qty)}>Add to cart</button>
+            {inCart > 0 ? <p>{inCart} in your cart</p> : nil}
+        </article>
+    )
+}
+```
+
+That's the whole feature:
+
+- **Finished HTML on first paint.** `ProductCard` renders on the server with Go's native performance and concurrency.
+- **`+` and `−` never touch the server.** `qty`, `max()`, and `fmt.Sprintf("%.2f", ...)` compile to small JavaScript keeping Go's behavior.
+- **"Add to cart" calls `AddToCart()` on the server.** Lyn sees that the handler calls it and generates a zero-reflection typed RPC wrapper at `POST /_lyn/rpc` with `X-Lyn-Rpc` / `Origin` / `Sec-Fetch-Site` protection built in.
+- **Compiles to one Go binary, clean source tree.** `lyn build` compiles every `.lyng` file into `.lyn-cache/gen/` with a Go `-overlay` file (keeping `ui/` 100% pure `.lyng` files) and embeds the minified browser runtime via `//go:embed`, producing a single standalone executable.
+
+## Why Lyn-Go
+
+- **One language, one file, zero Node.js.** Markup, client reactivity, and server logic live side-by-side in Go with zero third-party Go dependencies in `go.mod`.
+- **JavaScript only where it pays.** A component without state or handlers ships **0 bytes** of JS. Interactive islands run on a **3.9 KB** gzipped core runtime (`/_lyn/lyn.js`). Blocks, child components, shared context, RPC client, reactive `call.js`, realtime `live.js`, SPA navigation, and Go stdlib helpers (`fmt.Sprintf`, `strings.*`, `strconv.*`, `math.*`, `slices.*`, `url.QueryEscape`, etc.) are tree-shaken per page.
+- **Reactive `lyn.Call` with Upload Progress.** `data, status, errMsg, loading, run, progress := lyn.Call[T](url, ...)` wraps external API fetches, callbacks, and multipart `File`/`Blob`/`FormData` uploads with live 0–100% XHR progress, latest-wins race protection, and `AbortController` cleanup.
+- **Realtime `lyn.Live` & `lyn.LiveChannel` (`src/live`).** Subscribe component state to auto-tracked DB table reads (`lyn.Live(ListOrders())`) or explicit channels (`lyn.LiveChannel("job:"+id, init)`) with deny-by-default channel auth, multiplexed ETag `304` polling, native SSE (`?stream=1`), SQL Database, pure-Go RESP2 Redis, Mercure Hub, and external Push Hub transports.
+- **File-based pages, reactive `Page`, & shallow SPA navigation.** `ui/pages/products/product.lyng` with `//lyn:route /products/{sku}` and `ui/pages/layout.lyng` render SSR first, swap only the deepest shared `<lyn-slot>` on navigation, keep `lyn.PageTitle`/`lyn.PageHead`/`lyn.PagePath` reactive in the browser, and support shallow URL updates (`lyn.Navigate("?tab="+tab, lyn.WithShallow(), lyn.WithTitle(...))`).
+- **JSON & multipart upload endpoints from plain functions.** Put `//lyn:route POST /api/upload` on a Go function accepting `*lyn.UploadedFile` (with `Validate(lyn.UploadRules{...})`, `Hash()`, `Extension()`, `Contents()`) or flat JSON structs.
+- **Static checks, `lyn lsp` (LSP 3.17), & VS Code extension (`0.2.0`).** `lyn check` reports JSX, reactivity, prop, and route errors with *"Did you mean ...?"* quick fixes (`--format=text|github|json`). `lyn lsp` delivers zero-dep LSP 3.17 intelligence to **Neovim, Zed, Helix, and VS Code**, alongside the packaged `editors/vscode/lyn-go-vscode-0.2.0.vsix` (`.lyng` light/dark icons, `//lyn:service` & v0.8.0 builtin highlighting/snippets, optional `lyn.lsp.enable` mode).
+- **Native Go HMR, split clusters & Lyn Studio (`/_lyn/studio`).** `lyn serve` watches `.lyng`/`.go`/`.css` files, hot-reloads CSS immediately or rebuilds & atomically swaps the Go binary (or an entire `--split --replicas=N` microservice cluster) behind an in-process SSE hub. Built-in Lyn Studio provides an RPC Playground, Auth Impersonation, Middleware Audit, DB Explorer & Migrations, Queue Progress, Live Subscriptions (`/_lyn/studio/api/live`), Request/SQL Profiler, OTel Traces, and live Diagnostics. Studio is development-only: it switches itself off outside `lyn serve` (unless `LYN_STUDIO=1`) and only answers loopback clients on a loopback `Host`.
+- **Full-stack zero-dependency packages under `src/` (all batteries included — see [`docs/`](docs/)):**
+  - `src/live` — realtime `lyn.Live(...)` & `lyn.LiveChannel(...)` subscriptions (`app.Live = live.Default`), deny-by-default `live.Channel`, `live.Watch`, ETag `304`, native SSE `?stream=1`, Memory/Database/RESP2 Redis/Mercure/Push Hub ([`docs/live.md`](docs/live.md))
+  - `src/lsp` — zero-dep **LSP 3.17** JSON-RPC 2.0 language server over stdio (`lyn lsp`) for Neovim, Zed, Helix, and VS Code ([`docs/lsp.md`](docs/lsp.md))
+  - `src/config` — `.env` parser (`export`, multiline quotes, `${VAR:-default}`, secret masking) & dot-notation config ([`docs/config.md`](docs/config.md))
+  - `src/validate` — declarative `validate.Validate(data, rules)` AND type-safe struct validation (`validate.Struct(&req)`, `validate.DecodeAndValidate[T](r)`) returning HTTP 422 `*validate.ValidationError` ([`docs/validate.md`](docs/validate.md))
+  - `src/auth` — HttpOnly/SameSite cookie sessions (`Lookup`, `PruneExpired`, mutex-safe `Set`/`GetValue`/`Delete`), CSRF, PBKDF2-SHA256, stateless HMAC-SHA256 tokens, **OAuth 2.0 PKCE S256** (`github`, `google`, `discord`, `microsoft`, custom providers), `//lyn:auth`, `//lyn:ratelimit`, `//lyn:middleware`, `CORS`, `SecurityHeaders`, per-session & Studio impersonation ([`docs/auth.md`](docs/auth.md))
+  - `src/db` — `database/sql` manager (**SQLite / Postgres / MySQL / SQL Server `sqlsrv`**), lazy `db.Register` & `IsConnected`, `EnableWAL`, `TransactionWithOptions` (`BEGIN IMMEDIATE` + nested `SAVEPOINT` / `SAVE TRANSACTION`), `LockForUpdate`, dialect-aware `Upsert`, live `SetReadHook`/`SetWriteHook`, `Schema` DDL, `Migrator`, `Seeder`, generic `Repo[T]`, and N+1-free batched eager loaders ([`docs/db.md`](docs/db.md))
+  - `src/cache` — unified `cache.Store` with **Memory** (TTL + `PutTagged`/`FlushTag`), **Database** (`_lyn_cache`), pure-Go **Redis RESP2** client, `cache.Remember[T]`, and `cache.Fake()` ([`docs/cache.md`](docs/cache.md))
+  - `src/storage` — unified `storage.Disk` with path-hardened **Local**, **Memory/Fake**, pure-Go **S3 AWS SigV4** (`PutWithMeta`, GET/PUT `PresignedURL`), unified `TemporaryURL`, HMAC `SignedURL`, and multipart `*lyn.UploadedFile` ([`docs/storage.md`](docs/storage.md))
+  - `src/queue` & `src/schedule` — typed background jobs with `WithPriority`, `WithUniqueKey`, opt-in live `ReportProgress`/`JobProgress`/`AllProgress`/`OnProgress`, `Stats`, cache payload overflow, `lyn queue:work|status|failed|retry`, plus a 5-field cron scheduler with `Job`, `Command`, `Describe`, `Weekdays`, `Weekends`, `WeeklyOn`, and `lyn schedule:list|run|work` ([`docs/queue.md`](docs/queue.md), [`docs/schedule.md`](docs/schedule.md))
+  - `src/workflow` — **durable step-journaled workflows** (`workflow.Step[T]`, `wf.Sleep`, `workflow.AwaitEvent[T]`, `engine.Signal`) over Memory or Database journals ([`docs/workflow.md`](docs/workflow.md))
+  - `src/mail` & `src/notify` — render `.lyng` components directly into HTML emails (`SetNode(lyn.Node)`), `AttachData`, SMTP, zero-dep HTTP APIs (**Resend**, **Postmark**, **Mailgun**), `MemoryMailer.AssertSent`, `.Queue(ctx)`, plus multi-channel notifications (`mail`, `database`, `webhook`, `broadcast`) ([`docs/mail.md`](docs/mail.md), [`docs/notify.md`](docs/notify.md))
+  - `src/events` & `src/broadcast` — typed in-process domain event bus (`events.Listen[E]`, `events.Dispatch`, `events.Fake()`) + real-time pub/sub over pure-Go **RFC 6455 WebSockets (`/_lyn/ws`)** and **SSE (`/_lyn/events`)** ([`docs/events.md`](docs/events.md), [`docs/broadcast.md`](docs/broadcast.md))
+  - `src/trace` — automatic **OpenTelemetry-compatible tracing** (W3C `traceparent`, HTTP/DB/Cache/Queue/Workflow spans, zero-dep OTLP/HTTP JSON exporter, live span viewer in Lyn Studio) ([`docs/trace.md`](docs/trace.md))
+  - `src/lyntest` — feature testing toolkit (`lyntest.New(t, app)`, `ActingAs`, `Guest`, `WithCookie`, `PostMultipart`, `Live`, `RPC`, `AssertRPCOk`, `AssertHeaderContains`, `FakeAll`, `RefreshDatabase`, plus pure-Go headless **`BrowserSession`** via `c.Browser(...)`) ([`docs/lyntest.md`](docs/lyntest.md))
+  - `src/service` — zero-dependency **Microservice RPC Mesh** (`//lyn:service`, multi-replica `URLs []string` round-robin & failover, `X-Lyn-Hops` `508` loop protection, `BootFromEnv`, `SplitPlan`, `lyn serve --split --replicas=N`, `lyn split:plan`) & short-lived HMAC-SHA256 service auth ([`docs/service.md`](docs/service.md))
+  - `src/ui` & `lyn.ZIndex*` — semantic Z-Index stacking manager (`base`..`tooltip`) + shareable **UI Component Kit** (`DataTable`, `Pagination`, `Modal`, `CrudPanel`, `.lyn-ui.json` bundles, `lyn ui:*`) ([`docs/ui.md`](docs/ui.md))
+
+## Quickstart
+
+```bash
+# Build the lyn CLI
+go build -o ./bin/lyn ./cmd/lyn
+
+# Run static checks and inspect routes on the Tea Shop example
+./bin/lyn check examples/site
+./bin/lyn list examples/site
+
+# Start the live-reloading dev server + Lyn Studio (http://127.0.0.1:8080/_lyn/studio)
+./bin/lyn serve examples/site --port=8080
+
+# Or run the Meridian Core Bank full-stack showcase (multi-role banking, workflows, queues, mesh, SSE, OTel)
+./bin/lyn serve examples/bank --port=8080
+
+# Or run the BayaniCoop Cooperative Portal (14 pages, 36 RPCs, 7 endpoints)
+./bin/lyn serve examples/coop --port=8080
+
+# Or build standalone production binaries
+./bin/lyn build examples/site
+./bin/lyn build examples/bank
+```
+
+Create a new app:
+
+```bash
+./bin/lyn new my-app
+cd my-app
+lyn serve
+```
+
+## CLI Commands
+
+| Command | Description |
+|---|---|
+| `lyn new <dir>` | Scaffold a new Lyn-Go application (`--minimal`, `--api`, `--saas`; never overwrites existing files without `--force`) |
+| `lyn serve [target]` | Start live HMR dev server + Lyn Studio at `/_lyn/studio` (`--host`, `--port`, `--no-hot`, `--split`, `--replicas=N`, `--service=name`) |
+| `lyn split:plan [target]` | Inspect discovered `//lyn:service` groups and print worker commands + `LYN_SPLIT_SERVICES` (`--replicas=N`, `--port=P`, `--json`) |
+| `lyn lsp` | Start built-in **LSP 3.17** JSON-RPC 2.0 language server over stdio |
+| `lyn check [target]` | Run cross-file compiler & route diagnostics (`--format=text\|github\|json`) |
+| `lyn list [target]` | List pages, JSON endpoints, components, and server RPC functions (`--json`) |
+| `lyn compile <file\|dir>` | Compile `.lyng` to Go & JS (`--out-go`, `--out-js`) |
+| `lyn build [target]` | Compile all `.lyng` files and produce a single native Go binary (`--out`) |
+| `lyn queue:status` / `queue:failed` / `queue:retry` / `queue:work` | Inspect queue stats & dead-lettered jobs, retry failed jobs (`--all\|<id>`), or run background worker(s) (`--queue=a,b`, `--stop-when-empty`) |
+| `lyn schedule:list` / `schedule:run` / `schedule:work` | List registered cron tasks (`--json`), run due tasks once, or start the foreground scheduler loop |
+| `lyn make <Folder/Name>` | Scaffold a static or `--island` `.lyng` component |
+| `lyn make:model` / `make:migration` / `make:seeder` / `make:job` / `make:workflow` / `make:mail` | Generate typed models, SQL migrations, seeders, queue jobs, durable workflows, and mailers (`--force` to overwrite) |
+| `lyn ui:list` / `ui:add` / `ui:export` / `ui:install` | Browse, install, and bundle shareable `.lyng` UI Kit components |
+| `lyn clear [target]` | Remove `.lyn-cache/` and any generated artifacts |
+
+## License
+
+MIT

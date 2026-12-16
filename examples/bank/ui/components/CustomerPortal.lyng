@@ -1,0 +1,478 @@
+package components
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"bank/core"
+	"bank/ui/lib"
+)
+
+// --- Customer RPCs ---
+
+// PreviewTransferRiskRPC scores a proposed transfer over the HMAC-signed fraud-engine mesh (src/service).
+//lyn:auth
+func PreviewTransferRiskRPC(ctx context.Context, amount float64, memo string) (core.RiskScore, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.RiskScore{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	return core.Default().PreviewTransferRisk(ctx, u.ID, amount, memo)
+}
+
+// SubmitTransferRPC validates & executes an instant transfer or escalates to the durable wire_approval workflow.
+//lyn:auth
+//lyn:ratelimit 30 60
+//lyn:middleware AuditTrail
+func SubmitTransferRPC(ctx context.Context, fromAccountID string, toAccountNo string, amount float64, memo string) (core.CustomerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.CustomerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	_, err := core.Default().CustomerTransfer(ctx, u, core.TransferInput{
+		FromAccountID: fromAccountID,
+		ToAccountNo:   toAccountNo,
+		Amount:        amount,
+		Memo:          memo,
+	})
+	if err != nil {
+		return core.CustomerDashboard{}, err
+	}
+	core.Default().DrainQueues(ctx)
+	return core.Default().GetCustomerDashboard(ctx, u.ID), nil
+}
+
+// ToggleCardRPC freezes or unfreezes a customer debit card.
+//lyn:auth
+func ToggleCardRPC(ctx context.Context, accountID string) (core.CustomerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.CustomerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ToggleCardFreeze(ctx, u, accountID); err != nil {
+		return core.CustomerDashboard{}, err
+	}
+	return core.Default().GetCustomerDashboard(ctx, u.ID), nil
+}
+
+// RequestStatementRPC dispatches a background CSV export job (src/queue -> src/storage signed URL).
+//lyn:auth
+func RequestStatementRPC(ctx context.Context, accountID string) (core.CustomerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.CustomerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().RequestStatementExport(ctx, u, accountID); err != nil {
+		return core.CustomerDashboard{}, err
+	}
+	core.Default().DrainQueues(ctx)
+	return core.Default().GetCustomerDashboard(ctx, u.ID), nil
+}
+
+// SubmitKYCRPC uploads a KYC identity document to src/storage with a temporary SignedURL.
+//lyn:auth
+func SubmitKYCRPC(ctx context.Context, docType string, docNumber string, content string) (core.CustomerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.CustomerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().SubmitKYCDocument(ctx, u, core.KYCSubmitInput{
+		DocType:   docType,
+		DocNumber: docNumber,
+		Content:   content,
+	}); err != nil {
+		return core.CustomerDashboard{}, err
+	}
+	return core.Default().GetCustomerDashboard(ctx, u.ID), nil
+}
+
+// ApplyLoanRPC initiates the durable loan_origination workflow (Clerk -> Manager -> Disburse).
+//lyn:auth
+func ApplyLoanRPC(ctx context.Context, targetAccountID string, purpose string, principal float64, termMonths int) (core.CustomerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.CustomerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ApplyForLoan(ctx, u, core.LoanApplyInput{
+		TargetAccountID: targetAccountID,
+		Purpose:         purpose,
+		Principal:       principal,
+		TermMonths:      termMonths,
+	}); err != nil {
+		return core.CustomerDashboard{}, err
+	}
+	return core.Default().GetCustomerDashboard(ctx, u.ID), nil
+}
+
+// RefreshCustomerRPC reloads the customer dashboard snapshot.
+//lyn:auth
+func RefreshCustomerRPC(ctx context.Context) (core.CustomerDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.CustomerDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	return core.Default().GetCustomerDashboard(ctx, u.ID), nil
+}
+
+// CustomerPortal renders the interactive Customer accounts, transfers/wires, KYC, loans, and statement workspace.
+func CustomerPortal(initial core.CustomerDashboard) lyn.Node {
+	dash := lyn.State(initial)
+	defaultFrom := ""
+	if len(initial.Accounts) > 0 {
+		defaultFrom = initial.Accounts[0].ID
+	}
+	defaultTo := "MCB-2001-CHK"
+	if initial.User.ID == "u-bob" {
+		defaultTo = "MCB-1001-CHK"
+	}
+
+	fromAcc := lyn.State(defaultFrom)
+	toAccNo := lyn.State(defaultTo)
+	amount := lyn.State("1200")
+	memo := lyn.State("Invoice settlement")
+	riskScore := lyn.State(0)
+	riskLevel := lyn.State("")
+	riskNote := lyn.State("")
+
+	kycType := lyn.State("passport")
+	kycNumber := lyn.State("P-9941208")
+	kycContent := lyn.State("Verified residential address and government photo ID attestation.")
+
+	loanPurpose := lyn.State("Home solar renovation")
+	loanPrincipal := lyn.State("15000")
+	loanTerm := lyn.State("24")
+
+	apiToken := lyn.State("")
+	banner := lyn.State("")
+	errMsg := lyn.State("")
+
+	ledgerCols := []TableColumn{
+		{Key: "ref", Label: "Reference"},
+		{Key: "account", Label: "Account"},
+		{Key: "type", Label: "Type"},
+		{Key: "amount", Label: "Amount"},
+		{Key: "counterparty", Label: "Counterparty"},
+		{Key: "memo", Label: "Memo"},
+	}
+	ledgerRows := make([]map[string]string, 0, len(initial.Ledger))
+	for _, le := range initial.Ledger {
+		ledgerRows = append(ledgerRows, map[string]string{
+			"ref":          le.Reference,
+			"account":      le.AccountNo,
+			"type":         le.Type,
+			"amount":       fmt.Sprintf("$%.2f", le.Amount),
+			"counterparty": le.Counterparty,
+			"memo":         le.Memo,
+		})
+	}
+
+	return (
+		<div>
+			<div class="page-head">
+				<div>
+					<h1>Customer Banking Portal</h1>
+					<p class="page-sub">
+						{dash.User.Name} ({dash.User.Email}) — Branch: {dash.User.Branch} — KYC:{" "}
+						<span class={"badge badge-" + dash.User.KYCStatus}>{dash.User.KYCStatus}</span>
+					</p>
+				</div>
+				<div style="display:flex; gap:10px; align-items:center;">
+					<Modal
+						triggerLabel="Wire Dual-Control Policy"
+						title="Dual-Control Wire & Fraud Policy"
+						bodyText={fmt.Sprintf("Transfers at or above $%.2f or flagged with Fraud Risk >= 60 automatically reserve funds and launch a durable Clerk -> Manager approval workflow.", initial.WireDualLimit)}
+					/>
+					<button type="button" class="btn" onClick={() => {
+						banner = ""
+						errMsg = ""
+						dash = RefreshCustomerRPC()
+					}}>Refresh</button>
+				</div>
+			</div>
+
+			{banner != "" ? <div class="alert alert-ok">{banner}</div> : nil}
+			{errMsg != "" ? <div class="alert alert-err">{errMsg}</div> : nil}
+
+			<div class="grid-3">
+				{lyn.Map(dash.Accounts, func(a core.Account) lyn.Node {
+					return (
+						<div key={a.ID} class="card" style="margin-bottom:0;">
+							<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+								<span class="mono" style="font-weight:700;">{a.Number}</span>
+								<span class={"badge badge-" + a.Status}>{a.Status}</span>
+							</div>
+							<div style="font-size:0.8rem; color:#64748b; text-transform:uppercase;">{a.Type} Account ({fmt.Sprintf("%.2f%%", a.InterestAPR)} APR)</div>
+							<div class="kpi-value">{fmt.Sprintf("$%.2f", a.Balance)}</div>
+							<div class="kpi-sub">
+								Available: {fmt.Sprintf("$%.2f", a.Balance-a.HeldAmount)} · Held: {fmt.Sprintf("$%.2f", a.HeldAmount)}
+							</div>
+							{a.FreezeReason != "" ? <div class="alert alert-err" style="margin-top:8px; padding:6px 9px;">Frozen: {a.FreezeReason}</div> : nil}
+							<div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
+								<button type="button" class="btn btn-sm" onClick={() => {
+									banner = "Updated debit card state for " + a.Number
+									errMsg = ""
+									dash = ToggleCardRPC(a.ID)
+								}}>{a.CardFrozen ? "Unfreeze Card" : "Freeze Card"}</button>
+								<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+									banner = "Statement CSV exported via background queue for " + a.Number
+									errMsg = ""
+									dash = RequestStatementRPC(a.ID)
+								}}>Export CSV Statement</button>
+							</div>
+						</div>
+					)
+				})}
+				<div class="kpi-card">
+					<div class="kpi-label">24h Transfer Velocity (Cache)</div>
+					<div class="kpi-value">{fmt.Sprintf("$%.2f", dash.DailyVelocityUsed)}</div>
+					<div class="kpi-sub">Daily cap: {fmt.Sprintf("$%.2f", dash.DailyLimit)} · Wire threshold: {fmt.Sprintf("$%.2f", dash.WireDualLimit)}</div>
+					<div style="margin-top:12px;">
+						<button type="button" class="btn btn-sm btn-navy" onClick={() => {
+							apiToken = lib.IssuePersonalToken()
+							banner = "Issued 12h HMAC-SHA256 Bearer token for /api/v1/* endpoints."
+						}}>Mint API Bearer Token</button>
+					</div>
+					{apiToken != "" ? (
+						<div class="mono" style="margin-top:8px; word-break:break-all; background:#f8fafc; padding:6px; border-radius:6px; font-size:0.72rem;">
+							Bearer {apiToken}
+						</div>
+					) : nil}
+				</div>
+			</div>
+
+			<div class="grid-2">
+				<div class="card">
+					<h2>Transfer Funds / Initiate Wire</h2>
+					<div class="form-row">
+						<label>From Account</label>
+						<select value={fromAcc} onChange={(e) => fromAcc = e.target.value}>
+							{lyn.Map(dash.Accounts, func(a core.Account) lyn.Node {
+								return <option key={a.ID} value={a.ID}>{a.Number} ({a.Type} — {fmt.Sprintf("$%.2f", a.Balance)})</option>
+							})}
+						</select>
+					</div>
+					<div class="form-row">
+						<label>Destination Account Number</label>
+						<select value={toAccNo} onChange={(e) => toAccNo = e.target.value}>
+							{lyn.Map(dash.AllAccounts, func(a core.Account) lyn.Node {
+								return <option key={a.ID} value={a.Number}>{a.Number} — {a.OwnerName} ({a.Type})</option>
+							})}
+						</select>
+					</div>
+					<div class="grid-2" style="margin-bottom:0;">
+						<div class="form-row">
+							<label>Amount (USD)</label>
+							<input type="number" value={amount} onInput={(e) => amount = e.target.value} />
+						</div>
+						<div class="form-row">
+							<label>Memo</label>
+							<input type="text" value={memo} onInput={(e) => memo = e.target.value} />
+						</div>
+					</div>
+					{riskLevel != "" ? (
+						<div class="alert alert-info">
+							<strong>Fraud Mesh Score:</strong> {riskScore}/100 (<span class={"badge badge-" + riskLevel}>{riskLevel}</span>) — {riskNote}
+						</div>
+					) : nil}
+					<div style="display:flex; gap:10px; flex-wrap:wrap;">
+						<button type="button" class="btn" onClick={() => {
+							res := PreviewTransferRiskRPC(lyn.Float(amount), memo)
+							riskScore = res.Score
+							riskLevel = res.Level
+							riskNote = res.EvaluatedBy
+						}}>Preview Fraud Score</button>
+						<button type="button" class="btn btn-primary" onClick={() => {
+							errMsg = ""
+							dash = SubmitTransferRPC(fromAcc, toAccNo, lyn.Float(amount), memo)
+							banner = "Transfer submitted ($" + amount + " to " + toAccNo + ")."
+						}}>Send Transfer / Wire</button>
+					</div>
+				</div>
+
+				<div class="card">
+					<h2>Apply for Credit / Personal Loan</h2>
+					<p class="page-sub" style="margin-bottom:12px;">Launches a durable <code>loan_origination</code> workflow (Clerk Underwriting → Manager Disbursement).</p>
+					<div class="form-row">
+						<label>Disbursement Account</label>
+						<select value={fromAcc} onChange={(e) => fromAcc = e.target.value}>
+							{lyn.Map(dash.Accounts, func(a core.Account) lyn.Node {
+								return <option key={a.ID} value={a.ID}>{a.Number} ({a.Type})</option>
+							})}
+						</select>
+					</div>
+					<div class="form-row">
+						<label>Loan Purpose</label>
+						<input type="text" value={loanPurpose} onInput={(e) => loanPurpose = e.target.value} />
+					</div>
+					<div class="grid-2" style="margin-bottom:0;">
+						<div class="form-row">
+							<label>Principal (USD)</label>
+							<input type="number" value={loanPrincipal} onInput={(e) => loanPrincipal = e.target.value} />
+						</div>
+						<div class="form-row">
+							<label>Term (Months)</label>
+							<input type="number" value={loanTerm} onInput={(e) => loanTerm = e.target.value} />
+						</div>
+					</div>
+					<button type="button" class="btn btn-navy" onClick={() => {
+						errMsg = ""
+						dash = ApplyLoanRPC(fromAcc, loanPurpose, lyn.Float(loanPrincipal), lyn.Int(loanTerm))
+						banner = "Loan application submitted for Clerk underwriting."
+					}}>Submit Loan Application</button>
+				</div>
+			</div>
+
+			<div class="grid-2">
+				<div class="card">
+					<h2>Dual-Control Wire Transfers ({len(dash.Wires)})</h2>
+					{len(dash.Wires) == 0 ? (
+						<div class="empty-state">No escalated wires yet. Transfers &gt;= {fmt.Sprintf("$%.0f", dash.WireDualLimit)} enter the dual-control workflow.</div>
+					) : (
+						<table>
+							<thead>
+								<tr><th>Wire</th><th>To</th><th>Amount</th><th>Risk</th><th>Stage</th></tr>
+							</thead>
+							<tbody>
+								{lyn.Map(dash.Wires, func(w core.WireTransfer) lyn.Node {
+									return (
+										<tr key={w.ID}>
+											<td class="mono">{w.ID}</td>
+											<td>{w.ToAccountNo}<div style="font-size:0.76rem;color:#64748b;">{w.Memo}</div></td>
+											<td>{fmt.Sprintf("$%.2f", w.Amount)}</td>
+											<td><span class={"badge badge-" + w.RiskLevel}>{w.RiskScore}</span></td>
+											<td><span class={"badge badge-" + w.Status}>{w.Status}</span></td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					)}
+				</div>
+
+				<div class="card">
+					<h2>My Loan Applications ({len(dash.Loans)})</h2>
+					{len(dash.Loans) == 0 ? (
+						<div class="empty-state">No loan applications submitted yet.</div>
+					) : (
+						<table>
+							<thead>
+								<tr><th>Loan</th><th>Purpose</th><th>Principal</th><th>Score</th><th>Status</th></tr>
+							</thead>
+							<tbody>
+								{lyn.Map(dash.Loans, func(ln core.LoanApplication) lyn.Node {
+									return (
+										<tr key={ln.ID}>
+											<td class="mono">{ln.ID}</td>
+											<td>{ln.Purpose}</td>
+											<td>{fmt.Sprintf("$%.2f", ln.Principal)}</td>
+											<td>{ln.CreditScore}</td>
+											<td><span class={"badge badge-" + ln.Status}>{ln.Status}</span></td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					)}
+				</div>
+			</div>
+
+			<div class="grid-2">
+				<div class="card">
+					<h2>KYC Document Vault (Signed Storage URLs)</h2>
+					<div class="grid-2" style="margin-bottom:0;">
+						<div class="form-row">
+							<label>Document Type</label>
+							<select value={kycType} onChange={(e) => kycType = e.target.value}>
+								<option value="passport">Passport</option>
+								<option value="national_id">National ID</option>
+								<option value="utility_bill">Utility Bill</option>
+							</select>
+						</div>
+						<div class="form-row">
+							<label>Document Number</label>
+							<input type="text" value={kycNumber} onInput={(e) => kycNumber = e.target.value} />
+						</div>
+					</div>
+					<div class="form-row">
+						<label>Document Attestation / Details</label>
+						<textarea rows="2" value={kycContent} onInput={(e) => kycContent = e.target.value}></textarea>
+					</div>
+					<button type="button" class="btn btn-primary" onClick={() => {
+						dash = SubmitKYCRPC(kycType, kycNumber, kycContent)
+						banner = "KYC packet uploaded to storage with HMAC-signed URL."
+					}}>Upload KYC Packet</button>
+
+					{len(dash.KYCDocs) > 0 ? (
+						<table style="margin-top:12px;">
+							<thead><tr><th>Doc</th><th>Type</th><th>Status</th><th>File</th></tr></thead>
+							<tbody>
+								{lyn.Map(dash.KYCDocs, func(d core.KYCDocument) lyn.Node {
+									return (
+										<tr key={d.ID}>
+											<td class="mono">{d.DocNumber}</td>
+											<td>{d.DocType}</td>
+											<td><span class={"badge badge-" + d.Status}>{d.Status}</span></td>
+											<td><a href={d.SignedURL} target="_blank">Signed Preview</a></td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					) : nil}
+				</div>
+
+				<div class="card">
+					<h2>Statement Exports &amp; Notifications</h2>
+					{len(dash.Exports) > 0 ? (
+						<table style="margin-bottom:14px;">
+							<thead><tr><th>Export</th><th>Account</th><th>Rows</th><th>Download</th></tr></thead>
+							<tbody>
+								{lyn.Map(dash.Exports, func(ex core.StatementExport) lyn.Node {
+									return (
+										<tr key={ex.ID}>
+											<td class="mono">{ex.ID}</td>
+											<td class="mono">{ex.AccountNo}</td>
+											<td>{ex.RowCount}</td>
+											<td>
+												{ex.Status == "ready" ? (
+													<a href={ex.SignedURL} target="_blank">Download CSV</a>
+												) : (
+													<span class={"badge badge-" + ex.Status}>{ex.Status}</span>
+												)}
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					) : (
+						<div class="empty-state" style="margin-bottom:12px;">Click &ldquo;Export CSV Statement&rdquo; on an account card to run a background queue export.</div>
+					)}
+
+					<h3>Recent Alerts ({len(dash.Notifications)})</h3>
+					{len(dash.Notifications) == 0 ? (
+						<div class="empty-state">No notifications yet.</div>
+					) : (
+						<div>
+							{lyn.Map(dash.Notifications, func(n core.NotificationItem) lyn.Node {
+								return (
+									<div key={n.ID} style="padding:8px 0; border-bottom:1px solid #e2e8f0; font-size:0.84rem;">
+										<strong>{n.Title}</strong> — {n.Body}
+									</div>
+								)
+							})}
+						</div>
+					)}
+				</div>
+			</div>
+
+			<div class="card">
+				<h2>Searchable Account Ledger (UI Kit DataTable)</h2>
+				<DataTable columns={ledgerCols} rows={ledgerRows} pageSize={10} />
+			</div>
+		</div>
+	)
+}

@@ -1,0 +1,88 @@
+package components
+
+import (
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+// StatementFilter renders the interactive browser-filterable Personal Statement of Account.
+func StatementFilter(txns []data.SavingsTxn) lyn.Node {
+	accountFilter := lyn.State("all")
+	search := lyn.State("")
+
+	q := strings.ToLower(strings.TrimSpace(search))
+	filtered := lyn.Filter(txns, func(t data.SavingsTxn) bool {
+		return (accountFilter == "all" || t.AccountType == accountFilter) &&
+			(q == "" ||
+				strings.Contains(strings.ToLower(t.Note), q) ||
+				strings.Contains(strings.ToLower(t.Reference), q) ||
+				strings.Contains(strings.ToLower(t.TxnType), q))
+	})
+
+	return (
+		<div class="card">
+			<div class="card-header">
+				<div>
+					<h2 class="card-title">Personal Statement of Account</h2>
+					<div class="card-sub">Filterable ledger across Share Capital, Regular Savings, Time Deposit, Loans, and Store</div>
+				</div>
+				<a class="btn btn-sm" href="/export/ledger.csv" data-reload="true">Download CSV</a>
+			</div>
+
+			<div class="form-grid" style="margin-bottom:14px;">
+				<div class="field">
+					<label for="bal-acct">Account Filter</label>
+					<select id="bal-acct" value={accountFilter} onChange={(e) => accountFilter = e.target.value}>
+						<option value="all">All Accounts</option>
+						<option value="share_capital">Share Capital (CBU)</option>
+						<option value="regular_savings">Regular Savings</option>
+						<option value="time_deposit">Time Deposit</option>
+					</select>
+				</div>
+				<div class="field">
+					<label for="bal-search">Search Reference / Note</label>
+					<input id="bal-search" value={search} onInput={(e) => search = e.target.value} placeholder="Filter by reference, loan #, or note..." />
+				</div>
+			</div>
+
+			{len(filtered) == 0 ? (
+				<div class="empty-state">No matching ledger entries found.</div>
+			) : (
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Date</th>
+								<th>Reference</th>
+								<th>Account</th>
+								<th>Type</th>
+								<th>Details</th>
+								<th class="num">Amount</th>
+								<th class="num">Balance After</th>
+							</tr>
+						</thead>
+						<tbody>
+							{lyn.Map(filtered, func(t data.SavingsTxn) lyn.Node {
+								return (
+									<tr key={t.ID}>
+										<td class="mono">{lyn.Substr(t.CreatedAt, 0, 10)}</td>
+										<td class="mono">{t.Reference}</td>
+										<td><span class="badge">{t.AccountType}</span></td>
+										<td>{t.TxnType}</td>
+										<td>{t.Note}</td>
+										<td class="num">₱{lib.Fmt(t.Amount)}</td>
+										<td class="num"><strong>₱{lib.Fmt(t.BalanceAfter)}</strong></td>
+									</tr>
+								)
+							})}
+						</tbody>
+					</table>
+				</div>
+			)}
+		</div>
+	)
+}

@@ -1,0 +1,23 @@
+package pages
+
+import (
+	"net/url"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+)
+
+// ui/pages/index.lyng is the home page: /
+func Index() lyn.Node {
+	lyn.PageTitle("Tea shop")
+	query := lyn.State("")
+
+	return (
+		<section>
+			<h1>Welcome</h1>
+			<p>Tea, and things to make it in.</p>
+			<input value={query} onInput={(e) => query = e.target.value} placeholder="Search products" />
+			{" "}
+			<button onClick={() => lyn.Navigate("/products?q=" + url.QueryEscape(query))}>Search</button>
+		</section>
+	)
+}

@@ -1,0 +1,15 @@
+package pages
+
+import "github.com/lyn-framework/lyn-go/lyn"
+
+// Shown with HTTP 404 for unmatched URLs and when a page calls lyn.PageNotFound().
+func NotFound() lyn.Node {
+	lyn.PageTitle("Not found")
+
+	return (
+		<section>
+			<h1>Nothing here</h1>
+			<p>There is no page at {lyn.PagePath()}. <a href="/">Go home</a></p>
+		</section>
+	)
+}

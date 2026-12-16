@@ -1,0 +1,130 @@
+# Lyn-Go
+
+> Interactive web apps in plain Go with JSX in `.lyng` files. Components are Go functions returning `lyn.Node`; plain/server functions return any other type. The server renders HTML with full Go static typing; reactive expressions/handlers compile to small JavaScript on top of an embedded 3.9 KB gzipped runtime; Go functions called from event handlers become typed RPC endpoints at `POST /_lyn/rpc`. Zero external Go dependencies; Node.js is not required.
+
+## Verification Loop
+
+Run these commands after every edit to `.lyng` or `.go` files (use `./bin/lyn` or `go run ./cmd/lyn` if `lyn` is not on `PATH`):
+
+```bash
+# 1. Static-check all .lyng files (machine-readable JSON diagnostics, exit 0/1)
+lyn check --format=json
+
+# 2. Emit generated Go files under .lyn-cache/gen/ and build .lyn-cache/overlay.json
+lyn compile .
+
+# 3. Compile and run Go tests against the generated .lyng overlay
+go test -overlay=.lyn-cache/overlay.json ./...
+
+# Optional: inspect routes/RPCs, split service topology, or verify full single-binary build
+lyn list --json
+lyn split:plan --replicas=2 --json
+lyn build
+```
+
+## Project Configuration (`lyn.json`)
+
+```json
+{
+  "sources": { "ui": "" },
+  "cache": ".lyn-cache",
+  "navigation": "spa"
+}
+```
+
+## Writing `.lyng` Files
+
+```go
+package pages
+
+import (
+    "strings"
+    "github.com/lyn-framework/lyn-go/lyn"
+)
+
+func SaveName(name string) string {
+    return "Saved " + strings.ToUpper(name)
+}
+
+func Index() lyn.Node {
+    name := lyn.State("")
+    status := lyn.State("")
+    lyn.PageTitle(name == "" ? "Hello" : "Hello, " + name)
+
+    return (
+        <main class="page">
+            <h1>Hello, {name == "" ? "stranger" : name}!</h1>
+            <input value={name} onInput={(e) => name = e.target.value} />
+            <button onClick={() => status = SaveName(name)}>Save</button>
+            {status != "" ? <p>{status}</p> : nil}
+        </main>
+    )
+}
+```
+
+## Rules
+
+- **Components vs Functions**: Any top-level `func` returning `lyn.Node` is a component (rendered as `<Name prop={...} />` or `<pkg.Name ... />`). Any other `func` is plain/server Go.
+- **State, Context, Live & Call**: Declare `x := lyn.State(init)`, `c := lyn.Context("key", init)`, `items := lyn.Live(ListItems())`, `job := lyn.LiveChannel("job:"+id, init)`, and `data, status, errMsg, loading, run, progress := lyn.Call[T](urlOrFn, ...)` only at the top level of a component. Modify `lyn.State` / `lyn.Context` only inside event handlers; never reassign `lyn.Live` / `lyn.LiveChannel` variables directly.
+- **Reactive `lyn.Call(...)`**: Accepts a URL string or callback function plus options `lyn.CallMethod`, `lyn.CallLazy`, `lyn.CallBody`, `lyn.CallHeaders`, `lyn.CallCredentials`. Destructures 2–6 identifiers (`data, status, errMsg, loading, run[, progress]`; use `_` to skip). Destructuring the 6th `progress` slot switches to XHR upload progress (`0`–`100`) and wraps `File`/`Blob` in `FormData`.
+- **Realtime `lyn.Live` / `lyn.LiveChannel`**: 1-arg `lyn.Live(FetchFn())` auto-tracks watched SQL table reads during SSR (wire `app.Live = live.Default`; importing `src/live` installs `lyn.LiveTracker`; pass `lyn.PageContext()` to your queries inside `lyn.Live(...)`) and re-fetches via RPC when rows change. 2-arg `lyn.LiveChannel("channel", init)` subscribes to an explicit channel authorized via `live.Channel(pattern, guard)`.
+- **Event Handlers**: Concise arrows (`onClick={() => count++}`, `onInput={(e) => name = e.target.value}`), Go function literals (`onClick={func() { count++ }}`), and local reusable handler closures (`inc := func() { count++ }` passed as `onClick={inc}`) are all supported.
+- **JSX Expressions**: Standard Go expressions plus optional ternary `{cond ? <a/> : nil}`, `lyn.If(cond, a, b)`, and `lyn.Map(items, func(x T) lyn.Node { return <li key={x.ID}>...</li> })`.
+- **Directives**: Use Go doc comments on top-level functions:
+  - `//lyn:route /products/{sku}` (page route) or `//lyn:route POST /api/orders` (JSON or multipart endpoint)
+  - `//lyn:service <name>` (assign server RPC function to a split microservice group)
+  - `//lyn:auth [ability] [redirect=/login]`
+  - `//lyn:ratelimit <max> <decay> [key=name]`
+  - `//lyn:middleware Name1,Name2`
+- **File Uploads (`*lyn.UploadedFile`)**: Add a `file *lyn.UploadedFile` parameter on any `//lyn:route POST|PUT|PATCH` endpoint (or call `lyn.UploadedFileFromContext(ctx, "file")`). Validate with `file.Validate(lyn.UploadRules{MaxBytes, AllowedMIMEs, AllowedExtensions})` (returns HTTP 422 on failure); inspect with `file.Name`, `file.MIME`, `file.Size`, `file.Extension()`, `file.Hash()`, `file.Contents()`.
+- **File-Based Routing**: Components under `ui/pages/` map to URLs (`Index` -> `/`, `About` -> `/about`, `Layout(children lyn.Node)` wraps its folder & descendants, `NotFound()` handles 404s).
+- **Reactive Page, Shallow Navigation, Cookie & Query Helpers**: `lyn.PageTitle` and `lyn.PageHead` work both during SSR and reactively in the browser whenever referenced state changes; `lyn.PagePath()` reads the current path (SSR + `window.location.pathname`); `lyn.Navigate(url, lyn.WithShallow(), lyn.WithReplace(), lyn.WithReload(), lyn.WithTitle(t))` supports shallow History API updates without refetching HTML. Also: `lyn.PageStatus`, `lyn.PageRedirect`, `lyn.PageNotFound`, `lyn.PageURL`, `lyn.PageContext`, `lyn.PageCookie`, `lyn.Cookie`, `lyn.SetCookie`, `lyn.Request`, `lyn.ResponseWriter`, `lyn.Query`, `lyn.QueryInt`, `lyn.QueryBool`.
+- **Browser Go Stdlib**: `len`, `append`, `min`, `max`, `delete`, `int`/`float64`/`string`, `lyn.Filter`, `lyn.MapSlice`, `lyn.FindOr`, `lyn.Any`, `lyn.Count`, `lyn.Sum`, `lyn.SumBy`, `lyn.FormatNumber`, `lyn.Float`, `lyn.Int`, `lyn.Str`, `lyn.Substr`, `lyn.ZIndex`/`ZIndexNext`/`ZIndexCurrent`/`ZIndexRelease`, `fmt.Sprintf`, `fmt.Sprint`, `strings.*`, `strconv.*`, `math.*`, `slices.*`, `maps.*`, `url.QueryEscape`, `utf8.RuneCountInString` compile directly to tree-shaken JS (`__pe.go.*`).
+- **Cache, Build & CLI**: `lyn compile`, `lyn serve [--split] [--replicas=N] [--service=name]`, and `lyn build` write generated Go files under `.lyn-cache/gen/` and pass `-overlay=.lyn-cache/overlay.json` to `go build`. Additional CLI commands: `lyn lsp`, `lyn split:plan [--replicas=N] [--port=P] [--json]`, `lyn queue:status|failed|retry|work`, `lyn schedule:list|run|work`.
+- **Editor Support**: Built-in LSP 3.17 server via `lyn lsp` (Neovim, Zed, Helix, VS Code) and VS Code extension `editors/vscode/lyn-go-vscode-0.2.0.vsix`.
+
+## Security Defaults (know these before debugging a 403/413)
+
+- **Endpoints** (`//lyn:route POST|PUT|PATCH|DELETE`) reject cross-site browser requests (Origin not matching Host, or `Sec-Fetch-Site: cross-site`) with 403 unless they carry an `Authorization` header or the origin is listed in `app.TrustedOrigins`. JSON bodies over `Server.MaxBodyBytes` (1 MiB) and uploads over `app.MaxUploadBytes` (32 MiB) get 413.
+- **URLs**: `href`/`src`/`action`/… values with `javascript:`, `vbscript:` or `data:` (except `data:image/*` on `src`/`poster`/`srcset`) render as `about:invalid#lyn-unsafe-url`, both in SSR and in the browser. Use `lyn.TrustedURL(...)` only for intentional cases; check with `lyn.SafeURL(s)`.
+- **Panics**: `app.OnPanic` (e.g. `dev.PanicHook`) only runs when `app.Debug` or `app.Hot`; otherwise clients get a plain 500.
+- **Studio**: `dev.NewStudio(".", app)` is a no-op unless `app.Hot`/`app.Debug` or `LYN_STUDIO=1`; it only serves loopback clients with a loopback `Host` (`LYN_STUDIO_HOSTS` adds names) and its API needs the `X-Lyn-Studio: 1` header.
+- **Auth**: tokens are type-tagged and domain-separated; with a `Provider` the user is re-loaded on every request; `RevokeUserTokens(id)` invalidates tokens and sessions; OAuth users should be keyed by `profile.Key()` (`github:123`) and linked by email only when `profile.EmailVerified`.
+- **Validation** fails closed: unknown rules return `*validate.RuleError` (HTTP 500), `Struct` recurses into nested structs, `min`/`max` compare numbers when `numeric`/`int` is present.
+- **Storage** keys containing `..`, `.`, `\`, `?`, `#` or control characters return `storage.ErrInvalidPath`.
+- **Jobs & data**: database queue jobs are delivered at least once (make handlers idempotent); `Repo[T]` needs `Fillable`, `Guarded` or `Unguarded: true`; notify webhooks cannot reach private addresses unless `AllowPrivateWebhooks`; split-service workers require `INTERNAL_SERVICE_KEY`.
+- **WebSockets/SSE**: cross-origin pages must be listed in `Hub.AllowedOrigins` / `live.SetAllowedOrigins`.
+- **CLI**: `lyn new`, `make:*` and `ui:add` never overwrite existing files without `--force`.
+
+## Common Mistakes (Don'ts)
+
+- **Don't import `react`, call React hooks, or wrap state in `.Get()`/`.Set()`**: `.lyng` is plain Go importing `github.com/lyn-framework/lyn-go/lyn`. `x := lyn.State(init)` returns a regular Go variable of type `T` — read `x` directly and assign `x = next` only inside event handlers (never mutate state during component render).
+- **Don't use React-only JSX props (`dangerouslySetInnerHTML`, `onChange` for live typing)**: Prefer standard HTML attribute names (`class`, `for`, `tabindex`) — although SSR/runtime aliases `className`/`htmlFor`, stick to `class` and `for`. Use `html={trustedStr}` for trusted HTML and `onInput={(e) => x = e.target.value}` for keystroke updates.
+- **Don't call `lyn.State()`, `lyn.Context()`, `lyn.Live()`, `lyn.LiveChannel()`, or `lyn.Call()` inside `if`, `for`, `switch`, closures, or helper functions**: All five must be top-level `:=` declarations in a component function, and their names must not collide with component parameters.
+- **Don't pass non-JSON-serializable types to RPC functions**: Any plain Go function invoked from a browser event handler becomes a JSON RPC endpoint at `POST /_lyn/rpc`. Only `context.Context` is auto-injected; all other parameters and return values must be JSON-serializable — never pass `chan`, `func`, `*http.Request`, `io.Reader`, or `*sql.DB`. (Multipart `*lyn.UploadedFile` parameters are supported on `//lyn:route POST|PUT|PATCH` endpoints.)
+
+## Docs
+
+Core runtime package: `github.com/lyn-framework/lyn-go/lyn`.
+Full-stack battery packages (zero external Go deps) follow the import path pattern `github.com/lyn-framework/lyn-go/src/<pkg>`. Read the matching doc before using a package instead of guessing signatures:
+
+- [Live Realtime](docs/live.md): `github.com/lyn-framework/lyn-go/src/live` — `lyn.Live` / `lyn.LiveChannel`, deny-by-default `Channel`, `Watch`, ETag `304`, SSE `?stream=1`, Memory/Database/Redis/Mercure/Push Hub
+- [Language Server (LSP)](docs/lsp.md): `github.com/lyn-framework/lyn-go/src/lsp` — `lyn lsp` (LSP 3.17 stdio) capabilities and Neovim/Zed/Helix/VS Code configs
+- [Config](docs/config.md): `github.com/lyn-framework/lyn-go/src/config` — `.env` loading and dot-notation config
+- [Validation](docs/validate.md): `github.com/lyn-framework/lyn-go/src/validate` — struct tags, map rules, HTTP 422 `ValidationError`
+- [Auth](docs/auth.md): `github.com/lyn-framework/lyn-go/src/auth` — sessions (`Lookup`/`PruneExpired`), PBKDF2, HMAC tokens, OAuth 2.0 PKCE S256, gates, CSRF, per-session impersonation, rate limiting, CORS
+- [Database](docs/db.md): `github.com/lyn-framework/lyn-go/src/db` — SQLite/Postgres/MySQL/SQL Server (`sqlsrv`), lazy `Register`, `EnableWAL`, `LockForUpdate`, `Upsert`, read/write hooks, `Repo[T]`, eager loaders, migrations, seeders
+- [Cache](docs/cache.md): `github.com/lyn-framework/lyn-go/src/cache` — Memory (`PutTagged`/`FlushTag`), SQL Database, pure-Go RESP2 Redis, `Remember[T]`
+- [Storage & Uploads](docs/storage.md): `github.com/lyn-framework/lyn-go/src/storage` + `*lyn.UploadedFile` — Local, Memory/Fake, pure-Go SigV4 S3 (`PresignedURL`, `PutWithMeta`), `TemporaryURL`, multipart uploads & progress
+- [Queue](docs/queue.md): `github.com/lyn-framework/lyn-go/src/queue` — typed background jobs, priority, unique keys, live `ReportProgress`/`Stats`, Sync/Memory/Database drivers, `lyn queue:*`
+- [Schedule](docs/schedule.md): `github.com/lyn-framework/lyn-go/src/schedule` — 5-field cron scheduler (`Call`, `Job`, `Command`, `Weekdays`, `Weekends`, `WeeklyOn`), `lyn schedule:*`
+- [Workflow](docs/workflow.md): `github.com/lyn-framework/lyn-go/src/workflow` — durable step-journaled workflows (`Step`, `Sleep`, `AwaitEvent`, `Signal`)
+- [Mail](docs/mail.md): `github.com/lyn-framework/lyn-go/src/mail` — `.lyng` `lyn.Node` HTML emails, `AttachData`, SMTP, Resend/Postmark/Mailgun HTTP APIs, `AssertSent`, `.Queue()`
+- [Notifications](docs/notify.md): `github.com/lyn-framework/lyn-go/src/notify` — multi-channel dispatcher (`mail`, `database`, `webhook`, `broadcast`)
+- [Events](docs/events.md): `github.com/lyn-framework/lyn-go/src/events` — generic type-safe sync/async domain event bus
+- [Broadcast](docs/broadcast.md): `github.com/lyn-framework/lyn-go/src/broadcast` — zero-dep RFC 6455 WebSockets (`/_lyn/ws`) and SSE (`/_lyn/events`)
+- [Trace](docs/trace.md): `github.com/lyn-framework/lyn-go/src/trace` — OpenTelemetry spans, W3C `traceparent`, `InstrumentAll()`, OTLP/HTTP export
+- [Service Mesh](docs/service.md): `github.com/lyn-framework/lyn-go/src/service` — `//lyn:service`, multi-replica `URLs` round-robin/failover, `X-Lyn-Hops` (508), `BootFromEnv`, `SplitPlan`, `lyn serve --split`, `lyn split:plan`
+- [UI (Z-Index & Kit)](docs/ui.md): `github.com/lyn-framework/lyn-go/src/ui` — semantic Z-Index stacking layers + shareable UI Kit (`DataTable`, `Pagination`, `Modal`, `CrudPanel`, `lyn ui:*`)
+- [Testing](docs/lyntest.md): `github.com/lyn-framework/lyn-go/src/lyntest` — feature HTTP/RPC/multipart/live test client, pure-Go `BrowserSession` (`c.Browser`), `FakeAll`, `RefreshDatabase`
+- [Dev & Studio](docs/dev.md): `github.com/lyn-framework/lyn-go/src/dev` — HMR SSE hub, split dev server, profiler, `app.OnPanic`, Lyn Studio (`/_lyn/studio`, Queue Progress & `/_lyn/studio/api/live`)

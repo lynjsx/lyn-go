@@ -1,0 +1,330 @@
+package auth
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Session represents a per-browser HTTP session with CSRF protection and flash data.
+type Session struct {
+	mu        sync.RWMutex
+	ID        string
+	Values    map[string]any
+	FlashNext map[string]any
+	FlashNow  map[string]any
+	CSRF      string
+	ExpiresAt time.Time
+	secure    bool // whether the session was created over HTTPS (used when no request is at hand)
+}
+
+// CookieSecureMode selects how the session cookie's Secure attribute is decided.
+type CookieSecureMode int
+
+const (
+	// SecureAuto (default) marks the cookie Secure when the request arrived over TLS or carries
+	// `X-Forwarded-Proto: https` (TLS-terminating proxy).
+	SecureAuto CookieSecureMode = iota
+	// SecureAlways always marks the cookie Secure.
+	SecureAlways
+	// SecureNever never marks the cookie Secure (explicit opt-out, e.g. plain-HTTP intranet apps).
+	SecureNever
+)
+
+// SessionStore manages HTTP cookie sessions in memory (thread-safe).
+type SessionStore struct {
+	mu         sync.RWMutex
+	sessions   map[string]*Session
+	CookieName string
+	TTL        time.Duration
+	// Secure forces the Secure cookie attribute on (equivalent to SecureMode = SecureAlways).
+	Secure bool
+	// SecureMode decides the Secure attribute when Secure is false (default SecureAuto).
+	SecureMode CookieSecureMode
+
+	pruneAt   int
+	lastPrune time.Time
+}
+
+const minPruneThreshold = 1024
+
+// isHTTPS reports whether r arrived over TLS directly or via a TLS-terminating proxy.
+func isHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+func (s *SessionStore) cookieSecure(r *http.Request, hint bool) bool {
+	if s.Secure {
+		return true
+	}
+	switch s.SecureMode {
+	case SecureAlways:
+		return true
+	case SecureNever:
+		return false
+	}
+	if r != nil {
+		return isHTTPS(r)
+	}
+	return hint
+}
+
+// DefaultSessions is the package-level SessionStore.
+var DefaultSessions = NewSessionStore()
+
+// NewSessionStore creates a new SessionStore.
+func NewSessionStore() *SessionStore {
+	return &SessionStore{
+		sessions:   make(map[string]*Session),
+		CookieName: "lyn_session",
+		TTL:        24 * time.Hour,
+	}
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// Lookup returns the existing valid Session for r, or nil if absent or expired,
+// without allocating or storing a new session.
+func (s *SessionStore) Lookup(r *http.Request) *Session {
+	if r == nil {
+		return nil
+	}
+	c, err := r.Cookie(s.CookieName)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	now := time.Now()
+	s.mu.RLock()
+	sess, ok := s.sessions[c.Value]
+	s.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	sess.mu.RLock()
+	expired := !now.Before(sess.ExpiresAt)
+	sess.mu.RUnlock()
+	if expired {
+		return nil
+	}
+	return sess
+}
+
+// PruneExpired removes all expired sessions from the store and returns the number removed.
+func (s *SessionStore) PruneExpired() int {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pruneExpiredLocked(now)
+}
+
+func (s *SessionStore) pruneExpiredLocked(now time.Time) int {
+	s.lastPrune = now
+	defer func() {
+		s.pruneAt = 2 * len(s.sessions)
+		if s.pruneAt < minPruneThreshold {
+			s.pruneAt = minPruneThreshold
+		}
+	}()
+	removed := 0
+	for id, sess := range s.sessions {
+		sess.mu.RLock()
+		expired := !now.Before(sess.ExpiresAt)
+		sess.mu.RUnlock()
+		if expired {
+			delete(s.sessions, id)
+			removed++
+		}
+	}
+	return removed
+}
+
+// Get loads or creates the Session for r, writing the HttpOnly SameSite=Lax cookie if new.
+func (s *SessionStore) Get(w http.ResponseWriter, r *http.Request) *Session {
+	var sid string
+	if r != nil {
+		if c, err := r.Cookie(s.CookieName); err == nil && c.Value != "" {
+			sid = c.Value
+		}
+	}
+
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if sid != "" {
+		if sess, ok := s.sessions[sid]; ok {
+			sess.mu.Lock()
+			valid := now.Before(sess.ExpiresAt)
+			if valid {
+				sess.ExpiresAt = now.Add(s.TTL)
+			}
+			sess.mu.Unlock()
+			if valid {
+				return sess
+			}
+		}
+	}
+
+	// Amortised pruning: only sweep when the store doubled since the last sweep or a minute passed,
+	// so allocating a session is O(1) on average instead of O(n) under the global lock.
+	if len(s.sessions) >= s.pruneAt || now.Sub(s.lastPrune) >= time.Minute {
+		s.pruneExpiredLocked(now)
+	}
+
+	sess := &Session{
+		ID:        randomHex(32),
+		Values:    make(map[string]any),
+		FlashNext: make(map[string]any),
+		FlashNow:  make(map[string]any),
+		CSRF:      randomHex(24),
+		ExpiresAt: now.Add(s.TTL),
+		secure:    isHTTPS(r),
+	}
+	s.sessions[sess.ID] = sess
+	if w != nil {
+		s.writeCookie(w, sess.ID, int(s.TTL.Seconds()), s.cookieSecure(r, sess.secure))
+	}
+	return sess
+}
+
+// Regenerate rotates the session ID (mitigating session fixation on login).
+func (s *SessionStore) Regenerate(w http.ResponseWriter, sess *Session) {
+	s.regenerate(w, nil, sess)
+}
+
+func (s *SessionStore) regenerate(w http.ResponseWriter, r *http.Request, sess *Session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess.mu.Lock()
+	delete(s.sessions, sess.ID)
+	sess.ID = randomHex(32)
+	sess.CSRF = randomHex(24)
+	sess.ExpiresAt = time.Now().Add(s.TTL)
+	newID := sess.ID
+	if r != nil {
+		sess.secure = isHTTPS(r)
+	}
+	hint := sess.secure
+	sess.mu.Unlock()
+	s.sessions[newID] = sess
+	if w != nil {
+		s.writeCookie(w, newID, int(s.TTL.Seconds()), s.cookieSecure(r, hint))
+	}
+}
+
+// Destroy deletes the session and clears the browser cookie.
+func (s *SessionStore) Destroy(w http.ResponseWriter, sess *Session) {
+	hint := false
+	if sess != nil {
+		s.mu.Lock()
+		sess.mu.RLock()
+		id := sess.ID
+		hint = sess.secure
+		sess.mu.RUnlock()
+		delete(s.sessions, id)
+		s.mu.Unlock()
+	}
+	if w != nil {
+		s.writeCookie(w, "", -1, s.cookieSecure(nil, hint))
+	}
+}
+
+func (s *SessionStore) writeCookie(w http.ResponseWriter, val string, maxAge int, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.CookieName,
+		Value:    val,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+}
+
+// Set stores a key-value pair in the session in a thread-safe manner.
+func (sess *Session) Set(k string, v any) {
+	if sess == nil {
+		return
+	}
+	sess.mu.Lock()
+	if sess.Values == nil {
+		sess.Values = make(map[string]any)
+	}
+	sess.Values[k] = v
+	sess.mu.Unlock()
+}
+
+// GetValue retrieves a value from the session in a thread-safe manner.
+func (sess *Session) GetValue(k string) (any, bool) {
+	if sess == nil {
+		return nil, false
+	}
+	sess.mu.RLock()
+	v, ok := sess.Values[k]
+	sess.mu.RUnlock()
+	return v, ok
+}
+
+// Delete removes a key from the session in a thread-safe manner.
+func (sess *Session) Delete(k string) {
+	if sess == nil {
+		return
+	}
+	sess.mu.Lock()
+	delete(sess.Values, k)
+	sess.mu.Unlock()
+}
+
+// VerifyCSRF checks token against the session CSRF token in constant time.
+func (sess *Session) VerifyCSRF(token string) bool {
+	if sess == nil || token == "" {
+		return false
+	}
+	sess.mu.RLock()
+	csrf := sess.CSRF
+	sess.mu.RUnlock()
+	if csrf == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(csrf), []byte(token)) == 1
+}
+
+// Flash stores a one-request message for the next request.
+func (sess *Session) Flash(key string, val any) {
+	sess.mu.Lock()
+	if sess.FlashNext == nil {
+		sess.FlashNext = make(map[string]any)
+	}
+	sess.FlashNext[key] = val
+	sess.mu.Unlock()
+}
+
+// PullFlash reads and consumes a flashed value.
+func (sess *Session) PullFlash(key string) (any, bool) {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if v, ok := sess.FlashNow[key]; ok {
+		delete(sess.FlashNow, key)
+		return v, true
+	}
+	if v, ok := sess.FlashNext[key]; ok {
+		delete(sess.FlashNext, key)
+		return v, true
+	}
+	return nil, false
+}

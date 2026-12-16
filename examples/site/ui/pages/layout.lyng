@@ -1,0 +1,26 @@
+package pages
+
+import "github.com/lyn-framework/lyn-go/lyn"
+
+// Wraps every page. With "navigation": "spa", following a link swaps only the page inside <main>:
+// this layout stays mounted so the theme switch and shared cart context survive across pages.
+func Layout(children lyn.Node) lyn.Node {
+	lyn.PageTitle("Tea shop")
+	lyn.PageHead(`<link rel="stylesheet" href="/site.css">`)
+	dark := lyn.State(false)
+	cart := lyn.Context("cart", map[string]int{})
+
+	return (
+		<div class={dark ? "site dark" : "site"}>
+			<nav>
+				<a href="/">Home</a>
+				<a href="/products">Products</a>
+				<a href="/about">About</a>
+				<span class="spacer"></span>
+				<span class="cart">Cart: {lyn.Sum(cart)}</span>
+				<button onClick={() => dark = !dark}>{dark ? "Light" : "Dark"}</button>
+			</nav>
+			<main>{children}</main>
+		</div>
+	)
+}

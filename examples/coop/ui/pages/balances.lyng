@@ -1,0 +1,168 @@
+package pages
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Balances() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	view, ok := data.GetMemberBalanceView(m.ID)
+	if !ok {
+		lyn.PageRedirect("/login")
+	}
+	member := view.Member
+	sheet := data.GetCoopBalanceSheet()
+	canSeeCoopSheet := m.IsEmployee || m.IsDirector
+
+	return (
+		<components.Shell title="Balance View" subtitle="Member Equity, Loan Obligations, Co-Maker Liability & Cooperative Balance Sheet" activePath="/balances" member={member} badges={data.GetNavBadges(m.ID)}>
+			<div class="grid grid-4">
+				<div class="stat-card">
+					<span class="stat-label">Share Capital (CBU)</span>
+					<span class="stat-value">₱{lib.Fmt(member.ShareCapital)}</span>
+					<span class="stat-note">Minimum ₱1,000 locked equity</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Regular + Time Savings</span>
+					<span class="stat-value">₱{lib.Fmt(member.RegularSavings + member.TimeDeposit)}</span>
+					<span class="stat-note">Reg ₱{lib.Fmt(member.RegularSavings)} · TD ₱{lib.Fmt(member.TimeDeposit)}</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Outstanding Loans</span>
+					<span class="stat-value">₱{lib.Fmt(view.TotalLoanBalance)}</span>
+					<span class="stat-note">{len(view.ActiveLoans)} active/approved loan(s)</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Net Equity Position</span>
+					<span class="stat-value">₱{lib.Fmt(view.NetEquity)}</span>
+					<span class="stat-note">Co-maker contingent: ₱{lib.Fmt(view.CoMakerLiability)}</span>
+				</div>
+			</div>
+
+			{len(view.ActiveLoans) > 0 ? (
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">Active Loan Obligations</h2>
+						<a class="btn btn-sm" href="/loans">Manage Repayments</a>
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Loan #</th>
+									<th>Product</th>
+									<th>Status</th>
+									<th class="num">Principal</th>
+									<th class="num">Monthly Due</th>
+									<th class="num">Remaining Payable</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.ActiveLoans, func(l data.Loan) lyn.Node {
+									return (
+										<tr key={l.ID}>
+											<td class="mono">{l.LoanNumber}</td>
+											<td>{l.ConfigName}</td>
+											<td><span class="badge badge-info">{l.Status}</span></td>
+											<td class="num">₱{lib.Fmt(l.Principal)}</td>
+											<td class="num">₱{lib.Fmt(l.MonthlyPayment)}</td>
+											<td class="num"><strong>₱{lib.Fmt(l.RemainingBalance)}</strong></td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			) : nil}
+
+			<components.StatementFilter txns={view.Transactions} />
+
+			{canSeeCoopSheet ? (
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Cooperative Balance Sheet &amp; Treasury View</h2>
+							<div class="card-sub">Visible to Employees and Board of Directors ({sheet.ActiveMemberCount} active members, {sheet.ActiveLoanCount} active loans)</div>
+						</div>
+						<span class="badge badge-primary">Net Surplus: ₱{lib.Fmt(sheet.NetSurplus)}</span>
+					</div>
+					<div class="grid grid-3">
+						<div class="card" style="background:var(--surface-alt);">
+							<h3 class="card-title" style="margin-bottom:10px;">Assets</h3>
+							<table>
+								<tbody>
+									<tr><td>Treasury Cash on Hand</td><td class="num">₱{lib.Fmt(sheet.CashOnHand)}</td></tr>
+									<tr><td>Petty Cash Fund</td><td class="num">₱{lib.Fmt(sheet.PettyCashBalance)}</td></tr>
+									<tr><td>Loans Receivable</td><td class="num">₱{lib.Fmt(sheet.LoansReceivable)}</td></tr>
+									<tr><td>Coop Mart Inventory</td><td class="num">₱{lib.Fmt(sheet.StoreInventoryValue)}</td></tr>
+									<tr><td><strong>Total Assets</strong></td><td class="num"><strong>₱{lib.Fmt(sheet.TotalAssets)}</strong></td></tr>
+								</tbody>
+							</table>
+						</div>
+						<div class="card" style="background:var(--surface-alt);">
+							<h3 class="card-title" style="margin-bottom:10px;">Member Liabilities &amp; Capital</h3>
+							<table>
+								<tbody>
+									<tr><td>Member Share Capital</td><td class="num">₱{lib.Fmt(sheet.MemberShareCapital)}</td></tr>
+									<tr><td>Regular Savings Deposits</td><td class="num">₱{lib.Fmt(sheet.MemberRegularSavings)}</td></tr>
+									<tr><td>Time Deposits</td><td class="num">₱{lib.Fmt(sheet.MemberTimeDeposits)}</td></tr>
+									<tr><td><strong>Total Member Equity/Liab.</strong></td><td class="num"><strong>₱{lib.Fmt(sheet.TotalLiabilities)}</strong></td></tr>
+								</tbody>
+							</table>
+						</div>
+						<div class="card" style="background:var(--surface-alt);">
+							<h3 class="card-title" style="margin-bottom:10px;">Income &amp; Expenses</h3>
+							<table>
+								<tbody>
+									<tr><td>Loan Interest Earned</td><td class="num">₱{lib.Fmt(sheet.InterestEarned)}</td></tr>
+									<tr><td>Processing Fees</td><td class="num">₱{lib.Fmt(sheet.FeesEarned)}</td></tr>
+									<tr><td>Coop Mart Revenue</td><td class="num">₱{lib.Fmt(sheet.StoreRevenue)}</td></tr>
+									<tr><td>Petty Cash Disbursed</td><td class="num">-₱{lib.Fmt(sheet.PettyCashSpent)}</td></tr>
+									<tr><td>Dividends &amp; Interest Paid</td><td class="num">-₱{lib.Fmt(sheet.DividendsPaid)}</td></tr>
+									<tr><td><strong>Net Operating Surplus</strong></td><td class="num"><strong>₱{lib.Fmt(sheet.NetSurplus)}</strong></td></tr>
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+			) : nil}
+		</components.Shell>
+	)
+}
+
+//lyn:route GET /export/ledger.csv
+func ExportLedgerCSV(ctx context.Context) *lyn.Response {
+	m, ok := lib.CurrentMember(ctx)
+	if !ok {
+		return &lyn.Response{
+			Status:  http.StatusFound,
+			Headers: http.Header{"Location": {"/login"}},
+		}
+	}
+	var b strings.Builder
+	b.WriteString("id,date,reference,account,type,amount,balance_after,note\n")
+	for _, r := range data.GetMemberLedgerRows(m.ID) {
+		note := strings.ReplaceAll(r.Note, `"`, `""`)
+		b.WriteString(fmt.Sprintf("%d,%s,%s,%s,%s,%.2f,%.2f,\"%s\"\n",
+			r.ID, r.CreatedAt, r.Reference, r.AccountType, r.TxnType, r.Amount, r.BalanceAfter, note))
+	}
+	return &lyn.Response{
+		Status: http.StatusOK,
+		Headers: http.Header{
+			"Content-Type":        {"text/csv; charset=utf-8"},
+			"Content-Disposition": {"attachment; filename=\"bayanicoop-ledger.csv\""},
+			"Cache-Control":       {"no-store"},
+		},
+		Body: []byte(b.String()),
+	}
+}

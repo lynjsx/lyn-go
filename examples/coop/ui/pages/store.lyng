@@ -1,0 +1,19 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Store() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	view := data.GetStoreData(m.ID)
+	return (
+		<components.Shell title="Coop Mart Online Store" subtitle="Member-Priced Appliances, Groceries & Home Essentials with Savings or Loan Checkout" activePath="/store" member={view.Member} badges={data.GetNavBadges(m.ID)}>
+			<components.StorePortal initial={view} />
+		</components.Shell>
+	)
+}

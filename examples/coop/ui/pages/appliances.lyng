@@ -1,0 +1,33 @@
+package pages
+
+import (
+	"math"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Appliances() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	view := data.GetLoanPageData(m.ID)
+	var appCfg data.LoanConfig
+	for _, c := range view.Configs {
+		if c.IsAppliance && c.Active {
+			appCfg = c
+			break
+		}
+	}
+	var initQuote data.LoanQuoteResponse
+	if appCfg.ID > 0 && len(view.Appliances) > 0 {
+		fin := math.Max(1000, view.Appliances[0].MemberPrice-2500)
+		initQuote = data.PreviewLoanQuote(appCfg.ID, fin, 12, 2500)
+	}
+	return (
+		<components.Shell title="Appliance Loans" subtitle="Coop Mart Appliance & Gadget Installment Configurator & Delivery Tracker" activePath="/appliances" member={view.Member} badges={data.GetNavBadges(m.ID)}>
+			<components.AppliancePortal initial={view} appCfg={appCfg} initialQuote={initQuote} />
+		</components.Shell>
+	)
+}

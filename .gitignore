@@ -1,0 +1,17 @@
+.DS_Store
+.lyn-cache/
+bin/
+dist/
+*_lyn.go
+lyn_app_gen.go
+*.test
+*.out
+coverage.html
+
+# The browser runtime build is embedded by src/runtime (go:embed dist/*): keep it.
+!/src/runtime/dist/
+
+# Local environment files hold keys; commit only the .env.example templates.
+.env
+.env.*
+!.env.example

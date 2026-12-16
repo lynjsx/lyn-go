@@ -1,0 +1,10 @@
+package pages
+
+import "github.com/lyn-framework/lyn-go/lyn"
+
+func Layout(children lyn.Node) lyn.Node {
+	lyn.PageHead(`<link rel="icon" type="image/svg+xml" href="/favicon.svg">`)
+	lyn.PageHead(`<link rel="stylesheet" href="/style.css">`)
+	lyn.PageHead(`<style>` + lyn.ZIndexCSSVars() + `</style>`)
+	return <>{children}</>
+}

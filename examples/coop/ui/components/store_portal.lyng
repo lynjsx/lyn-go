@@ -1,0 +1,369 @@
+package components
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func SubmitStoreOrder(ctx context.Context, items []data.CartItem, paymentMethod, fulfillmentType, deliveryAddress string, loanTermMonths int, downPayment float64, coMakerIDs []int) data.StoreActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.StoreActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.PlaceStoreOrder(m.ID, items, paymentMethod, fulfillmentType, deliveryAddress, loanTermMonths, downPayment, coMakerIDs)
+}
+
+func SubmitStoreOrderStatus(ctx context.Context, orderID int, status string) data.StoreActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.StoreActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.UpdateOrderStatus(m.ID, orderID, status)
+}
+
+func StorePortal(initial data.StorePageData) lyn.Node {
+	view := lyn.State(initial)
+	tab := lyn.State("shop")
+	category := lyn.State("All")
+	search := lyn.State("")
+	cart := lyn.State([]data.CartItem{})
+	paymentMethod := lyn.State("savings_deduct")
+	fulfillmentType := lyn.State("pickup")
+	deliveryAddress := lyn.State(initial.Member.Address)
+	loanTermMonths := lyn.State("12")
+	downPayment := lyn.State("2000")
+	selectedCoMakers := lyn.State([]int{})
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+
+	canManage := initial.Member.IsEmployee || initial.Member.IsDirector
+	q := strings.ToLower(strings.TrimSpace(search))
+	filteredProducts := lyn.Filter(view.Products, func(p data.StoreProduct) bool {
+		return (category == "All" || p.Category == category) &&
+			(q == "" || strings.Contains(strings.ToLower(p.Name), q) || strings.Contains(strings.ToLower(p.SKU), q) || strings.Contains(strings.ToLower(p.Category), q))
+	})
+	cartTotal := lyn.SumBy(cart, func(item data.CartItem) float64 { return item.UnitPrice * float64(item.Qty) })
+	canUseApplianceLoan := len(cart) == 1 && cart[0].Qty == 1 && cart[0].ApplianceEligible
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="tabs">
+				<button type="button" class={tab == "shop" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "shop"}>Catalog &amp; Cart ({len(cart)})</button>
+				<button type="button" class={tab == "orders" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "orders"}>My Orders ({len(view.Orders)})</button>
+				{canManage ? <button type="button" class={tab == "fulfillment" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "fulfillment"}>Staff Fulfillment ({len(view.AllOrders)})</button> : nil}
+			</div>
+
+			{tab == "shop" ? (
+				<div class="grid grid-3" style="align-items:start;">
+					<div style="grid-column: span 2; display:flex; flex-direction:column; gap:14px;">
+						<div class="card">
+							<div class="form-grid">
+								<div class="field">
+									<label for="st-cat">Category</label>
+									<select id="st-cat" value={category} onChange={(e) => category = e.target.value}>
+										<option value="All">All Categories</option>
+										<option value="Appliances">Appliances</option>
+										<option value="Tech & Work">Tech &amp; Work</option>
+										<option value="Groceries">Groceries</option>
+										<option value="Home & Living">Home &amp; Living</option>
+									</select>
+								</div>
+								<div class="field">
+									<label for="st-q">Search Products</label>
+									<input id="st-q" value={search} onInput={(e) => search = e.target.value} placeholder="Rice, Refrigerator, Laptop..." />
+								</div>
+							</div>
+						</div>
+
+						<div class="grid grid-2">
+							{lyn.Map(filteredProducts, func(p data.StoreProduct) lyn.Node {
+								return (
+									<div key={p.ID} class="card" style="display:flex; flex-direction:column; justify-content:space-between; gap:12px;">
+										<div>
+											<div class="card-header" style="margin-bottom:6px;">
+												<span class="badge">{p.Category}</span>
+												{p.ApplianceEligible ? <span class="badge badge-info">Appliance Loan Eligible</span> : nil}
+											</div>
+											<h3 class="card-title">{p.Name}</h3>
+											<div class="card-sub mono">{p.SKU} · Stock: {p.Stock}</div>
+											<p style="font-size:0.86rem; margin:8px 0 0;" class="muted">{p.Description}</p>
+										</div>
+										<div style="display:flex; align-items:center; justify-content:space-between; border-top:1px solid var(--border); padding-top:10px;">
+											<div>
+												<div style="font-size:1.15rem; font-weight:800;">₱{lib.Fmt(p.MemberPrice)}</div>
+												<div class="card-sub" style="text-decoration:line-through;">Retail ₱{lib.Fmt(p.RetailPrice)}</div>
+											</div>
+											<button type="button" class="btn btn-primary btn-sm" disabled={p.Stock <= 0} onClick={() => {
+												if p.Stock > 0 {
+													found := lyn.Any(cart, func(c data.CartItem) bool { return c.ProductID == p.ID })
+													if found {
+														cart = lyn.MapSlice(cart, func(c data.CartItem) data.CartItem {
+															if c.ProductID == p.ID && c.Qty < p.Stock {
+																return data.CartItem{ProductID: c.ProductID, Name: c.Name, UnitPrice: c.UnitPrice, Qty: c.Qty + 1, ApplianceEligible: c.ApplianceEligible}
+															}
+															return c
+														})
+													} else {
+														cart = append(cart, data.CartItem{
+															ProductID:         p.ID,
+															Name:              p.Name,
+															UnitPrice:         p.MemberPrice,
+															Qty:               1,
+															ApplianceEligible: p.ApplianceEligible,
+														})
+													}
+												}
+											}}>{p.Stock > 0 ? "Add to Cart" : "Out of Stock"}</button>
+										</div>
+									</div>
+								)
+							})}
+						</div>
+					</div>
+
+					<div class="card">
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Shopping Cart</h2>
+								<div class="card-sub">Savings balance: ₱{lib.Fmt(view.Member.RegularSavings)}</div>
+							</div>
+						</div>
+
+						{len(cart) == 0 ? (
+							<div class="empty-state">Add items from Coop Mart to check out.</div>
+						) : (
+							<form style="display:flex; flex-direction:column; gap:12px;" onSubmit={(e) => {
+								e.preventDefault()
+								if len(cart) > 0 {
+									busy = true
+									res := SubmitStoreOrder(cart, paymentMethod, fulfillmentType, deliveryAddress, lyn.Int(loanTermMonths), lyn.Float(downPayment), selectedCoMakers)
+									busy = false
+									if !res.OK {
+										feedbackTone = "danger"
+										feedback = res.Error
+									} else {
+										cart = []data.CartItem{}
+										selectedCoMakers = []int{}
+										feedbackTone = "success"
+										if res.LoanNumber != "" {
+											feedback = "Order " + res.OrderNumber + " placed with Appliance Loan " + res.LoanNumber + "!"
+										} else {
+											feedback = "Order " + res.OrderNumber + " placed successfully!"
+										}
+										tab = "orders"
+										view = res.Data
+									}
+								}
+							}}>
+								{lyn.Map(cart, func(item data.CartItem) lyn.Node {
+									return (
+										<div key={item.ProductID} style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:8px;">
+											<div>
+												<div style="font-weight:600; font-size:0.88rem;">{item.Name}</div>
+												<div class="card-sub">₱{lib.Fmt(item.UnitPrice)} × {item.Qty}</div>
+											</div>
+											<div class="row-actions">
+												<button type="button" class="btn btn-sm" onClick={() => {
+													cart = lyn.Filter(lyn.MapSlice(cart, func(c data.CartItem) data.CartItem {
+														if c.ProductID == item.ProductID {
+															return data.CartItem{ProductID: c.ProductID, Name: c.Name, UnitPrice: c.UnitPrice, Qty: c.Qty - 1, ApplianceEligible: c.ApplianceEligible}
+														}
+														return c
+													}), func(c data.CartItem) bool { return c.Qty > 0 })
+												}}>-</button>
+												<button type="button" class="btn btn-sm" onClick={() => {
+													cart = lyn.MapSlice(cart, func(c data.CartItem) data.CartItem {
+														if c.ProductID == item.ProductID {
+															return data.CartItem{ProductID: c.ProductID, Name: c.Name, UnitPrice: c.UnitPrice, Qty: c.Qty + 1, ApplianceEligible: c.ApplianceEligible}
+														}
+														return c
+													})
+												}}>+</button>
+											</div>
+										</div>
+									)
+								})}
+
+								<div style="display:flex; justify-content:space-between; font-size:1.05rem; font-weight:800;">
+									<span>Total</span>
+									<span>₱{lib.Fmt(cartTotal)}</span>
+								</div>
+
+								<div class="field">
+									<label for="co-pay">Payment Method</label>
+									<select id="co-pay" value={paymentMethod} onChange={(e) => paymentMethod = e.target.value}>
+										<option value="savings_deduct">Deduct from Regular Savings</option>
+										<option value="cash_pickup">Cash on Pickup / Delivery</option>
+										{canUseApplianceLoan ? <option value="appliance_loan">Finance via Appliance Loan</option> : nil}
+									</select>
+								</div>
+
+								{paymentMethod == "appliance_loan" && canUseApplianceLoan ? (
+									<div style="display:flex; flex-direction:column; gap:10px; background:var(--surface-alt); padding:10px; border-radius:8px; border:1px solid var(--border);">
+										<div class="field">
+											<label for="co-dp">Down Payment (₱)</label>
+											<input id="co-dp" type="number" min="0" value={downPayment} onInput={(e) => downPayment = e.target.value} />
+										</div>
+										<div class="field">
+											<label for="co-term">Term ({view.ApplianceConfig.MinTermMonths}–{view.ApplianceConfig.MaxTermMonths} mos)</label>
+											<input id="co-term" type="number" min={view.ApplianceConfig.MinTermMonths} max={view.ApplianceConfig.MaxTermMonths} value={loanTermMonths} onInput={(e) => loanTermMonths = e.target.value} />
+										</div>
+										<div class="field">
+											<label>Co-Makers (need {view.ApplianceConfig.RequiredCoMakers})</label>
+											<div style="display:flex; flex-wrap:wrap; gap:6px;">
+												{lyn.Map(view.Peers, func(peer data.Member) lyn.Node {
+													return (
+														<button key={peer.ID} type="button" class={slices.Contains(selectedCoMakers, peer.ID) ? "btn btn-primary btn-sm" : "btn btn-sm"} onClick={() => {
+															if slices.Contains(selectedCoMakers, peer.ID) {
+																selectedCoMakers = lyn.Filter(selectedCoMakers, func(id int) bool { return id != peer.ID })
+															} else {
+																selectedCoMakers = append(selectedCoMakers, peer.ID)
+															}
+														}}>{slices.Contains(selectedCoMakers, peer.ID) ? "✓ " : "+ "}{peer.Name}</button>
+													)
+												})}
+											</div>
+										</div>
+									</div>
+								) : nil}
+
+								<div class="field">
+									<label for="co-ful">Fulfillment</label>
+									<select id="co-ful" value={fulfillmentType} onChange={(e) => fulfillmentType = e.target.value}>
+										<option value="pickup">Coop Mart Counter Pickup</option>
+										<option value="delivery">Home Delivery</option>
+									</select>
+								</div>
+
+								{fulfillmentType == "delivery" ? (
+									<div class="field">
+										<label for="co-addr">Delivery Address</label>
+										<input id="co-addr" value={deliveryAddress} onInput={(e) => deliveryAddress = e.target.value} required={true} />
+									</div>
+								) : nil}
+
+								<button class="btn btn-primary" type="submit" disabled={busy}>Place Order</button>
+							</form>
+						)}
+					</div>
+				</div>
+			) : (tab == "orders" ? (
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">My Store Orders</h2>
+					</div>
+					{len(view.Orders) == 0 ? (
+						<div class="empty-state">No store orders yet.</div>
+					) : (
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr>
+										<th>Order #</th>
+										<th>Items</th>
+										<th>Payment</th>
+										<th>Fulfillment</th>
+										<th class="num">Total</th>
+										<th>Status</th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.Map(view.Orders, func(o data.StoreOrder) lyn.Node {
+										return (
+											<tr key={o.ID}>
+												<td class="mono">{o.OrderNumber}</td>
+												<td>{strings.Join(lyn.MapSlice(o.Items, func(i data.OrderItem) string { return lyn.Str(i.Qty) + "× " + i.Name }), ", ")}</td>
+												<td><span class="badge">{o.PaymentMethod}</span></td>
+												<td>{o.FulfillmentType}</td>
+												<td class="num">₱{lib.Fmt(o.TotalAmount)}</td>
+												<td><span class={o.Status == "completed" ? "badge badge-success" : (o.Status == "cancelled" ? "badge badge-danger" : "badge badge-warning")}>{o.Status}</span></td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</div>
+			) : (
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">Store Order Fulfillment Queue (Staff)</h2>
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Order #</th>
+									<th>Member</th>
+									<th>Items</th>
+									<th>Payment</th>
+									<th class="num">Total</th>
+									<th>Status</th>
+									<th>Action</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.AllOrders, func(o data.StoreOrder) lyn.Node {
+									return (
+										<tr key={o.ID}>
+											<td class="mono">{o.OrderNumber}</td>
+											<td>{o.MemberName}</td>
+											<td>{strings.Join(lyn.MapSlice(o.Items, func(i data.OrderItem) string { return lyn.Str(i.Qty) + "× " + i.Name }), ", ")}</td>
+											<td>{o.PaymentMethod}</td>
+											<td class="num">₱{lib.Fmt(o.TotalAmount)}</td>
+											<td><span class="badge">{o.Status}</span></td>
+											<td>
+												<div class="row-actions">
+													{o.Status == "pending_fulfillment" ? (
+														<button type="button" class="btn btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitStoreOrderStatus(o.ID, "ready_for_release")
+															busy = false
+															if !res.OK {
+																feedbackTone = "danger"
+																feedback = res.Error
+															} else {
+																feedbackTone = "success"
+																feedback = "Order status updated to ready_for_release."
+																view = res.Data
+															}
+														}}>Mark Ready</button>
+													) : nil}
+													{o.Status == "pending_fulfillment" || o.Status == "ready_for_release" ? (
+														<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitStoreOrderStatus(o.ID, "completed")
+															busy = false
+															if !res.OK {
+																feedbackTone = "danger"
+																feedback = res.Error
+															} else {
+																feedbackTone = "success"
+																feedback = "Order status updated to completed."
+																view = res.Data
+															}
+														}}>Complete</button>
+													) : nil}
+												</div>
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			))}
+		</div>
+	)
+}

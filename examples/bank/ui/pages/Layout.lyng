@@ -1,0 +1,28 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lyn-framework/lyn-go/src/ui"
+)
+
+func Layout(children lyn.Node) lyn.Node {
+	lyn.PageHead(`<link rel="stylesheet" href="/bank.css" />`)
+	lyn.PageHead(`<style>` + ui.ZIndexCSSVars() + `</style>`)
+	lyn.PageHead(`<script>
+(function() {
+  if (typeof EventSource === "undefined") return;
+  try {
+    var es = new EventSource("/_lyn/events?channel=bank-feed");
+    es.onmessage = function(ev) {
+      var pill = document.getElementById("live-sse-pill");
+      if (!pill) return;
+      try {
+        var msg = JSON.parse(ev.data);
+        pill.textContent = "Live: " + (msg.event || "update");
+      } catch (_) {}
+    };
+  } catch (_) {}
+})();
+</script>`)
+	return <div>{children}</div>
+}

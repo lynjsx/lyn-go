@@ -1,0 +1,329 @@
+package ui
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/lyn-framework/lyn-go/src/compiler"
+)
+
+//go:embed components/*.lyng
+var builtinComponentsFS embed.FS
+
+// BundleSchema identifies portable `.lyn-ui.json` component bundles.
+const BundleSchema = "lyn-ui/v1"
+
+// DefaultRemoteRepo is the default GitHub repository searched by ListRemote/InstallRemote.
+const DefaultRemoteRepo = "lyn-framework/components"
+
+// HTTPClient may be replaced in tests to mock remote GitHub registry fetches.
+var HTTPClient = &http.Client{Timeout: 10 * time.Second}
+
+// CatalogEntry describes a built-in shareable UI component shipped with Lyn-Go.
+type CatalogEntry struct {
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Category    string   `json:"category"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+	File        string   `json:"file"`
+}
+
+// Bundle is the portable `.lyn-ui.json` interchange format for sharing `.lyng` components.
+type Bundle struct {
+	Schema      string `json:"schema"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source"`
+}
+
+// RemoteItem describes a component advertised in a GitHub registry.json.
+type RemoteItem struct {
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Category    string   `json:"category"`
+	Description string   `json:"description"`
+	Author      string   `json:"author,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	File        string   `json:"file"`
+}
+
+var (
+	reSafeCompName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+	reSafeRepo     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	reSafeBranch   = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+)
+
+// Catalog returns all built-in shareable UI Kit components.
+func Catalog() []CatalogEntry {
+	return []CatalogEntry{
+		{
+			Name:        "DataTable",
+			Version:     "1.1.0",
+			Category:    "Data",
+			Description: "Searchable, paginated data table with per-page selector.",
+			Tags:        []string{"table", "search", "pagination"},
+			File:        "components/DataTable.lyng",
+		},
+		{
+			Name:        "Pagination",
+			Version:     "1.0.0",
+			Category:    "Navigation",
+			Description: "Interactive First/Prev/Next/Last page bar with item range summary.",
+			Tags:        []string{"pagination", "navigation"},
+			File:        "components/Pagination.lyng",
+		},
+		{
+			Name:        "Modal",
+			Version:     "1.1.0",
+			Category:    "Overlay",
+			Description: "Accessible modal dialog with arbitrary children, backed by lyn.ZIndex(\"overlay\") and lyn.ZIndexNext(\"modal\").",
+			Tags:        []string{"modal", "dialog", "zindex"},
+			File:        "components/Modal.lyng",
+		},
+		{
+			Name:        "CrudPanel",
+			Version:     "1.0.0",
+			Category:    "CRUD",
+			Description: "Searchable inline Create/Edit/Delete management panel.",
+			Tags:        []string{"crud", "form", "table"},
+			File:        "components/CrudPanel.lyng",
+		},
+	}
+}
+
+// Source returns the embedded `.lyng` source of a built-in UI Kit component by name.
+func Source(name string) (CatalogEntry, string, error) {
+	want := strings.ToLower(strings.TrimSpace(name))
+	for _, entry := range Catalog() {
+		if strings.ToLower(entry.Name) == want {
+			b, err := builtinComponentsFS.ReadFile(entry.File)
+			if err != nil {
+				return CatalogEntry{}, "", err
+			}
+			return entry, string(b), nil
+		}
+	}
+	return CatalogEntry{}, "", fmt.Errorf("ui: unknown built-in component %q", name)
+}
+
+// InstallOptions tweaks how Add, Install and InstallRemote write into a project.
+type InstallOptions struct {
+	// Force overwrites an existing component file. Without it, installing over an existing
+	// file fails (the file is never modified), so local edits can't be lost silently.
+	Force bool
+}
+
+func forceInstall(opts []InstallOptions) bool {
+	for _, o := range opts {
+		if o.Force {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAndWriteComponent(name, src, projectDir string, force bool) (string, error) {
+	if !reSafeCompName.MatchString(name) {
+		return "", fmt.Errorf("ui: invalid component name %q", name)
+	}
+	fileName := toSnakeName(name) + ".lyng"
+	// Compile-check before touching user disk
+	if _, err := compiler.CompileSingleFile(fileName, "components", src); err != nil {
+		return "", fmt.Errorf("ui: component %q failed compilation: %w", name, err)
+	}
+	destDir := filepath.Join(projectDir, "ui", "components")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", err
+	}
+	dest := filepath.Join(destDir, fileName)
+	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	if force {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	}
+	f, err := os.OpenFile(dest, flags, 0o644)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("ui: %s already exists (use --force to overwrite it)", dest)
+		}
+		return "", err
+	}
+	_, werr := f.WriteString(src)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return "", werr
+	}
+	return dest, nil
+}
+
+// Add installs a built-in UI Kit component into `<projectDir>/ui/components/`.
+// An existing file is only replaced when InstallOptions{Force: true} is passed.
+func Add(name, projectDir string, opts ...InstallOptions) (string, error) {
+	entry, src, err := Source(name)
+	if err != nil {
+		return "", err
+	}
+	return validateAndWriteComponent(entry.Name, src, projectDir, forceInstall(opts))
+}
+
+// Export packages a `.lyng` component into a portable `.lyn-ui.json` bundle after verifying it compiles.
+func Export(componentPath, outPath string) error {
+	raw, err := os.ReadFile(componentPath)
+	if err != nil {
+		return err
+	}
+	src := string(raw)
+	base := strings.TrimSuffix(filepath.Base(componentPath), filepath.Ext(componentPath))
+	if !reSafeCompName.MatchString(base) {
+		return fmt.Errorf("ui: invalid component file name %q", base)
+	}
+	if _, err := compiler.CompileSingleFile(filepath.Base(componentPath), "components", src); err != nil {
+		return fmt.Errorf("ui: export blocked by compile error: %w", err)
+	}
+	bundle := Bundle{
+		Schema:  BundleSchema,
+		Name:    base,
+		Version: "1.0.0",
+		Source:  src,
+	}
+	data, _ := json.MarshalIndent(bundle, "", "  ") // a struct of plain strings always marshals
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(outPath, data, 0o644)
+}
+
+// Install verifies and installs a `.lyn-ui.json` bundle into `<projectDir>/ui/components/`.
+// An existing file is only replaced when InstallOptions{Force: true} is passed.
+func Install(bundlePath, projectDir string, opts ...InstallOptions) (string, error) {
+	raw, err := os.ReadFile(bundlePath)
+	if err != nil {
+		return "", err
+	}
+	var b Bundle
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return "", fmt.Errorf("ui: invalid bundle JSON: %w", err)
+	}
+	if b.Schema != BundleSchema {
+		return "", fmt.Errorf("ui: unsupported bundle schema %q (expected %q)", b.Schema, BundleSchema)
+	}
+	if strings.TrimSpace(b.Source) == "" {
+		return "", fmt.Errorf("ui: bundle %q contains empty source", b.Name)
+	}
+	return validateAndWriteComponent(b.Name, b.Source, projectDir, forceInstall(opts))
+}
+
+// ListRemote fetches `registry.json` from a GitHub HTTPS component repository (default `lyn-framework/components`).
+func ListRemote(ctx context.Context, repo, branch string) ([]RemoteItem, error) {
+	repo, branch, err := validateRemoteCoords(repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/registry.json", repo, branch)
+	body, err := fetchRemote(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Items []RemoteItem `json:"items"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("ui: invalid remote registry.json: %w", err)
+	}
+	return payload.Items, nil
+}
+
+// InstallRemote downloads a named component from a GitHub registry, verifies it compiles, and installs it.
+// An existing file is only replaced when InstallOptions{Force: true} is passed.
+func InstallRemote(ctx context.Context, repo, branch, name, projectDir string, opts ...InstallOptions) (string, error) {
+	repo, branch, err := validateRemoteCoords(repo, branch)
+	if err != nil {
+		return "", err
+	}
+	items, err := ListRemote(ctx, repo, branch)
+	if err != nil {
+		return "", err
+	}
+	want := strings.ToLower(strings.TrimSpace(name))
+	for _, it := range items {
+		if strings.ToLower(it.Name) == want {
+			clean := filepath.ToSlash(filepath.Clean(it.File))
+			if clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || strings.Contains(clean, "/..") {
+				return "", fmt.Errorf("ui: unsafe remote file path %q", it.File)
+			}
+			url := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", repo, branch, clean)
+			srcBytes, err := fetchRemote(ctx, url)
+			if err != nil {
+				return "", err
+			}
+			return validateAndWriteComponent(it.Name, string(srcBytes), projectDir, forceInstall(opts))
+		}
+	}
+	return "", fmt.Errorf("ui: remote component %q not found in %s@%s", name, repo, branch)
+}
+
+func validateRemoteCoords(repo, branch string) (string, string, error) {
+	if strings.TrimSpace(repo) == "" {
+		repo = DefaultRemoteRepo
+	}
+	if strings.TrimSpace(branch) == "" {
+		branch = "main"
+	}
+	if !reSafeRepo.MatchString(repo) || strings.Contains(repo, "..") {
+		return "", "", fmt.Errorf("ui: invalid GitHub repo %q", repo)
+	}
+	if !reSafeBranch.MatchString(branch) || strings.Contains(branch, "..") {
+		return "", "", fmt.Errorf("ui: invalid branch %q", branch)
+	}
+	return repo, branch, nil
+}
+
+func fetchRemote(ctx context.Context, url string) ([]byte, error) {
+	if !strings.HasPrefix(url, "https://raw.githubusercontent.com/") {
+		return nil, fmt.Errorf("ui: remote URL must use GitHub HTTPS")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ui: remote fetch %s returned HTTP %d", url, resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+}
+
+func toSnakeName(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if r >= 'A' && r <= 'Z' {
+			if i > 0 && s[i-1] != '_' && s[i-1] != '-' {
+				b.WriteByte('_')
+			}
+			b.WriteRune(r + ('a' - 'A'))
+		} else if r == '-' {
+			b.WriteByte('_')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}

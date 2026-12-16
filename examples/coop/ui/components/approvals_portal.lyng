@@ -1,0 +1,441 @@
+package components
+
+import (
+	"context"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func SubmitMemberDecision(ctx context.Context, targetID int, decision string) data.ApprovalsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.ApprovalsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ApproveMemberSignup(m.ID, targetID, decision)
+}
+
+func SubmitStaffLoanDecision(ctx context.Context, loanID int, decision, note string) data.ApprovalsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.ApprovalsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ReviewLoanStaff(m.ID, loanID, decision, note)
+}
+
+func SubmitBoardLoanDecision(ctx context.Context, loanID int, vote, note string) data.ApprovalsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.ApprovalsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ReviewLoanBoardForApprovals(m.ID, loanID, vote, note)
+}
+
+func SubmitDisburseLoan(ctx context.Context, loanID int) data.ApprovalsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.ApprovalsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.DisburseLoan(m.ID, loanID)
+}
+
+func SubmitApprovalsPettyCash(ctx context.Context, voucherID int, action string) data.ApprovalsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.ApprovalsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ActionPettyCashForApprovals(m.ID, voucherID, action)
+}
+
+func ApprovalsPortal(initial data.ApprovalsPageData) lyn.Node {
+	view := lyn.State(initial)
+	reviewNote := lyn.State("")
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+
+	canStaff := initial.Actor.IsEmployee || initial.Actor.IsDirector
+	canBoard := initial.Actor.IsDirector
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{!canStaff ? (
+				<div class="alert alert-warning">
+					You are viewing the Approvals Queue in read-only mode. Switch to an Employee (Marco / Sofia / David) or Board Director (Elena / Ramon) to approve items.
+				</div>
+			) : nil}
+
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="card">
+				<div class="field" style="max-width:460px;">
+					<label for="app-note">Reviewer Remarks (Optional for loan approvals/rejections)</label>
+					<input id="app-note" value={reviewNote} onInput={(e) => reviewNote = e.target.value} placeholder="e.g., CBU verified, approved for release" />
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<div>
+						<h2 class="card-title">1. Pending Membership Signups ({len(view.PendingMembers)})</h2>
+						<div class="card-sub">New member applications awaiting approval before activation</div>
+					</div>
+				</div>
+				{len(view.PendingMembers) == 0 ? (
+					<div class="empty-state">No pending membership applications.</div>
+				) : (
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Code</th>
+									<th>Applicant</th>
+									<th>Email / Dept</th>
+									<th class="num">CBU Pledge</th>
+									<th>Action</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.PendingMembers, func(pm data.Member) lyn.Node {
+									return (
+										<tr key={pm.ID}>
+											<td class="mono">{pm.MemberCode}</td>
+											<td><strong>{pm.Name}</strong></td>
+											<td>{pm.Email} · {pm.Department}</td>
+											<td class="num">₱{lib.Fmt(pm.PledgedShareCapital)}</td>
+											<td>
+												{canStaff ? (
+													<div class="row-actions">
+														<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitMemberDecision(pm.ID, "approve")
+															busy = false
+															if res.OK {
+																feedbackTone = "success"
+																feedback = "Member approved & initial CBU credited!"
+																view = res.Data
+															} else {
+																feedbackTone = "danger"
+																feedback = res.Error
+															}
+														}}>Approve &amp; Activate</button>
+														<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitMemberDecision(pm.ID, "reject")
+															busy = false
+															if res.OK {
+																feedbackTone = "success"
+																feedback = "Membership application rejected."
+																view = res.Data
+															} else {
+																feedbackTone = "danger"
+																feedback = res.Error
+															}
+														}}>Reject</button>
+													</div>
+												) : (
+													<span class="badge badge-warning">Pending Staff</span>
+												)}
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				)}
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<div>
+						<h2 class="card-title">2. Staff Loan Review &amp; Disbursement ({len(view.StaffLoanQueue)})</h2>
+						<div class="card-sub">Loans that passed co-maker consent and await Credit Officer approval or disbursement</div>
+					</div>
+				</div>
+				{len(view.StaffLoanQueue) == 0 ? (
+					<div class="empty-state">No loans awaiting staff review or disbursement.</div>
+				) : (
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Loan #</th>
+									<th>Borrower</th>
+									<th>Type</th>
+									<th class="num">Amount</th>
+									<th>Status</th>
+									<th>Action</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.StaffLoanQueue, func(l data.Loan) lyn.Node {
+									return (
+										<tr key={l.ID}>
+											<td class="mono">{l.LoanNumber}</td>
+											<td>{l.MemberName}</td>
+											<td>{l.ConfigName}</td>
+											<td class="num">₱{lib.Fmt(l.Principal)}</td>
+											<td><span class="badge badge-info">{l.Status}</span></td>
+											<td>
+												{canStaff && l.Status == "pending_staff" ? (
+													<div class="row-actions">
+														<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitStaffLoanDecision(l.ID, "approve", reviewNote)
+															busy = false
+															if res.OK {
+																reviewNote = ""
+																feedbackTone = "success"
+																feedback = "Loan reviewed and forwarded!"
+																view = res.Data
+															} else {
+																feedbackTone = "danger"
+																feedback = res.Error
+															}
+														}}>Approve</button>
+														<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitStaffLoanDecision(l.ID, "reject", reviewNote)
+															busy = false
+															if res.OK {
+																reviewNote = ""
+																feedbackTone = "success"
+																feedback = "Loan rejected."
+																view = res.Data
+															} else {
+																feedbackTone = "danger"
+																feedback = res.Error
+															}
+														}}>Reject</button>
+													</div>
+												) : (canStaff && l.Status == "approved" ? (
+													<button type="button" class="btn btn-accent btn-sm" disabled={busy} onClick={() => {
+														busy = true
+														res := SubmitDisburseLoan(l.ID)
+														busy = false
+														if res.OK {
+															feedbackTone = "success"
+															feedback = "Loan disbursed and amortization schedule generated!"
+															view = res.Data
+														} else {
+															feedbackTone = "danger"
+															feedback = res.Error
+														}
+													}}>Disburse Funds / Release</button>
+												) : (
+													<span class="muted">Staff required</span>
+												))}
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				)}
+			</div>
+
+			<div class="grid grid-2">
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">3. Board Loan Queue ({len(view.BoardLoanQueue)})</h2>
+							<div class="card-sub">High-value loans requiring Board of Directors quorum</div>
+						</div>
+						<a class="btn btn-sm" href="/board">Board Portal</a>
+					</div>
+					{len(view.BoardLoanQueue) == 0 ? (
+						<div class="empty-state">No loans currently awaiting Board vote.</div>
+					) : (
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr>
+										<th>Loan #</th>
+										<th>Borrower</th>
+										<th class="num">Amount</th>
+										<th>Votes</th>
+										<th>Action</th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.Map(view.BoardLoanQueue, func(l data.Loan) lyn.Node {
+										return (
+											<tr key={l.ID}>
+												<td class="mono">{l.LoanNumber}</td>
+												<td>{l.MemberName}</td>
+												<td class="num">₱{lib.Fmt(l.Principal)}</td>
+												<td><span class="badge">{len(l.BoardVotes)} cast</span></td>
+												<td>
+													{canBoard ? (
+														<div class="row-actions">
+															<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+																busy = true
+																res := SubmitBoardLoanDecision(l.ID, "approve", reviewNote)
+																busy = false
+																if res.OK {
+																	reviewNote = ""
+																	feedbackTone = "success"
+																	feedback = "Board vote recorded."
+																	view = res.Data
+																} else {
+																	feedbackTone = "danger"
+																	feedback = res.Error
+																}
+															}}>Vote Approve</button>
+															<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+																busy = true
+																res := SubmitBoardLoanDecision(l.ID, "reject", reviewNote)
+																busy = false
+																if res.OK {
+																	reviewNote = ""
+																	feedbackTone = "success"
+																	feedback = "Board vote recorded."
+																	view = res.Data
+																} else {
+																	feedbackTone = "danger"
+																	feedback = res.Error
+																}
+															}}>Vote Reject</button>
+														</div>
+													) : (
+														<span class="muted">Directors only</span>
+													)}
+												</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</div>
+
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">4. Petty Cash Approvals ({len(view.PettyCashQueue)})</h2>
+							<div class="card-sub">Vouchers awaiting approval or cash release</div>
+						</div>
+						<a class="btn btn-sm" href="/petty-cash">Petty Cash</a>
+					</div>
+					{len(view.PettyCashQueue) == 0 ? (
+						<div class="empty-state">No pending petty cash vouchers.</div>
+					) : (
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr>
+										<th>Voucher</th>
+										<th>Payee</th>
+										<th class="num">Amount</th>
+										<th>Status</th>
+										<th>Action</th>
+									</tr>
+								</thead>
+								<tbody>
+									{lyn.Map(view.PettyCashQueue, func(v data.PettyCashVoucher) lyn.Node {
+										return (
+											<tr key={v.ID}>
+												<td class="mono">{v.VoucherNo}</td>
+												<td>{v.Payee}</td>
+												<td class="num">₱{lib.Fmt(v.Amount)}</td>
+												<td><span class="badge badge-warning">{v.Status}</span></td>
+												<td>
+													{canStaff && v.Status == "requested" ? (
+														<div class="row-actions">
+															<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+																busy = true
+																res := SubmitApprovalsPettyCash(v.ID, "approve")
+																busy = false
+																if res.OK {
+																	feedbackTone = "success"
+																	feedback = "Petty cash voucher updated (approve)."
+																	view = res.Data
+																} else {
+																	feedbackTone = "danger"
+																	feedback = res.Error
+																}
+															}}>Approve</button>
+															<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+																busy = true
+																res := SubmitApprovalsPettyCash(v.ID, "reject")
+																busy = false
+																if res.OK {
+																	feedbackTone = "success"
+																	feedback = "Petty cash voucher updated (reject)."
+																	view = res.Data
+																} else {
+																	feedbackTone = "danger"
+																	feedback = res.Error
+																}
+															}}>Reject</button>
+														</div>
+													) : (canStaff && v.Status == "approved" ? (
+														<button type="button" class="btn btn-accent btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitApprovalsPettyCash(v.ID, "disburse")
+															busy = false
+															if res.OK {
+																feedbackTone = "success"
+																feedback = "Petty cash voucher updated (disburse)."
+																view = res.Data
+															} else {
+																feedbackTone = "danger"
+																feedback = res.Error
+															}
+														}}>Disburse</button>
+													) : nil)}
+												</td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<h2 class="card-title">5. Loans Awaiting Co-Maker Acceptance ({len(view.AwaitingCoMakerLoan)})</h2>
+				</div>
+				{len(view.AwaitingCoMakerLoan) == 0 ? (
+					<div class="empty-state">No loans blocked on co-makers.</div>
+				) : (
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Loan #</th>
+									<th>Borrower</th>
+									<th>Product</th>
+									<th class="num">Amount</th>
+									<th>Co-Maker Status</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.AwaitingCoMakerLoan, func(l data.Loan) lyn.Node {
+									return (
+										<tr key={l.ID}>
+											<td class="mono">{l.LoanNumber}</td>
+											<td>{l.MemberName}</td>
+											<td>{l.ConfigName}</td>
+											<td class="num">₱{lib.Fmt(l.Principal)}</td>
+											<td>{strings.Join(lyn.MapSlice(lyn.Filter(view.CoMakerRequests, func(c data.CoMakerRequest) bool { return c.LoanID == l.ID }), func(c data.CoMakerRequest) string { return c.CoMakerName + ": " + c.Status }), " · ")}</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				)}
+			</div>
+		</div>
+	)
+}

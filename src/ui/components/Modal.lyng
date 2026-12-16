@@ -1,0 +1,39 @@
+package components
+
+import "github.com/lyn-framework/lyn-go/lyn"
+
+// Modal renders a Z-Index-managed accessible dialog with automatic stacking via lyn.ZIndexNext("modal").
+// Put any markup between <Modal ...> and </Modal> (children); bodyText is a plain-text shortcut.
+// The dialog is rendered once on the server and shown/hidden in the browser, so interactive
+// children keep their event handlers.
+//
+//lyn:optional bodyText
+func Modal(triggerLabel string, title string, bodyText string, children lyn.Node) lyn.Node {
+	modalZ := lyn.State(0)
+
+	return (
+		<div class="lyn-modal-host">
+			<button type="button" class="btn btn-primary" onClick={() => modalZ = lyn.ZIndexNext("modal")}>{triggerLabel}</button>
+
+			<div
+				role="dialog"
+				aria-modal="true"
+				aria-label={title}
+				hidden={modalZ == 0}
+				style={"position:fixed; inset:0; background:rgba(15,23,42,0.55); display:" + (modalZ > 0 ? "flex" : "none") + "; align-items:center; justify-content:center; padding:20px; z-index:" + lyn.Str(lyn.ZIndex("overlay"))}
+			>
+				<div class="card" style={"max-width:480px; width:100%; padding:24px; z-index:" + lyn.Str(modalZ)}>
+					<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+						<h3 style="margin:0;">{title}</h3>
+						<button type="button" class="btn btn-sm" onClick={() => {
+							lyn.ZIndexRelease("modal", modalZ)
+							modalZ = 0
+						}}>Close</button>
+					</div>
+					{bodyText != "" ? <p style="margin:0;">{bodyText}</p> : nil}
+					{children}
+				</div>
+			</div>
+		</div>
+	)
+}

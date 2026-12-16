@@ -1,0 +1,89 @@
+package components
+
+import (
+	"math"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+)
+
+type TableColumn struct {
+	Key   string
+	Label string
+}
+
+// DataTable renders a searchable, paginated data table with zero external dependencies.
+func DataTable(columns []TableColumn, rows []map[string]string, pageSize int) lyn.Node {
+	if pageSize <= 0 {
+		pageSize = 10
+	}
+	search := lyn.State("")
+	page := lyn.State(1)
+	perPage := lyn.State(pageSize)
+
+	q := strings.ToLower(strings.TrimSpace(search))
+	filtered := lyn.Filter(rows, func(r map[string]string) bool {
+		if q == "" {
+			return true
+		}
+		return lyn.Any(columns, func(c TableColumn) bool {
+			return strings.Contains(strings.ToLower(r[c.Key]), q)
+		})
+	})
+	totalPages := max(1, int(math.Ceil(float64(len(filtered))/float64(max(1, perPage)))))
+	safePage := min(max(1, page), totalPages)
+	start := (safePage - 1) * perPage
+	end := min(len(filtered), start+perPage)
+	visible := filtered[start:end]
+
+	return (
+		<div class="lyn-datatable">
+			<div style="display:flex; gap:12px; align-items:center; justify-content:space-between; margin-bottom:12px;">
+				<input
+					type="search"
+					value={search}
+					placeholder="Search rows..."
+					onInput={(e) => { search = e.target.value; page = 1 }}
+				/>
+				<select value={lyn.Str(perPage)} onChange={(e) => { perPage = lyn.Int(e.target.value); page = 1 }}>
+					<option value="10">10 / page</option>
+					<option value="25">25 / page</option>
+					<option value="50">50 / page</option>
+				</select>
+			</div>
+
+			{len(visible) == 0 ? (
+				<div class="empty-state">No matching rows.</div>
+			) : (
+				<table>
+					<thead>
+						<tr>
+							{lyn.Map(columns, func(c TableColumn) lyn.Node {
+								return <th key={c.Key}>{c.Label}</th>
+							})}
+						</tr>
+					</thead>
+					<tbody>
+						{lyn.MapIndexed(visible, func(idx int, r map[string]string) lyn.Node {
+							return (
+								<tr key={idx}>
+									{lyn.Map(columns, func(c TableColumn) lyn.Node {
+										return <td key={c.Key}>{r[c.Key]}</td>
+									})}
+								</tr>
+							)
+						})}
+					</tbody>
+				</table>
+			)}
+
+			<div style="display:flex; align-items:center; justify-content:space-between; margin-top:12px;">
+				<span>Page {safePage} of {totalPages} ({len(filtered)} rows)</span>
+				<div style="display:flex; gap:8px;">
+					<button type="button" disabled={safePage <= 1} onClick={() => page = max(1, safePage-1)}>Prev</button>
+					<button type="button" disabled={safePage >= totalPages} onClick={() => page = min(totalPages, safePage+1)}>Next</button>
+				</div>
+			</div>
+		</div>
+	)
+}

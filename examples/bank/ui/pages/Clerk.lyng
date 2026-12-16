@@ -1,0 +1,26 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"bank/core"
+	"bank/ui/components"
+	"bank/ui/lib"
+)
+
+//lyn:auth clerk redirect=/login
+func Clerk() lyn.Node {
+	lyn.PageTitle("Clerk Desk — Meridian Core Bank")
+	ctx := lyn.PageContext()
+	user, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		lyn.PageRedirect("/login")
+		return nil
+	}
+	dash := core.Default().GetClerkDashboard(ctx, user.ID)
+	return (
+		<components.BankShell user={user} active="clerk">
+			<components.ClerkDesk initial={dash} />
+		</components.BankShell>
+	)
+}

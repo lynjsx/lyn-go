@@ -1,0 +1,119 @@
+package lib
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+	"github.com/lyn-framework/lyn-go/src/auth"
+
+	"coop/data"
+)
+
+const sessionCookieName = "coop_sid"
+
+func setSessionCookie(ctx context.Context, sid string) {
+	maxAge := 86400 * 7
+	if sid == "" {
+		maxAge = -1
+	}
+	lyn.SetCookie(ctx, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    sid,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+}
+
+// CurrentMember resolves the signed-in member (supporting Lyn Studio dev impersonation and HttpOnly cookie).
+func CurrentMember(ctx context.Context) (data.Member, bool) {
+	if imp := auth.Default.ImpersonatedUser(); imp != nil {
+		if m, ok := data.GetMemberByEmail(imp.Email); ok {
+			return m, true
+		}
+	}
+	sid := lyn.Cookie(ctx, sessionCookieName)
+	if sid == "" {
+		return data.Member{}, false
+	}
+	return data.GetMemberBySession(sid)
+}
+
+// RequireActiveMember returns the signed-in member if active.
+func RequireActiveMember(ctx context.Context) (data.Member, bool) {
+	m, ok := CurrentMember(ctx)
+	if !ok || m.Status != "active" {
+		return data.Member{}, false
+	}
+	return m, true
+}
+
+// PageMember returns the active member for a page or triggers a redirect to /login or /pending.
+func PageMember(ctx context.Context) data.Member {
+	m, ok := CurrentMember(ctx)
+	if !ok {
+		lyn.PageRedirect("/login")
+	}
+	if m.Status == "pending" {
+		lyn.PageRedirect("/pending")
+	}
+	return m
+}
+
+// RoleLabel formats a member's governance/staff badge text.
+func RoleLabel(m data.Member) string {
+	parts := make([]string, 0, 2)
+	if m.IsDirector {
+		parts = append(parts, "Board: "+m.BoardRole)
+	}
+	if m.IsEmployee {
+		parts = append(parts, "Staff: "+m.StaffRole)
+	}
+	if len(parts) == 0 {
+		if m.Status == "active" {
+			return "Member"
+		}
+		return "Pending Member"
+	}
+	return strings.Join(parts, " · ")
+}
+
+// --- Server RPC functions called from browser auth & switcher components ---
+
+func SignIn(ctx context.Context, email, password string) data.AuthActionResult {
+	res := data.AuthenticateUser(email, password)
+	if res.OK {
+		setSessionCookie(ctx, res.SID)
+	}
+	return res
+}
+
+func SignUp(ctx context.Context, name, email, phone, department, address string, pledged float64, password string) data.AuthActionResult {
+	res := data.SignupMember(name, email, phone, department, address, pledged, password)
+	if res.OK {
+		setSessionCookie(ctx, res.SID)
+	}
+	return res
+}
+
+func SignOut(ctx context.Context) string {
+	if sid := lyn.Cookie(ctx, sessionCookieName); sid != "" {
+		data.LogoutSession(sid)
+	}
+	auth.Default.StopImpersonating()
+	setSessionCookie(ctx, "")
+	return "/login"
+}
+
+func SwitchDemo(ctx context.Context, email string) string {
+	auth.Default.StopImpersonating()
+	res := data.QuickDemoLogin(email)
+	if res.OK {
+		setSessionCookie(ctx, res.SID)
+		return res.Redirect
+	}
+	return "/login"
+}

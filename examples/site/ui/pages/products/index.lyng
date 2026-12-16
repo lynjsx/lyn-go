@@ -1,0 +1,56 @@
+package products
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+	"site/ui"
+)
+
+// /products?sort=price&q=tea
+func Index() lyn.Node {
+	sortBy := lyn.Query("sort", "name")
+	q := lyn.Query("q", "")
+
+	if q == "" {
+		lyn.PageTitle("Products")
+	} else {
+		lyn.PageTitle("Products matching " + q)
+	}
+
+	var items []ui.Product
+	qLow := strings.ToLower(q)
+	for _, p := range ui.Catalog() {
+		if q == "" || strings.Contains(strings.ToLower(p.Name), qLow) {
+			items = append(items, p)
+		}
+	}
+	slices.SortFunc(items, func(a, b ui.Product) int {
+		if sortBy == "price" {
+			return a.Price - b.Price
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+
+	return (
+		<section>
+			<h1>Products</h1>
+			<div class="tabs">
+				<a href={lyn.PageURL("products.Index", map[string]any{"q": q})}>By name</a>
+				<a href={lyn.PageURL("products.Index", map[string]any{"sort": "price", "q": q})}>By price</a>
+			</div>
+			<ul class="products">
+				{lyn.Map(items, func(p ui.Product) lyn.Node {
+					return (
+						<li>
+							<a href={lyn.PageURL("Product", map[string]any{"sku": p.SKU})}>{p.Name}</a>
+							<span>{ui.Money(p.Price)}</span>
+						</li>
+					)
+				})}
+			</ul>
+			{len(items) == 0 ? <p>No products match "{q}".</p> : nil}
+		</section>
+	)
+}

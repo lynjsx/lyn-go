@@ -1,0 +1,19 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Login() lyn.Node {
+	if m, ok := lib.CurrentMember(lyn.PageContext()); ok {
+		if m.Status == "pending" {
+			lyn.PageRedirect("/pending")
+		}
+		lyn.PageRedirect("/")
+	}
+	lyn.PageTitle("Sign In — BayaniCoop")
+	return <div class="auth-page"><components.LoginCard /></div>
+}

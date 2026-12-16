@@ -1,0 +1,12 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/ui/components"
+)
+
+func Signup() lyn.Node {
+	lyn.PageTitle("Membership Signup — BayaniCoop")
+	return <div class="auth-page"><components.SignupCard /></div>
+}

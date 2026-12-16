@@ -1,0 +1,401 @@
+package components
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"bank/core"
+	"bank/ui/lib"
+)
+
+// --- Clerk RPCs ---
+
+// ClerkCashRPC posts a teller cash deposit or withdrawal.
+//lyn:auth clerk
+//lyn:middleware AuditTrail
+func ClerkCashRPC(ctx context.Context, kind string, accountID string, amount float64, memo string) (core.ClerkDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ClerkDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ClerkCashOperation(ctx, u, kind, core.CashDeskInput{
+		AccountID: accountID,
+		Amount:    amount,
+		Memo:      memo,
+	}); err != nil {
+		return core.ClerkDashboard{}, err
+	}
+	core.Default().DrainQueues(ctx)
+	return core.Default().GetClerkDashboard(ctx, u.ID), nil
+}
+
+// ClerkReviewKYCRPC verifies or rejects a customer KYC packet.
+//lyn:auth clerk
+func ClerkReviewKYCRPC(ctx context.Context, docID string, approved bool, note string) (core.ClerkDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ClerkDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ClerkReviewKYC(ctx, u, docID, approved, note); err != nil {
+		return core.ClerkDashboard{}, err
+	}
+	return core.Default().GetClerkDashboard(ctx, u.ID), nil
+}
+
+// ClerkReviewWireRPC signals Stage 1 ("clerk_reviewed") on the durable wire_approval workflow.
+//lyn:auth clerk
+func ClerkReviewWireRPC(ctx context.Context, wireID string, approved bool, note string) (core.ClerkDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ClerkDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ClerkReviewWire(ctx, u, wireID, approved, note); err != nil {
+		return core.ClerkDashboard{}, err
+	}
+	return core.Default().GetClerkDashboard(ctx, u.ID), nil
+}
+
+// ClerkUnderwriteLoanRPC signals Stage 1 ("clerk_underwritten") on the durable loan_origination workflow.
+//lyn:auth clerk
+func ClerkUnderwriteLoanRPC(ctx context.Context, loanID string, approved bool, note string) (core.ClerkDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ClerkDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ClerkUnderwriteLoan(ctx, u, loanID, approved, note); err != nil {
+		return core.ClerkDashboard{}, err
+	}
+	return core.Default().GetClerkDashboard(ctx, u.ID), nil
+}
+
+// ClerkOpenAccountRPC opens a new checking, savings, or CD account for a customer.
+//lyn:auth clerk
+func ClerkOpenAccountRPC(ctx context.Context, ownerID string, accType string, initialDeposit float64) (core.ClerkDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ClerkDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ClerkOpenAccount(ctx, u, core.OpenAccountInput{
+		OwnerID:        ownerID,
+		Type:           accType,
+		InitialDeposit: initialDeposit,
+	}); err != nil {
+		return core.ClerkDashboard{}, err
+	}
+	return core.Default().GetClerkDashboard(ctx, u.ID), nil
+}
+
+// ClerkFlagTransactionRPC escalates a suspicious transaction as an AML alert.
+//lyn:auth clerk
+func ClerkFlagTransactionRPC(ctx context.Context, accountID string, reference string, amount float64, severity string, reason string) (core.ClerkDashboard, error) {
+	u, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		return core.ClerkDashboard{}, lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
+	}
+	if _, err := core.Default().ClerkFlagTransaction(ctx, u, core.FlagTransactionInput{
+		AccountID: accountID,
+		Reference: reference,
+		Amount:    amount,
+		Severity:  severity,
+		Reason:    reason,
+	}); err != nil {
+		return core.ClerkDashboard{}, err
+	}
+	return core.Default().GetClerkDashboard(ctx, u.ID), nil
+}
+
+// ClerkDesk renders the Clerk / Teller & Loan Underwriting Desk.
+func ClerkDesk(initial core.ClerkDashboard) lyn.Node {
+	dash := lyn.State(initial)
+	firstAcc := "acc-1001"
+	if len(initial.Accounts) > 0 {
+		firstAcc = initial.Accounts[0].ID
+	}
+	firstCust := "u-alice"
+	if len(initial.Customers) > 0 {
+		firstCust = initial.Customers[0].ID
+	}
+
+	cashAcc := lyn.State(firstAcc)
+	cashKind := lyn.State("deposit")
+	cashAmt := lyn.State("1500")
+	cashMemo := lyn.State("Over-the-counter branch cash deposit")
+
+	newOwner := lyn.State(firstCust)
+	newType := lyn.State("savings")
+	newDeposit := lyn.State("5000")
+
+	flagModalZ := lyn.State(0)
+	flagAcc := lyn.State(firstAcc)
+	flagRef := lyn.State("SUSP-2026-01")
+	flagAmt := lyn.State("9800")
+	flagSev := lyn.State("high")
+	flagReason := lyn.State("Structured cash deposits just below reporting threshold")
+
+	banner := lyn.State("")
+
+	return (
+		<div>
+			<div class="page-head">
+				<div>
+					<h1>Clerk &amp; Teller Operations Desk</h1>
+					<p class="page-sub">
+						{dash.User.Name} ({dash.User.Title}) — Branch Deposits: {fmt.Sprintf("$%.2f", dash.Summary.TotalDeposits)}
+					</p>
+				</div>
+				<button type="button" class="btn btn-danger" onClick={() => flagModalZ = lyn.ZIndexNext("modal")}>
+					Flag Suspicious Activity (AML)
+				</button>
+			</div>
+
+			{banner != "" ? <div class="alert alert-ok">{banner}</div> : nil}
+
+			<div class="grid-4">
+				<div class="kpi-card">
+					<div class="kpi-label">Stage-1 Wires</div>
+					<div class="kpi-value">{len(dash.ClerkWires)}</div>
+					<div class="kpi-sub">Awaiting clerk check</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Stage-1 Loans</div>
+					<div class="kpi-value">{len(dash.ClerkLoans)}</div>
+					<div class="kpi-sub">Awaiting underwriting</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Pending KYC</div>
+					<div class="kpi-value">{len(dash.PendingKYC)}</div>
+					<div class="kpi-sub">Signed packets to inspect</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Open AML Alerts</div>
+					<div class="kpi-value">{dash.Summary.OpenAlerts}</div>
+					<div class="kpi-sub">Active watch items</div>
+				</div>
+			</div>
+
+			<div class="grid-2">
+				<div class="card">
+					<h2>Teller Cash Window</h2>
+					<div class="form-row">
+						<label>Customer Account</label>
+						<select value={cashAcc} onChange={(e) => cashAcc = e.target.value}>
+							{lyn.Map(dash.Accounts, func(a core.Account) lyn.Node {
+								return <option key={a.ID} value={a.ID}>{a.Number} — {a.OwnerName} ({fmt.Sprintf("$%.2f", a.Balance)})</option>
+							})}
+						</select>
+					</div>
+					<div class="grid-2" style="margin-bottom:0;">
+						<div class="form-row">
+							<label>Operation</label>
+							<select value={cashKind} onChange={(e) => cashKind = e.target.value}>
+								<option value="deposit">Cash Deposit</option>
+								<option value="withdrawal">Cash Withdrawal</option>
+							</select>
+						</div>
+						<div class="form-row">
+							<label>Amount (USD)</label>
+							<input type="number" value={cashAmt} onInput={(e) => cashAmt = e.target.value} />
+						</div>
+					</div>
+					<div class="form-row">
+						<label>Teller Memo</label>
+						<input type="text" value={cashMemo} onInput={(e) => cashMemo = e.target.value} />
+					</div>
+					<button type="button" class="btn btn-primary" onClick={() => {
+						dash = ClerkCashRPC(cashKind, cashAcc, lyn.Float(cashAmt), cashMemo)
+						banner = "Posted teller " + cashKind + " of $" + cashAmt + " and queued customer HTML receipt."
+					}}>Post Teller Transaction</button>
+				</div>
+
+				<div class="card">
+					<h2>Open New Customer Account</h2>
+					<div class="form-row">
+						<label>Customer</label>
+						<select value={newOwner} onChange={(e) => newOwner = e.target.value}>
+							{lyn.Map(dash.Customers, func(c core.BankUser) lyn.Node {
+								return <option key={c.ID} value={c.ID}>{c.Name} ({c.Email})</option>
+							})}
+						</select>
+					</div>
+					<div class="grid-2" style="margin-bottom:0;">
+						<div class="form-row">
+							<label>Account Type</label>
+							<select value={newType} onChange={(e) => newType = e.target.value}>
+								<option value="checking">Checking (0.50% APR)</option>
+								<option value="savings">High-Yield Savings</option>
+								<option value="cd">Term Certificate (CD)</option>
+							</select>
+						</div>
+						<div class="form-row">
+							<label>Initial Funding (USD)</label>
+							<input type="number" value={newDeposit} onInput={(e) => newDeposit = e.target.value} />
+						</div>
+					</div>
+					<button type="button" class="btn btn-navy" onClick={() => {
+						dash = ClerkOpenAccountRPC(newOwner, newType, lyn.Float(newDeposit))
+						banner = "Opened new " + newType + " account with $" + newDeposit + " opening balance."
+					}}>Open Account</button>
+				</div>
+			</div>
+
+			<div class="card">
+				<h2>Stage-1 High-Value Wire Verification Queue (src/workflow)</h2>
+				{len(dash.ClerkWires) == 0 ? (
+					<div class="empty-state">No wires currently awaiting clerk verification.</div>
+				) : (
+					<table>
+						<thead>
+							<tr><th>Wire</th><th>Sender → Recipient</th><th>Amount</th><th>Risk</th><th>Actions</th></tr>
+						</thead>
+						<tbody>
+							{lyn.Map(dash.ClerkWires, func(w core.WireTransfer) lyn.Node {
+								return (
+									<tr key={w.ID}>
+										<td class="mono">{w.ID}</td>
+										<td><strong>{w.InitiatorName}</strong> ({w.FromAccountNo}) → {w.RecipientName} ({w.ToAccountNo})<div style="font-size:0.78rem;color:#64748b;">{w.Memo}</div></td>
+										<td><strong>{fmt.Sprintf("$%.2f", w.Amount)}</strong></td>
+										<td><span class={"badge badge-" + w.RiskLevel}>{w.RiskScore}/100</span></td>
+										<td style="display:flex; gap:6px;">
+											<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+												dash = ClerkReviewWireRPC(w.ID, true, "Verified invoice and customer callback")
+												banner = "Wire " + w.ID + " verified and escalated to Branch Manager."
+											}}>Verify → Manager</button>
+											<button type="button" class="btn btn-sm btn-danger" onClick={() => {
+												dash = ClerkReviewWireRPC(w.ID, false, "Unable to verify beneficiary")
+												banner = "Wire " + w.ID + " rejected and held funds released."
+											}}>Reject</button>
+										</td>
+									</tr>
+								)
+							})}
+						</tbody>
+					</table>
+				)}
+			</div>
+
+			<div class="grid-2">
+				<div class="card">
+					<h2>Stage-1 Loan Underwriting Queue</h2>
+					{len(dash.ClerkLoans) == 0 ? (
+						<div class="empty-state">No loan applications awaiting clerk underwriting.</div>
+					) : (
+						<table>
+							<thead><tr><th>Loan</th><th>Applicant</th><th>Principal</th><th>Score</th><th>Decision</th></tr></thead>
+							<tbody>
+								{lyn.Map(dash.ClerkLoans, func(ln core.LoanApplication) lyn.Node {
+									return (
+										<tr key={ln.ID}>
+											<td class="mono">{ln.ID}</td>
+											<td>{ln.ApplicantName}<div style="font-size:0.78rem;color:#64748b;">{ln.Purpose}</div></td>
+											<td>{fmt.Sprintf("$%.2f", ln.Principal)}</td>
+											<td>{ln.CreditScore}</td>
+											<td style="display:flex; gap:6px;">
+												<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+													dash = ClerkUnderwriteLoanRPC(ln.ID, true, "DTI verified; recommended for manager approval")
+													banner = "Loan " + ln.ID + " recommended to Branch Manager."
+												}}>Recommend</button>
+												<button type="button" class="btn btn-sm btn-danger" onClick={() => {
+													dash = ClerkUnderwriteLoanRPC(ln.ID, false, "Insufficient income documentation")
+													banner = "Loan " + ln.ID + " declined at underwriting."
+												}}>Decline</button>
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					)}
+				</div>
+
+				<div class="card">
+					<h2>Pending KYC Verification Queue</h2>
+					{len(dash.PendingKYC) == 0 ? (
+						<div class="empty-state">All customer KYC packets have been reviewed.</div>
+					) : (
+						<table>
+							<thead><tr><th>Customer</th><th>Document</th><th>Packet</th><th>Action</th></tr></thead>
+							<tbody>
+								{lyn.Map(dash.PendingKYC, func(d core.KYCDocument) lyn.Node {
+									return (
+										<tr key={d.ID}>
+											<td>{d.UserName}</td>
+											<td>{d.DocType} <span class="mono">{d.DocNumber}</span></td>
+											<td><a href={d.SignedURL} target="_blank">Inspect Signed File</a></td>
+											<td style="display:flex; gap:6px;">
+												<button type="button" class="btn btn-sm btn-primary" onClick={() => {
+													dash = ClerkReviewKYCRPC(d.ID, true, "Identity and address verified by clerk")
+													banner = "Verified KYC for " + d.UserName
+												}}>Verify</button>
+												<button type="button" class="btn btn-sm btn-danger" onClick={() => {
+													dash = ClerkReviewKYCRPC(d.ID, false, "Document illegible; resubmit")
+													banner = "Rejected KYC packet " + d.ID
+												}}>Reject</button>
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					)}
+				</div>
+			</div>
+
+			{flagModalZ > 0 ? (
+				<div
+					role="dialog"
+					aria-modal="true"
+					style={"position:fixed; inset:0; background:rgba(12,27,51,0.58); display:flex; align-items:center; justify-content:center; padding:20px; z-index:" + lyn.Str(lyn.ZIndex("overlay"))}
+				>
+					<div class="card" style={"max-width:500px; width:100%; z-index:" + lyn.Str(flagModalZ)}>
+						<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+							<h2 style="margin:0;">Flag Suspicious Activity (AML)</h2>
+							<button type="button" class="btn btn-sm" onClick={() => {
+								lyn.ZIndexRelease("modal", flagModalZ)
+								flagModalZ = 0
+							}}>Close</button>
+						</div>
+						<div class="form-row">
+							<label>Account</label>
+							<select value={flagAcc} onChange={(e) => flagAcc = e.target.value}>
+								{lyn.Map(dash.Accounts, func(a core.Account) lyn.Node {
+									return <option key={a.ID} value={a.ID}>{a.Number} — {a.OwnerName}</option>
+								})}
+							</select>
+						</div>
+						<div class="grid-2" style="margin-bottom:0;">
+							<div class="form-row">
+								<label>Reference</label>
+								<input type="text" value={flagRef} onInput={(e) => flagRef = e.target.value} />
+							</div>
+							<div class="form-row">
+								<label>Amount (USD)</label>
+								<input type="number" value={flagAmt} onInput={(e) => flagAmt = e.target.value} />
+							</div>
+						</div>
+						<div class="form-row">
+							<label>Severity</label>
+							<select value={flagSev} onChange={(e) => flagSev = e.target.value}>
+								<option value="low">Low</option>
+								<option value="medium">Medium</option>
+								<option value="high">High</option>
+							</select>
+						</div>
+						<div class="form-row">
+							<label>Compliance Reason</label>
+							<textarea rows="2" value={flagReason} onInput={(e) => flagReason = e.target.value}></textarea>
+						</div>
+						<button type="button" class="btn btn-danger" onClick={() => {
+							dash = ClerkFlagTransactionRPC(flagAcc, flagRef, lyn.Float(flagAmt), flagSev, flagReason)
+							lyn.ZIndexRelease("modal", flagModalZ)
+							flagModalZ = 0
+							banner = "AML alert filed and pushed to Branch Manager live console."
+						}}>Submit AML Alert</button>
+					</div>
+				</div>
+			) : nil}
+		</div>
+	)
+}

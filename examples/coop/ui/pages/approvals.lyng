@@ -1,0 +1,19 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Approvals() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	view := data.GetApprovalsData(m.ID)
+	return (
+		<components.Shell title="Approvals Queue" subtitle="Membership signups, loan reviews, disbursements & petty cash approvals" activePath="/approvals" member={view.Actor} badges={data.GetNavBadges(m.ID)}>
+			<components.ApprovalsPortal initial={view} />
+		</components.Shell>
+	)
+}

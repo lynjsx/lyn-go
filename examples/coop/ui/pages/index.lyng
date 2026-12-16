@@ -1,0 +1,148 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Index() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	dash := data.GetDashboardData(m.ID)
+	member := dash.Member
+	totalSavings := member.ShareCapital + member.RegularSavings + member.TimeDeposit
+	netEquity := totalSavings - dash.LoanBalance
+
+	return (
+		<components.Shell title="Cooperative Dashboard" subtitle="Welcome back to BayaniCoop Multi-Purpose Cooperative" activePath="/" member={member} badges={dash.Badges}>
+			<div class="grid grid-4">
+				<div class="stat-card">
+					<span class="stat-label">Total Savings &amp; CBU</span>
+					<span class="stat-value">₱{lib.Fmt(totalSavings)}</span>
+					<span class="stat-note">CBU ₱{lib.Fmt(member.ShareCapital)} · Reg ₱{lib.Fmt(member.RegularSavings)}</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Active Loan Balance</span>
+					<span class="stat-value">₱{lib.Fmt(dash.LoanBalance)}</span>
+					<span class="stat-note">Net Member Equity: ₱{lib.Fmt(netEquity)}</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Co-Maker Exposure</span>
+					<span class="stat-value">₱{lib.Fmt(dash.CoMakerExposure)}</span>
+					<span class="stat-note">{dash.PendingCoMakerCount} pending invitation(s)</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Raffle &amp; Rewards</span>
+					<span class="stat-value">{dash.MyTicketCount} Tickets</span>
+					<span class="stat-note">{member.RewardPoints} Coop Mart points</span>
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<div>
+						<h2 class="card-title">Quick Role Switcher (Demo)</h2>
+						<div class="card-sub">Switch perspectives across Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
+					</div>
+				</div>
+				<components.RoleSwitcher />
+			</div>
+
+			<div class="grid grid-2">
+				<components.DashboardCoMakerAlerts initial={dash.PendingCoMakerList} />
+
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Open Board Resolutions</h2>
+							<div class="card-sub">Active cooperative governance items</div>
+						</div>
+						<a class="btn btn-sm" href="/board">Board Portal</a>
+					</div>
+					{len(dash.OpenResolutions) == 0 ? (
+						<div class="empty-state">No open board resolutions.</div>
+					) : (
+						<div class="table-wrap">
+							<table>
+								<thead>
+									<tr><th>Code</th><th>Title</th><th>Votes</th></tr>
+								</thead>
+								<tbody>
+									{lyn.Map(dash.OpenResolutions, func(res data.BoardResolution) lyn.Node {
+										return (
+											<tr key={res.ID}>
+												<td class="mono">{res.Code}</td>
+												<td>{res.Title}</td>
+												<td><span class="badge badge-info">{len(res.Votes)} cast</span></td>
+											</tr>
+										)
+									})}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</div>
+			</div>
+
+			<div class="grid grid-2">
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Recent Account Transactions</h2>
+							<div class="card-sub">Latest movements in your cooperative ledger</div>
+						</div>
+						<a class="btn btn-sm" href="/balances">Full Balance View</a>
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr><th>Ref</th><th>Account</th><th>Description</th><th class="num">Amount</th></tr>
+							</thead>
+							<tbody>
+								{lyn.Map(dash.RecentTxns, func(t data.SavingsTxn) lyn.Node {
+									return (
+										<tr key={t.ID}>
+											<td class="mono">{t.Reference}</td>
+											<td>{t.AccountType}</td>
+											<td>{t.Note}</td>
+											<td class="num">₱{lib.Fmt(t.Amount)}</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+
+				<div class="card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Cooperative Activity Feed</h2>
+							<div class="card-sub">Recent approvals, disbursements, and store orders</div>
+						</div>
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr><th>Actor</th><th>Action</th><th>Detail</th></tr>
+							</thead>
+							<tbody>
+								{lyn.Map(dash.RecentAudit, func(a data.AuditLog) lyn.Node {
+									return (
+										<tr key={a.ID}>
+											<td><strong>{a.ActorName}</strong></td>
+											<td><span class="badge">{a.Action}</span></td>
+											<td>{a.Detail}</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			</div>
+		</components.Shell>
+	)
+}

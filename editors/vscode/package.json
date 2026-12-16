@@ -1,0 +1,173 @@
+{
+  "name": "lyn-go-vscode",
+  "displayName": "Lyn-Go",
+  "description": "Language support for Lyn-Go (.lyng) components: Go+JSX syntax highlighting, //lyn: directives (route, service, auth, ratelimit, middleware), live unsaved-buffer diagnostics with typo quick fixes, optional lyn lsp mode, go to definition, hover, component/prop autocomplete, auto-closing JSX tags, snippets, and dev server commands.",
+  "version": "0.2.0",
+  "publisher": "lyn-framework",
+  "license": "MIT",
+  "galleryBanner": {
+    "color": "#00add8",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lyn-framework/lyn-go.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters",
+    "Debuggers"
+  ],
+  "keywords": [
+    "lyn",
+    "lyn-go",
+    "lyng",
+    "go",
+    "golang",
+    "jsx",
+    "components"
+  ],
+  "activationEvents": [
+    "onLanguage:lyng"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "lyng",
+        "aliases": [
+          "Lyn-Go",
+          "lyng",
+          "Lyn Go"
+        ],
+        "extensions": [
+          ".lyng"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/lyng-light.svg",
+          "dark": "./icons/lyng-dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lyng",
+        "scopeName": "source.lyng",
+        "path": "./syntaxes/lyng.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "lyng",
+        "path": "./snippets/lyng.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "lyng.compilePreview",
+        "title": "Lyn-Go: Compile & Preview Go + JS",
+        "icon": "$(code)"
+      },
+      {
+        "command": "lyng.serve",
+        "title": "Lyn-Go: Start Dev Server",
+        "icon": "$(play)"
+      },
+      {
+        "command": "lyng.build",
+        "title": "Lyn-Go: Build Single Binary",
+        "icon": "$(package)"
+      },
+      {
+        "command": "lyng.check",
+        "title": "Lyn-Go: Check Project",
+        "icon": "$(check)"
+      },
+      {
+        "command": "lyng.list",
+        "title": "Lyn-Go: List Routes & RPCs",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "lyng.openStudio",
+        "title": "Lyn-Go: Open Lyn Studio",
+        "icon": "$(dashboard)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "lyng.compilePreview",
+          "when": "editorLangId == lyng",
+          "group": "navigation"
+        },
+        {
+          "command": "lyng.serve",
+          "when": "editorLangId == lyng",
+          "group": "navigation"
+        },
+        {
+          "command": "lyng.openStudio",
+          "when": "editorLangId == lyng",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "lyng.compilePreview",
+          "when": "editorLangId == lyng"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Lyn-Go",
+      "properties": {
+        "lyng.binPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the lyn CLI binary. Leave empty to auto-detect ./bin/lyn, lyn on PATH, or go run ./cmd/lyn."
+        },
+        "lyng.goPath": {
+          "type": "string",
+          "default": "go",
+          "description": "Path to the Go executable used as fallback when running Lyn-Go CLI commands."
+        },
+        "lyng.diagnostics.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable live Go + JSX compilation diagnostics for .lyng files."
+        },
+        "lyng.autoCloseTags": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically insert closing JSX tags when typing '>' in .lyng files."
+        },
+        "lyng.serve.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Host address for `Lyn-Go: Start Dev Server`."
+        },
+        "lyng.serve.port": {
+          "type": "number",
+          "default": 8080,
+          "description": "Port for `Lyn-Go: Start Dev Server` and `Lyn-Go: Open Lyn Studio`."
+        },
+        "lyn.lsp.enable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use the standalone `lyn lsp` (LSP 3.17 stdio) language server instead of the built-in CLI tool mode for diagnostics, hover, go to definition, and completions."
+        }
+      }
+    },
+    "breakpoints": [
+      {
+        "language": "lyng"
+      }
+    ]
+  }
+}

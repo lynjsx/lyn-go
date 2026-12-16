@@ -1,0 +1,83 @@
+package pages
+
+import (
+	"fmt"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"bank/core"
+	"bank/ui/components"
+	"bank/ui/lib"
+)
+
+//lyn:auth redirect=/login
+func Index() lyn.Node {
+	lyn.PageTitle("Overview — Meridian Core Bank")
+	ctx := lyn.PageContext()
+	user, ok := lib.CurrentBankUser(ctx)
+	if !ok {
+		lyn.PageRedirect("/login")
+		return nil
+	}
+	sum, _ := core.Default().GetBranchSummary(ctx)
+
+	return (
+		<components.BankShell user={user} active="home">
+			<div class="page-head">
+				<div>
+					<h1>Welcome back, {user.Name}</h1>
+					<p class="page-sub">Signed in as <strong>{user.Title}</strong> ({user.Branch})</p>
+				</div>
+			</div>
+
+			<div class="grid-4">
+				<div class="kpi-card">
+					<div class="kpi-label">Branch Vault Deposits</div>
+					<div class="kpi-value">{fmt.Sprintf("$%.2f", sum.TotalDeposits)}</div>
+					<div class="kpi-sub">Active accounts: {sum.ActiveAccounts}</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Pending Dual-Control Wires</div>
+					<div class="kpi-value">{sum.PendingWires}</div>
+					<div class="kpi-sub">Threshold: {fmt.Sprintf("$%.0f", sum.WireDualLimit)}</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Pending Loans &amp; KYC</div>
+					<div class="kpi-value">{sum.PendingLoans} / {sum.PendingKYC}</div>
+					<div class="kpi-sub">Durable workflow queues</div>
+				</div>
+				<div class="kpi-card">
+					<div class="kpi-label">Open AML Alerts</div>
+					<div class="kpi-value">{sum.OpenAlerts}</div>
+					<div class="kpi-sub">Savings APR: {fmt.Sprintf("%.2f%%", sum.SavingsAPR)}</div>
+				</div>
+			</div>
+
+			<div class="grid-3">
+				<div class="card">
+					<h2>Customer Banking Portal</h2>
+					<p class="page-sub" style="margin-bottom:14px;">Manage accounts, live fraud-scored transfers &amp; wires, KYC signed uploads, loans, and queued CSV statements.</p>
+					<a href="/accounts" class="btn btn-primary">Open Customer Portal</a>
+				</div>
+				<div class="card">
+					<h2>Clerk &amp; Teller Desk</h2>
+					<p class="page-sub" style="margin-bottom:14px;">Post cash deposits/withdrawals, verify KYC packets, underwrite Stage-1 wires &amp; loans, and flag AML activity.</p>
+					{user.Role == core.RoleClerk || user.Role == core.RoleManager ? (
+						<a href="/clerk" class="btn btn-warn">Open Clerk Desk</a>
+					) : (
+						<span class="badge badge-warn">Requires Clerk or Manager Role</span>
+					)}
+				</div>
+				<div class="card">
+					<h2>Manager &amp; Risk Console</h2>
+					<p class="page-sub" style="margin-bottom:14px;">Approve Stage-2 wires &amp; loans, freeze accounts, run EOD schedules, inspect traces, SQL logs, mail outbox, and workflows.</p>
+					{user.Role == core.RoleManager ? (
+						<a href="/manager" class="btn btn-navy">Open Manager Console</a>
+					) : (
+						<span class="badge badge-danger">Requires Branch Manager Role</span>
+					)}
+				</div>
+			</div>
+		</components.BankShell>
+	)
+}

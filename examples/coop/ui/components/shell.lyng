@@ -1,0 +1,104 @@
+package components
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+// Shell wraps every signed-in BayaniCoop page with sidebar navigation, balance badges, and sign-out control.
+func Shell(title string, subtitle string, activePath string, member data.Member, badges data.NavBadges, children lyn.Node) lyn.Node {
+	lyn.PageTitle(title + " — BayaniCoop")
+	roleText := "Pending Approval"
+	if member.IsDirector || member.IsEmployee {
+		roleText = lib.RoleLabel(member)
+	} else if member.Status == "active" {
+		roleText = "Active Member"
+	}
+	staff := member.IsEmployee || member.IsDirector
+	storeBadge := 0
+	if staff {
+		storeBadge = badges.PendingOrders
+	}
+
+	return (
+		<div class="layout">
+			<aside class="sidebar">
+				<div class="brand">
+					<div class="brand-mark">BC</div>
+					<div>
+						<div class="brand-title">BayaniCoop</div>
+						<div class="brand-sub">Member &amp; Treasury Portal</div>
+					</div>
+				</div>
+
+				<div>
+					<div class="nav-section-label">Member Services</div>
+					<nav class="nav-list">
+						<NavLink href="/" active={activePath} count={0}>Dashboard</NavLink>
+						<NavLink href="/balances" active={activePath} count={0}>Balance View</NavLink>
+						<NavLink href="/savings" active={activePath} count={0}>Savings &amp; CBU</NavLink>
+						<NavLink href="/loans" active={activePath} count={badges.PendingCoMaker}>Loans &amp; Co-Makers</NavLink>
+						<NavLink href="/appliances" active={activePath} count={0}>Appliance Loans</NavLink>
+						<NavLink href="/store" active={activePath} count={storeBadge}>Online Store</NavLink>
+						<NavLink href="/raffles" active={activePath} count={0}>Raffle Draws</NavLink>
+					</nav>
+				</div>
+
+				<div>
+					<div class="nav-section-label">Operations &amp; Governance</div>
+					<nav class="nav-list">
+						<NavLink href="/approvals" active={activePath} count={badges.PendingApprovals}>Approvals Queue</NavLink>
+						<NavLink href="/employees" active={activePath} count={0}>Employees &amp; Config</NavLink>
+						<NavLink href="/board" active={activePath} count={badges.PendingBoard}>Board of Directors</NavLink>
+						<NavLink href="/petty-cash" active={activePath} count={0}>Petty Cash</NavLink>
+					</nav>
+				</div>
+
+				<div class="sidebar-footer">
+					<div class="user-chip">
+						<div class="user-chip-name">{member.Name}</div>
+						<div class="user-chip-role">{member.MemberCode}</div>
+						<div class="user-chip-role">{roleText}</div>
+					</div>
+					<SignOutButton btnClass="btn btn-sm" btnStyle="width:100%" />
+				</div>
+			</aside>
+
+			<div class="main-col">
+				<header class="topbar">
+					<div>
+						<h1>{title}</h1>
+						{subtitle != "" ? <div class="topbar-sub">{subtitle}</div> : nil}
+					</div>
+					<div class="topbar-actions">
+						<span class="badge badge-primary">CBU: ₱{lib.Fmt(member.ShareCapital)}</span>
+						<span class="badge badge-success">Savings: ₱{lib.Fmt(member.RegularSavings)}</span>
+						<span class="badge">Pts: {member.RewardPoints}</span>
+					</div>
+				</header>
+				<main class="content">
+					{children}
+				</main>
+			</div>
+		</div>
+	)
+}
+
+func NavLink(href string, active string, count int, children lyn.Node) lyn.Node {
+	return (
+		<a class={active == href ? "nav-link active" : "nav-link"} href={href}>
+			<span>{children}</span>
+			{count > 0 ? <span class="nav-pill">{count}</span> : nil}
+		</a>
+	)
+}
+
+func SignOutButton(btnClass string, btnStyle string) lyn.Node {
+	busy := lyn.State(false)
+	return (
+		<button class={btnClass} style={btnStyle} type="button" disabled={busy}
+			onClick={() => { busy = true; lyn.Navigate(lib.SignOut()) }}>Sign Out</button>
+	)
+}

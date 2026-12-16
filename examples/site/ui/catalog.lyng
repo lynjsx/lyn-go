@@ -1,0 +1,45 @@
+package ui
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Product struct {
+	SKU   string `json:"sku"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+	About string `json:"about"`
+}
+
+// Catalog returns the tea shop products.
+//lyn:route GET /api/catalog
+func Catalog() map[string]Product {
+	return map[string]Product{
+		"green-tea": {SKU: "green-tea", Name: "Green tea", Price: 450, About: "Sencha from Shizuoka."},
+		"black-tea": {SKU: "black-tea", Name: "Black tea", Price: 390, About: "Assam, strong and malty."},
+		"mug":       {SKU: "mug", Name: "Mug", Price: 1200, About: "Stoneware, 350 ml."},
+		"teapot":    {SKU: "teapot", Name: "Teapot", Price: 3400, About: "Cast iron, 0.8 l."},
+	}
+}
+
+func Money(cents int) string {
+	return fmt.Sprintf("$%.2f", float64(cents)/100.0)
+}
+
+var (
+	cartMu      sync.Mutex
+	serverCarts = map[string]int{}
+)
+
+// AddToCart is a server RPC function invoked from product event handlers.
+func AddToCart(sku string, qty int) int {
+	cartMu.Lock()
+	defer cartMu.Unlock()
+	serverCarts[sku] += qty
+	total := 0
+	for _, n := range serverCarts {
+		total += n
+	}
+	return total
+}

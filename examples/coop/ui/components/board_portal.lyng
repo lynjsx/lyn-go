@@ -1,0 +1,313 @@
+package components
+
+import (
+	"context"
+	"math"
+	"strings"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func SubmitResolution(ctx context.Context, title, category, summary string) data.BoardActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.BoardActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.CreateBoardResolution(m.ID, title, category, summary)
+}
+
+func SubmitResolutionVote(ctx context.Context, resolutionID int, vote, remark string) data.BoardActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.BoardActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.VoteBoardResolution(m.ID, resolutionID, vote, remark)
+}
+
+func SubmitBoardLoanVote(ctx context.Context, loanID int, vote, note string) data.BoardActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.BoardActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.ReviewLoanBoardForBoard(m.ID, loanID, vote, note)
+}
+
+func BoardPortal(initial data.BoardPageData) lyn.Node {
+	view := lyn.State(initial)
+	resTitle := lyn.State("")
+	resCategory := lyn.State("Loan Policy")
+	resSummary := lyn.State("")
+	voteRemark := lyn.State("")
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+
+	isDirector := initial.Actor.IsDirector
+	quorum := int(math.Max(2, math.Ceil(float64(len(view.Directors))/2.0)))
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			{!isDirector ? (
+				<div class="alert alert-warning">
+					Only elected Board of Directors members (Elena, David, Ramon) can file resolutions or cast votes.
+				</div>
+			) : nil}
+
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="grid grid-4">
+				<div class="stat-card">
+					<span class="stat-label">Directors Seated</span>
+					<span class="stat-value">{len(view.Directors)}</span>
+					<span class="stat-note">Quorum: {quorum} votes</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Total Coop Assets</span>
+					<span class="stat-value">₱{lib.Fmt(view.BalanceSheet.TotalAssets)}</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Loans Receivable</span>
+					<span class="stat-value">₱{lib.Fmt(view.BalanceSheet.LoansReceivable)}</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Net Surplus</span>
+					<span class="stat-value">₱{lib.Fmt(view.BalanceSheet.NetSurplus)}</span>
+				</div>
+			</div>
+
+			<div class="grid grid-2">
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">Board of Directors Roster</h2>
+					</div>
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Director</th>
+									<th>Seat</th>
+									<th class="num">Share Capital</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.Directors, func(d data.Member) lyn.Node {
+									return (
+										<tr key={d.ID}>
+											<td><strong>{d.Name}</strong><div class="card-sub">{d.Department}</div></td>
+											<td><span class="badge badge-primary">{d.BoardRole}</span></td>
+											<td class="num">₱{lib.Fmt(d.ShareCapital)}</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				</div>
+
+				<div class="card">
+					<div class="card-header">
+						<h2 class="card-title">File New Board Resolution</h2>
+					</div>
+					{!isDirector ? (
+						<div class="empty-state">Switch to a Director account to propose a resolution.</div>
+					) : (
+						<form class="form-grid" onSubmit={(e) => {
+							e.preventDefault()
+							busy = true
+							res := SubmitResolution(resTitle, resCategory, resSummary)
+							busy = false
+							if res.OK {
+								resTitle = ""
+								resSummary = ""
+								feedbackTone = "success"
+								feedback = "Board resolution filed and open for Director votes!"
+								view = res.Data
+							} else {
+								feedbackTone = "danger"
+								feedback = res.Error
+							}
+						}}>
+							<div class="field full">
+								<label for="br-title">Resolution Title</label>
+								<input id="br-title" value={resTitle} onInput={(e) => resTitle = e.target.value} required={true} placeholder="e.g., Lower Appliance Loan Rate to 8%" />
+							</div>
+							<div class="field full">
+								<label for="br-cat">Category</label>
+								<select id="br-cat" value={resCategory} onChange={(e) => resCategory = e.target.value}>
+									<option value="Loan Policy">Loan Policy</option>
+									<option value="Dividends & Savings">Dividends &amp; Savings</option>
+									<option value="Treasury & Petty Cash">Treasury &amp; Petty Cash</option>
+									<option value="Member Engagement">Member Engagement</option>
+								</select>
+							</div>
+							<div class="field full">
+								<label for="br-sum">Summary / Motion</label>
+								<textarea id="br-sum" rows="3" value={resSummary} onInput={(e) => resSummary = e.target.value} required={true} placeholder="Detail the policy change or budget authorization..."></textarea>
+							</div>
+							<div class="field full">
+								<button class="btn btn-primary" type="submit" disabled={busy}>Submit Resolution for Vote</button>
+							</div>
+						</form>
+					)}
+				</div>
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<div>
+						<h2 class="card-title">High-Value Loans Requiring Board Vote</h2>
+						<div class="card-sub">Loans exceeding each product's board approval threshold</div>
+					</div>
+				</div>
+				{len(view.BoardLoans) == 0 ? (
+					<div class="empty-state">No board-level loans recorded.</div>
+				) : (
+					<div class="table-wrap">
+						<table>
+							<thead>
+								<tr>
+									<th>Loan #</th>
+									<th>Borrower</th>
+									<th>Product</th>
+									<th class="num">Amount</th>
+									<th>Status</th>
+									<th>Votes</th>
+									<th>Action</th>
+								</tr>
+							</thead>
+							<tbody>
+								{lyn.Map(view.BoardLoans, func(l data.Loan) lyn.Node {
+									return (
+										<tr key={l.ID}>
+											<td class="mono">{l.LoanNumber}</td>
+											<td>{l.MemberName}</td>
+											<td>{l.ConfigName}</td>
+											<td class="num">₱{lib.Fmt(l.Principal)}</td>
+											<td><span class={l.Status == "approved" || l.Status == "active" ? "badge badge-success" : (l.Status == "rejected" ? "badge badge-danger" : "badge badge-warning")}>{l.Status}</span></td>
+											<td>{strings.Join(lyn.MapSlice(l.BoardVotes, func(v data.BoardVote) string { return v.MemberName + " (" + v.Vote + ")" }), ", ")}</td>
+											<td>
+												{isDirector && l.Status == "pending_board" ? (
+													<div class="row-actions">
+														<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitBoardLoanVote(l.ID, "approve", voteRemark)
+															busy = false
+															if res.OK {
+																voteRemark = ""
+																feedbackTone = "success"
+																feedback = "Board loan vote recorded."
+																view = res.Data
+															} else {
+																feedbackTone = "danger"
+																feedback = res.Error
+															}
+														}}>Approve</button>
+														<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+															busy = true
+															res := SubmitBoardLoanVote(l.ID, "reject", voteRemark)
+															busy = false
+															if res.OK {
+																voteRemark = ""
+																feedbackTone = "success"
+																feedback = "Board loan vote recorded."
+																view = res.Data
+															} else {
+																feedbackTone = "danger"
+																feedback = res.Error
+															}
+														}}>Reject</button>
+													</div>
+												) : nil}
+											</td>
+										</tr>
+									)
+								})}
+							</tbody>
+						</table>
+					</div>
+				)}
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<div>
+						<h2 class="card-title">Board Resolutions &amp; Voting Ledger</h2>
+						<div class="card-sub">Majority quorum automatically passes or rejects open motions</div>
+					</div>
+				</div>
+				<div class="field" style="max-width:420px; margin-bottom:14px;">
+					<label for="bd-remark">Vote Remark (Optional)</label>
+					<input id="bd-remark" value={voteRemark} onInput={(e) => voteRemark = e.target.value} placeholder="Optional comment recorded with your vote" />
+				</div>
+				<div style="display:flex; flex-direction:column; gap:12px;">
+					{lyn.Map(view.Resolutions, func(r data.BoardResolution) lyn.Node {
+						return (
+							<div key={r.ID} class="card" style="background:var(--surface-alt);">
+								<div class="card-header">
+									<div>
+										<span class="mono">{r.Code}</span> · <strong>{r.Title}</strong>
+										<div class="card-sub">{r.Category} · Proposed by {r.ProposedBy}</div>
+									</div>
+									<span class={r.Status == "passed" ? "badge badge-success" : (r.Status == "rejected" ? "badge badge-danger" : "badge badge-warning")}>{r.Status}</span>
+								</div>
+								<p style="margin:0 0 10px; font-size:0.9rem;">{r.Summary}</p>
+								<div class="card-sub" style="margin-bottom:10px;">
+									Votes: {strings.Join(lyn.MapSlice(r.Votes, func(v data.BoardVote) string { return v.MemberName + " [" + v.Vote + "]" }), " · ")}
+								</div>
+								{isDirector && r.Status == "open" ? (
+									<div class="row-actions">
+										<button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+											busy = true
+											res := SubmitResolutionVote(r.ID, "approve", voteRemark)
+											busy = false
+											if res.OK {
+												voteRemark = ""
+												feedbackTone = "success"
+												feedback = "Director vote recorded on resolution."
+												view = res.Data
+											} else {
+												feedbackTone = "danger"
+												feedback = res.Error
+											}
+										}}>Vote Approve</button>
+										<button type="button" class="btn btn-sm" disabled={busy} onClick={() => {
+											busy = true
+											res := SubmitResolutionVote(r.ID, "abstain", voteRemark)
+											busy = false
+											if res.OK {
+												voteRemark = ""
+												feedbackTone = "success"
+												feedback = "Director vote recorded on resolution."
+												view = res.Data
+											} else {
+												feedbackTone = "danger"
+												feedback = res.Error
+											}
+										}}>Abstain</button>
+										<button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={() => {
+											busy = true
+											res := SubmitResolutionVote(r.ID, "reject", voteRemark)
+											busy = false
+											if res.OK {
+												voteRemark = ""
+												feedbackTone = "success"
+												feedback = "Director vote recorded on resolution."
+												view = res.Data
+											} else {
+												feedbackTone = "danger"
+												feedback = res.Error
+											}
+										}}>Vote Reject</button>
+									</div>
+								) : nil}
+							</div>
+						)
+					})}
+				</div>
+			</div>
+		</div>
+	)
+}

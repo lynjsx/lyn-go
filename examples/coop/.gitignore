@@ -1,0 +1,4 @@
+.lyn-cache/
+dist/
+data/coop-db.json
+data/coop-db.json.tmp

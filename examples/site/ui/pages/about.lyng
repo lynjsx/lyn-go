@@ -1,0 +1,17 @@
+package pages
+
+import "github.com/lyn-framework/lyn-go/lyn"
+
+// /about — zero state, zero JavaScript shipped for this page!
+func About() lyn.Node {
+	lyn.PageTitle("About us")
+	lyn.PageHead(`<meta name="description" content="Who sells the tea">`)
+
+	return (
+		<section>
+			<h1>About us</h1>
+			<p>A small shop. This page has no interactive parts, so it ships no JavaScript of its own.</p>
+			<p><a href="/nowhere">A broken link</a> shows the NotFound page.</p>
+		</section>
+	)
+}

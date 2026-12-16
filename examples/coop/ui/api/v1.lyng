@@ -1,0 +1,43 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+)
+
+//lyn:route GET /api/v1/health
+func Health() map[string]any {
+	return map[string]any{"ok": true, "service": "bayanicoop-go-api"}
+}
+
+//lyn:route GET /api/v1/summary
+func Summary() map[string]any {
+	return data.LoadSummary()
+}
+
+//lyn:route GET /api/v1/loan-configs
+func LoanConfigs() []data.LoanConfig {
+	return data.GetPublicLoanConfigs()
+}
+
+//lyn:route GET /api/v1/loan-quote
+func LoanQuote(configId int, principal float64, termMonths int) (data.LoanQuoteResponse, error) {
+	q := data.PreviewLoanQuote(configId, principal, termMonths, 0)
+	if !q.HasQuote {
+		return q, lyn.NewRpcError("Loan config not found", http.StatusNotFound)
+	}
+	return q, nil
+}
+
+//lyn:route GET /api/v1/store/products
+func StoreProducts() []data.StoreProduct {
+	return data.GetPublicStoreProducts()
+}
+
+//lyn:route GET /api/v1/raffles
+func Raffles() []data.RaffleCampaign {
+	return data.GetPublicRaffles()
+}

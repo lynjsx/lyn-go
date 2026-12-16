@@ -1,0 +1,284 @@
+package components
+
+import (
+	"context"
+
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/lib"
+)
+
+func SavingsDeposit(ctx context.Context, targetMemberID int, accountType string, amount float64, note string) data.SavingsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.SavingsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.DepositSavings(m.ID, targetMemberID, accountType, amount, note)
+}
+
+func SavingsWithdraw(ctx context.Context, accountType string, amount float64, note string) data.SavingsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.SavingsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.WithdrawSavings(m.ID, accountType, amount, note)
+}
+
+func SavingsTransfer(ctx context.Context, fromAccount, toAccount string, amount float64) data.SavingsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.SavingsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.TransferSavings(m.ID, fromAccount, toAccount, amount)
+}
+
+func SavingsPostDividends(ctx context.Context, savingsPct, cbuPct float64) data.SavingsActionResult {
+	m, ok := lib.RequireActiveMember(ctx)
+	if !ok {
+		return data.SavingsActionResult{OK: false, Error: "Sign in required."}
+	}
+	return data.DistributeDividends(m.ID, savingsPct, cbuPct)
+}
+
+func SavingsManager(initial data.SavingsPageData) lyn.Node {
+	view := lyn.State(initial)
+	tab := lyn.State("deposit")
+	targetMemberID := lyn.State(initial.Member.ID)
+	depAccount := lyn.State("regular_savings")
+	depAmount := lyn.State("2000")
+	depNote := lyn.State("")
+	wdrAccount := lyn.State("regular_savings")
+	wdrAmount := lyn.State("1000")
+	wdrNote := lyn.State("")
+	trFrom := lyn.State("regular_savings")
+	trTo := lyn.State("share_capital")
+	trAmount := lyn.State("1500")
+	divSavingsRate := lyn.State("1.5")
+	divCbuRate := lyn.State("4")
+	busy := lyn.State(false)
+	feedback := lyn.State("")
+	feedbackTone := lyn.State("info")
+
+	canAdmin := initial.Member.IsEmployee || initial.Member.IsDirector
+
+	return (
+		<div style="display:flex; flex-direction:column; gap:20px;">
+			<div class="grid grid-3">
+				<div class="stat-card">
+					<span class="stat-label">Share Capital (CBU)</span>
+					<span class="stat-value">₱{lib.Fmt(view.Member.ShareCapital)}</span>
+					<span class="stat-note">Determines maximum loan borrowing capacity</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Regular Savings</span>
+					<span class="stat-value">₱{lib.Fmt(view.Member.RegularSavings)}</span>
+					<span class="stat-note">Withdrawable &amp; usable for Store / Loan payments</span>
+				</div>
+				<div class="stat-card">
+					<span class="stat-label">Time Deposit</span>
+					<span class="stat-value">₱{lib.Fmt(view.Member.TimeDeposit)}</span>
+					<span class="stat-note">Higher-yield locked cooperative savings</span>
+				</div>
+			</div>
+
+			{feedback != "" ? <div class={"alert alert-" + feedbackTone}>{feedback}</div> : nil}
+
+			<div class="card">
+				<div class="tabs" style="margin-bottom:16px;">
+					<button type="button" class={tab == "deposit" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "deposit"}>Deposit Funds</button>
+					<button type="button" class={tab == "withdraw" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "withdraw"}>Withdraw Funds</button>
+					<button type="button" class={tab == "transfer" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "transfer"}>Transfer Accounts</button>
+					{canAdmin ? <button type="button" class={tab == "dividends" ? "tab-btn active" : "tab-btn"} onClick={() => tab = "dividends"}>Post Interest &amp; Dividends</button> : nil}
+				</div>
+
+				{tab == "deposit" ? (
+					<form class="form-grid" onSubmit={(e) => {
+						e.preventDefault()
+						busy = true
+						res := SavingsDeposit(targetMemberID, depAccount, lyn.Float(depAmount), depNote)
+						busy = false
+						if res.OK {
+							depNote = ""
+							feedbackTone = "success"
+							feedback = "Deposit recorded successfully."
+							view = res.Data
+						} else {
+							feedbackTone = "danger"
+							feedback = res.Error
+						}
+					}}>
+						{canAdmin ? (
+							<div class="field">
+								<label for="dep-member">Member Account (Teller)</label>
+								<select id="dep-member" value={lyn.Str(targetMemberID)} onChange={(e) => targetMemberID = lyn.Int(e.target.value)}>
+									{lyn.Map(view.AllMembers, func(mem data.Member) lyn.Node {
+										return <option key={mem.ID} value={lyn.Str(mem.ID)}>{mem.Name} ({mem.MemberCode})</option>
+									})}
+								</select>
+							</div>
+						) : nil}
+						<div class="field">
+							<label for="dep-acct">Target Account</label>
+							<select id="dep-acct" value={depAccount} onChange={(e) => depAccount = e.target.value}>
+								<option value="regular_savings">Regular Savings</option>
+								<option value="share_capital">Share Capital (CBU)</option>
+								<option value="time_deposit">Time Deposit</option>
+							</select>
+						</div>
+						<div class="field">
+							<label for="dep-amt">Amount (₱)</label>
+							<input id="dep-amt" type="number" min="100" step="100" value={depAmount} onInput={(e) => depAmount = e.target.value} required={true} />
+						</div>
+						<div class="field">
+							<label for="dep-note">Reference / Note</label>
+							<input id="dep-note" value={depNote} onInput={(e) => depNote = e.target.value} placeholder="Payroll deduction / Cash deposit" />
+						</div>
+						<div class="field full">
+							<button class="btn btn-primary" type="submit" disabled={busy}>Record Deposit</button>
+						</div>
+					</form>
+				) : (tab == "withdraw" ? (
+					<form class="form-grid" onSubmit={(e) => {
+						e.preventDefault()
+						busy = true
+						res := SavingsWithdraw(wdrAccount, lyn.Float(wdrAmount), wdrNote)
+						busy = false
+						if res.OK {
+							wdrNote = ""
+							feedbackTone = "success"
+							feedback = "Withdrawal processed."
+							view = res.Data
+						} else {
+							feedbackTone = "danger"
+							feedback = res.Error
+						}
+					}}>
+						<div class="field">
+							<label for="wdr-acct">Source Account</label>
+							<select id="wdr-acct" value={wdrAccount} onChange={(e) => wdrAccount = e.target.value}>
+								<option value="regular_savings">Regular Savings (₱{lib.Fmt(view.Member.RegularSavings)})</option>
+								<option value="time_deposit">Time Deposit (₱{lib.Fmt(view.Member.TimeDeposit)})</option>
+								<option value="share_capital">Share Capital (min ₱1,000 retained)</option>
+							</select>
+						</div>
+						<div class="field">
+							<label for="wdr-amt">Amount (₱)</label>
+							<input id="wdr-amt" type="number" min="100" step="100" value={wdrAmount} onInput={(e) => wdrAmount = e.target.value} required={true} />
+						</div>
+						<div class="field full">
+							<label for="wdr-note">Purpose / Note</label>
+							<input id="wdr-note" value={wdrNote} onInput={(e) => wdrNote = e.target.value} placeholder="Personal withdrawal" />
+						</div>
+						<div class="field full">
+							<button class="btn btn-primary" type="submit" disabled={busy}>Process Withdrawal</button>
+						</div>
+					</form>
+				) : (tab == "transfer" ? (
+					<form class="form-grid" onSubmit={(e) => {
+						e.preventDefault()
+						busy = true
+						res := SavingsTransfer(trFrom, trTo, lyn.Float(trAmount))
+						busy = false
+						if res.OK {
+							feedbackTone = "success"
+							feedback = "Internal account transfer completed."
+							view = res.Data
+						} else {
+							feedbackTone = "danger"
+							feedback = res.Error
+						}
+					}}>
+						<div class="field">
+							<label for="tr-from">From Account</label>
+							<select id="tr-from" value={trFrom} onChange={(e) => trFrom = e.target.value}>
+								<option value="regular_savings">Regular Savings</option>
+								<option value="time_deposit">Time Deposit</option>
+								<option value="share_capital">Share Capital (CBU)</option>
+							</select>
+						</div>
+						<div class="field">
+							<label for="tr-to">To Account</label>
+							<select id="tr-to" value={trTo} onChange={(e) => trTo = e.target.value}>
+								<option value="share_capital">Share Capital (CBU)</option>
+								<option value="regular_savings">Regular Savings</option>
+								<option value="time_deposit">Time Deposit</option>
+							</select>
+						</div>
+						<div class="field">
+							<label for="tr-amt">Transfer Amount (₱)</label>
+							<input id="tr-amt" type="number" min="100" step="100" value={trAmount} onInput={(e) => trAmount = e.target.value} required={true} />
+						</div>
+						<div class="field full">
+							<button class="btn btn-primary" type="submit" disabled={busy}>Transfer Funds</button>
+						</div>
+					</form>
+				) : (
+					<form class="form-grid" onSubmit={(e) => {
+						e.preventDefault()
+						busy = true
+						res := SavingsPostDividends(lyn.Float(divSavingsRate), lyn.Float(divCbuRate))
+						busy = false
+						if res.OK {
+							feedbackTone = "success"
+							feedback = "Posted ₱" + lyn.FormatNumber(res.TotalPosted, 2) + " in member interest & dividends."
+							view = res.Data
+						} else {
+							feedbackTone = "danger"
+							feedback = res.Error
+						}
+					}}>
+						<div class="field">
+							<label for="div-sav">Regular Savings Interest Rate (%)</label>
+							<input id="div-sav" type="number" step="0.1" min="0" value={divSavingsRate} onInput={(e) => divSavingsRate = e.target.value} required={true} />
+						</div>
+						<div class="field">
+							<label for="div-cbu">Share Capital Dividend Rate (%)</label>
+							<input id="div-cbu" type="number" step="0.1" min="0" value={divCbuRate} onInput={(e) => divCbuRate = e.target.value} required={true} />
+						</div>
+						<div class="field full">
+							<button class="btn btn-primary" type="submit" disabled={busy}>Credit Interest &amp; Dividends to All Active Members</button>
+						</div>
+					</form>
+				)))}
+			</div>
+
+			<div class="card">
+				<div class="card-header">
+					<h2 class="card-title">Recent Savings &amp; CBU Ledger</h2>
+					<a class="btn btn-sm" href="/balances">Full Balance View</a>
+				</div>
+				<div class="table-wrap">
+					<table>
+						<thead>
+							<tr>
+								<th>Date</th>
+								<th>Ref</th>
+								<th>Account</th>
+								<th>Type</th>
+								<th>Note</th>
+								<th class="num">Amount</th>
+								<th class="num">Balance</th>
+							</tr>
+						</thead>
+						<tbody>
+							{lyn.Map(view.Transactions, func(t data.SavingsTxn) lyn.Node {
+								return (
+									<tr key={t.ID}>
+										<td class="mono">{lyn.Substr(t.CreatedAt, 0, 10)}</td>
+										<td class="mono">{t.Reference}</td>
+										<td><span class="badge">{t.AccountType}</span></td>
+										<td>{t.TxnType}</td>
+										<td>{t.Note}</td>
+										<td class="num">₱{lib.Fmt(t.Amount)}</td>
+										<td class="num"><strong>₱{lib.Fmt(t.BalanceAfter)}</strong></td>
+									</tr>
+								)
+							})}
+						</tbody>
+					</table>
+				</div>
+			</div>
+		</div>
+	)
+}

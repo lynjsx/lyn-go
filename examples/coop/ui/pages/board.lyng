@@ -1,0 +1,19 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Board() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	view := data.GetBoardData(m.ID)
+	return (
+		<components.Shell title="Board of Directors" subtitle="Cooperative governance, resolutions, quorum voting & high-value loan approvals" activePath="/board" member={view.Actor} badges={data.GetNavBadges(m.ID)}>
+			<components.BoardPortal initial={view} />
+		</components.Shell>
+	)
+}

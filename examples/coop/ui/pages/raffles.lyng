@@ -1,0 +1,19 @@
+package pages
+
+import (
+	"github.com/lyn-framework/lyn-go/lyn"
+
+	"coop/data"
+	"coop/ui/components"
+	"coop/ui/lib"
+)
+
+func Raffles() lyn.Node {
+	m := lib.PageMember(lyn.PageContext())
+	view := data.GetRafflesData(m.ID)
+	return (
+		<components.Shell title="Raffle Draws" subtitle="Member Loyalty Campaigns, Ticket Drum & Crypto-Random Winner Draws" activePath="/raffles" member={view.Actor} badges={data.GetNavBadges(m.ID)}>
+			<components.RafflesPortal initial={view} />
+		</components.Shell>
+	)
+}
