@@ -114,10 +114,21 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "Error: %v\n", err)
 			return 1
 		}
+		req, ok := lynGoRequirement()
+		tidyFailed := false
+		if ok && !strings.Contains(req, "\nreplace ") {
+			// A downloaded lyn-go needs its checksums in go.sum before the app can build.
+			if err := goModTidy(dir); err != nil {
+				fmt.Fprintf(stderr, "Warning: go mod tidy failed (%v); run it yourself before lyn serve.\n", err)
+				tidyFailed = true
+			}
+		}
 		fmt.Fprintf(stdout, "Created Lyn-Go app in %s\nNext:\n  cd %s\n", dir, dir)
-		if _, ok := lynGoRequirement(); !ok {
+		if !ok {
 			// This lyn binary can't tell which lyn-go it belongs to: let the go command pick the newest.
 			fmt.Fprintf(stdout, "  go get %s@latest\n", lynGoModule)
+		} else if tidyFailed {
+			fmt.Fprintln(stdout, "  go mod tidy")
 		}
 		fmt.Fprintln(stdout, "  lyn serve")
 		return 0

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -107,5 +108,63 @@ func TestVersionCommand(t *testing.T) {
 	lynSourceDir = func() string { return "/src/lyn-go" }
 	if got := versionLine(); !strings.HasPrefix(got, "lyn-go v"+lyn.Version+" (source: /src/lyn-go) go") {
 		t.Fatalf("source build: versionLine() = %q", got)
+	}
+}
+
+func TestNewRunsGoModTidyForDownloadedLynGo(t *testing.T) {
+	oldVer, oldDir, oldTidy := lynBuildVersion, lynSourceDir, goModTidy
+	t.Cleanup(func() { lynBuildVersion, lynSourceDir, goModTidy = oldVer, oldDir, oldTidy })
+
+	var tidied []string
+	tidyErr := error(nil)
+	goModTidy = func(dir string) error { tidied = append(tidied, dir); return tidyErr }
+	run := func() (string, string) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "app")
+		var out, errb bytes.Buffer
+		if code := Run([]string{"new", dir, "--minimal"}, &out, &errb); code != 0 {
+			t.Fatalf("lyn new exit %d: %s", code, errb.String())
+		}
+		return out.String(), errb.String()
+	}
+
+	// Installed at a release: go.sum must be filled in, and the hint stays short.
+	lynBuildVersion = func() string { return "v0.2.0" }
+	lynSourceDir = func() string { return "" }
+	out, _ := run()
+	if len(tidied) != 1 || strings.Contains(out, "go mod tidy") {
+		t.Fatalf("release: tidied %v, output %q", tidied, out)
+	}
+
+	// Offline: lyn new still succeeds and tells the user what to run.
+	tidyErr = errors.New("exit status 1: dial tcp: no such host")
+	out, errOut := run()
+	if !strings.Contains(out, "  go mod tidy\n  lyn serve") || !strings.Contains(errOut, "go mod tidy failed") {
+		t.Fatalf("offline: output %q, stderr %q", out, errOut)
+	}
+
+	// Built from a source checkout: the replace needs no download, so no tidy.
+	tidied, tidyErr = nil, nil
+	lynBuildVersion = func() string { return "" }
+	lynSourceDir = func() string { return repoRoot(t) }
+	run()
+	if len(tidied) != 0 {
+		t.Fatalf("source checkout: tidy ran in %v", tidied)
+	}
+}
+
+func TestGoModTidy(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module tidyok\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := goModTidy(dir); err != nil {
+		t.Fatalf("goModTidy on a valid module: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module broken\n\nrequire (\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := goModTidy(dir); err == nil || !strings.Contains(err.Error(), "go.mod") {
+		t.Fatalf("goModTidy on a broken go.mod: %v", err)
 	}
 }

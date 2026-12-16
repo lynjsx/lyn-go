@@ -524,6 +524,7 @@ LYN_ADDR=127.0.0.1:8090 ./dist/todo
 | Symptom | Cause and fix |
 |---|---|
 | `lyn: command not found` | Go's bin folder isn't on your `PATH`; see Step 1. |
+| `missing go.sum entry for module providing package github.com/lynjsx/lyn-go/...` | Go hasn't downloaded lyn-go's checksums yet. Run `go mod tidy` in your app's folder, then `lyn serve` again. (`lyn new` from lyn v0.2.0 installed with `go install ...@v0.2.0` skips this step; later versions run it for you.) |
 | `lyn serve` says the address is in use | Another program uses port 8080. Run `lyn serve --port=8090`. |
 | `go test ./...` says `undefined: Todos` or finds no pages | Use `lyn test ./...`, which adds the overlay. |
 | The page doesn't change after you save | Look at the `lyn serve` terminal for a compile error. Errors name your `.lyng` file and line. |
