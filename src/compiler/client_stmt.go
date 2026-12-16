@@ -626,13 +626,7 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		key = c.safeMapKey(n.Key, key)
 		access := fmt.Sprintf("%s[%s]", obj, key)
 		if !isLValue {
-			zero := c.inferMapZero(n.Obj)
-			if zero == "" && strings.HasPrefix(objType, "map[") {
-				if z := c.zeroJS(typeElem(objType), 0); z != "null" {
-					zero = z
-				}
-			}
-			if zero != "" {
+			if zero := c.mapZero(n.Obj); zero != "" {
 				return fmt.Sprintf("(%s??%s)", access, zero), nil
 			}
 		}
@@ -919,12 +913,21 @@ func (c *ClientCompileContext) mapPut(target cNode, op string, value cNode, val 
 	if err != nil {
 		return "", false, err
 	}
-	key = c.safeMapKey(idx.Key, key)
+	// A compound assignment reads and writes the element, but evaluates the map, the key and the value once each:
+	// when the map or the key is more than a name, a field or a literal, they go in as arguments
+	once := op != "=" && (strings.Contains(obj, "(") || strings.Contains(key, "("))
+	outerObj, outerKey, outerVal := obj, "", val
+	if once {
+		outerKey = c.safeMapKey(idx.Key, key)
+		obj, key, val = "__m", "__k", "__v"
+	} else {
+		key = c.safeMapKey(idx.Key, key)
+	}
 	rhs := val
 	if op != "=" {
-		cur, err := c.emitNode(target, false) // m[k], or its zero value when missing
-		if err != nil {
-			return "", false, err
+		cur := fmt.Sprintf("%s[%s]", obj, key) // m[k], or its zero value when missing
+		if zero := c.mapZero(idx.Obj); zero != "" {
+			cur = fmt.Sprintf("(%s??%s)", cur, zero)
 		}
 		o := strings.TrimSuffix(op, "=")
 		switch {
@@ -942,7 +945,25 @@ func (c *ClientCompileContext) mapPut(target cNode, op string, value cNode, val 
 			}
 		}
 	}
-	return fmt.Sprintf("__pe.go.put(%s,%s,%s)", obj, key, rhs), true, nil
+	put := fmt.Sprintf("__pe.go.put(%s,%s,%s)", obj, key, rhs)
+	if once {
+		put = fmt.Sprintf("((__m,__k,__v)=>%s)(%s,%s,%s)", put, outerObj, outerKey, outerVal)
+	}
+	return put, true, nil
+}
+
+// mapZero is the JS zero value m[k] reads as when the map expression obj has no such key, "" when the compiler
+// can't tell (or it is nil).
+func (c *ClientCompileContext) mapZero(obj cNode) string {
+	if zero := c.inferMapZero(obj); zero != "" {
+		return zero
+	}
+	if t := c.typeOf(obj); strings.HasPrefix(t, "map[") {
+		if z := c.zeroJS(typeElem(t), 0); z != "null" {
+			return z
+		}
+	}
+	return ""
 }
 
 // emitFuncLit compiles a nested func literal / arrow; hints give canonical types for untyped params.

@@ -281,3 +281,17 @@ func PAnyIntFloatEq() bool {
 	var b any = 1.0
 	return a == b
 }
+
+// PMapKeyEvaluatedOnce: m[k] op= v and m[k]++ evaluate the map and the key once
+func PMapKeyEvaluatedOnce() []int {
+	calls := 0
+	next := func() string {
+		calls++
+		return "k"
+	}
+	m := map[string]int{"k": 1}
+	m[next()] += 5
+	m[next()]++
+	m[next()] = 9
+	return []int{calls, m["k"]}
+}

@@ -31,6 +31,7 @@ var Cases = []Case{
 	{"PIntKeyLookup", PIntKeyLookup, nil},
 	{"PLiteralIdentKey", PLiteralIdentKey, nil},
 	{"PCompoundOnMissingKey", PCompoundOnMissingKey, nil},
+	{"PMapKeyEvaluatedOnce", PMapKeyEvaluatedOnce, nil},
 	{"PDeleteReAdd", PDeleteReAdd, nil},
 	{"PIntLikeStringKeys", PIntLikeStringKeys, nil},
 	{"PProtoKeys", PProtoKeys, nil},
