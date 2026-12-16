@@ -275,7 +275,45 @@ func detectUploadMIME(declared string, data []byte) string {
 	if sniffed != "" && sniffed != "application/octet-stream" && sniffed != "text/plain" {
 		return sniffed
 	}
+	if sniffed == "text/plain" && claimsBinaryMedia(base) {
+		// Text content declared as an image/audio/video/PDF: trust the bytes, not the client.
+		return sniffed
+	}
 	return base
+}
+
+// claimsBinaryMedia reports whether a declared MIME type names a binary format that
+// http.DetectContentType recognises (so a "text/plain" sniff contradicts it).
+func claimsBinaryMedia(m string) bool {
+	return strings.HasPrefix(m, "image/") || strings.HasPrefix(m, "audio/") ||
+		strings.HasPrefix(m, "video/") || m == "application/pdf"
+}
+
+// storedExtensions maps sniffed MIME types to the extension StoredExtension returns.
+var storedExtensions = map[string]string{
+	"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
+	"image/bmp": "bmp", "image/x-icon": "ico", "image/avif": "avif",
+	"application/pdf": "pdf", "application/zip": "zip", "application/x-gzip": "gz",
+	"application/wasm": "wasm", "application/ogg": "ogg",
+	"audio/mpeg": "mp3", "audio/wave": "wav", "audio/aiff": "aiff", "audio/basic": "au",
+	"audio/midi": "mid", "video/mp4": "mp4", "video/webm": "webm", "video/avi": "avi",
+	"font/woff": "woff", "font/woff2": "woff2", "font/ttf": "ttf", "font/otf": "otf",
+	"text/plain": "txt", "text/csv": "csv", "application/json": "json",
+}
+
+// StoredExtension returns a safe extension (without dot) for storing the file, derived from
+// its server-side MIME type through a fixed allow-list, never from the client file name:
+// "png" for a PNG named "x.html", and "bin" for anything not on the list (HTML, SVG, scripts).
+// Use it, with a generated base name, when choosing a storage key for an upload.
+func (f *UploadedFile) StoredExtension() string {
+	if f == nil {
+		return "bin"
+	}
+	m := strings.ToLower(strings.TrimSpace(strings.Split(f.MIME, ";")[0]))
+	if ext, ok := storedExtensions[m]; ok {
+		return ext
+	}
+	return "bin"
 }
 
 // IsValid reports whether the uploaded file has a name, content (in memory or
@@ -284,7 +322,8 @@ func (f *UploadedFile) IsValid() bool {
 	return f != nil && f.Name != "" && (f.Data != nil || f.src != nil) && f.Size >= 0
 }
 
-// Extension returns the lowercased file extension without a leading dot (e.g. "png").
+// Extension returns the lowercased extension of the client-supplied name without a leading
+// dot (e.g. "png"). It is attacker-controlled: use StoredExtension to name stored files.
 func (f *UploadedFile) Extension() string {
 	if f == nil {
 		return ""

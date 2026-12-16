@@ -43,9 +43,14 @@ type Studio struct {
 
 var defaultDB = db.Default
 
-// StudioEnabled reports whether NewStudio would enable Studio for app: LYN_STUDIO=1 forces it
-// on, LYN_STUDIO=0 forces it off, otherwise it requires app.Hot or app.Debug.
+// StudioEnabled reports whether NewStudio would enable Studio for app: never in production
+// (lyn.IsProduction), LYN_STUDIO=1 forces it on, LYN_STUDIO=0 forces it off, otherwise it
+// requires app.Hot or app.Debug.
 func StudioEnabled(app *lyn.App) bool {
+	if lyn.IsProduction() {
+		// Never in production, whatever LYN_STUDIO or the App mode say.
+		return false
+	}
 	switch studioEnvSetting() {
 	case 1:
 		return true

@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // ErrNotFound is returned when a stored object does not exist.
@@ -73,7 +75,24 @@ var (
 	disks        = map[string]Disk{}
 	defDisk Disk = NewLocalDisk("storage/app", "/storage")
 	signKey []byte
+	// signKeySet is true once SetSigningKey was called (the init key is a random per-process one).
+	signKeySet bool
 )
+
+// ErrWeakSigningKey is returned by TemporaryURL in production (lyn.IsProduction) when
+// SetSigningKey was never called or the key is shorter than lyn.MinSecretBytes. In that case
+// VerifySignedURL / VerifySignedURLFor also reject every URL.
+var ErrWeakSigningKey = errors.New("storage: call SetSigningKey with at least 32 random bytes in production")
+
+// signingKeyUsable reports whether HMAC signed URLs may be issued and accepted.
+func signingKeyUsable() bool {
+	if !lyn.IsProduction() {
+		return true
+	}
+	diskMu.RLock()
+	defer diskMu.RUnlock()
+	return signKeySet && len(signKey) >= lyn.MinSecretBytes
+}
 
 func init() {
 	signKey = make([]byte, 32)
@@ -121,6 +140,7 @@ func SetSigningKey(secret []byte) {
 	diskMu.Lock()
 	defer diskMu.Unlock()
 	signKey = append([]byte(nil), secret...)
+	signKeySet = len(secret) > 0
 }
 
 // SignedURL generates a time-limited HMAC-SHA256 signed GET download URL for key (not bound to a
@@ -157,6 +177,13 @@ func TemporaryURL(_ context.Context, diskName, key string, ttl time.Duration, me
 		verb = normalizeMethod(method[0])
 	}
 	d := DiskByName(name)
+	if _, isS3 := d.(*S3Disk); !isS3 && !signingKeyUsable() {
+		if _, presigns := d.(interface {
+			PresignedURL(key string, ttl time.Duration, method ...string) (string, error)
+		}); !presigns {
+			return "", ErrWeakSigningKey
+		}
+	}
 	switch v := d.(type) {
 	case *S3Disk:
 		return v.PresignedURL(ck, ttl, method...)
@@ -187,7 +214,7 @@ func VerifySignedURL(key string, query url.Values) bool {
 func VerifySignedURLFor(diskName, method, key string, query url.Values) bool {
 	expStr := query.Get("expires")
 	sig := query.Get("signature")
-	if expStr == "" || sig == "" {
+	if expStr == "" || sig == "" || !signingKeyUsable() {
 		return false
 	}
 	exp, err := strconv.ParseInt(expStr, 10, 64)
@@ -257,6 +284,49 @@ func cleanKey(key string) (string, error) {
 type LocalDisk struct {
 	Root    string
 	BaseURL string
+	// FileMode and DirMode are the permissions of files and directories LocalDisk creates
+	// (0 means 0600 and 0700: readable by the app's user only).
+	FileMode os.FileMode
+	DirMode  os.FileMode
+}
+
+func (l *LocalDisk) fileMode() os.FileMode {
+	if l.FileMode != 0 {
+		return l.FileMode
+	}
+	return 0o600
+}
+
+func (l *LocalDisk) dirMode() os.FileMode {
+	if l.DirMode != 0 {
+		return l.DirMode
+	}
+	return 0o700
+}
+
+// insideRealRoot reports whether full still lies inside absRoot once symlinks are resolved
+// (checked on the deepest part of the path that exists), so a symlink placed under the root
+// cannot redirect reads or writes elsewhere.
+func insideRealRoot(absRoot, full string) bool {
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return true // the root does not exist yet: nothing below it can be a symlink
+	}
+	p := full
+	for {
+		if _, err := os.Lstat(p); err == nil {
+			break
+		}
+		if p == absRoot || filepath.Dir(p) == p {
+			return true
+		}
+		p = filepath.Dir(p)
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	return real == realRoot || strings.HasPrefix(real, realRoot+string(filepath.Separator))
 }
 
 func NewLocalDisk(root, baseURL string) *LocalDisk {
@@ -273,7 +343,7 @@ func (l *LocalDisk) resolve(key string) (string, error) {
 		return "", err
 	}
 	full := filepath.Join(absRoot, filepath.FromSlash(ck))
-	if !strings.HasPrefix(full, absRoot+string(filepath.Separator)) {
+	if !strings.HasPrefix(full, absRoot+string(filepath.Separator)) || !insideRealRoot(absRoot, full) {
 		return "", ErrInvalidPath
 	}
 	return full, nil
@@ -284,10 +354,10 @@ func (l *LocalDisk) Put(_ context.Context, key string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(full), l.dirMode()); err != nil {
 		return err
 	}
-	return os.WriteFile(full, data, 0o644)
+	return os.WriteFile(full, data, l.fileMode())
 }
 
 // PutStream writes r (size bytes, or until EOF when size < 0) to key through a temporary file in
@@ -297,7 +367,7 @@ func (l *LocalDisk) PutStream(_ context.Context, key string, r io.Reader, size i
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(full), l.dirMode()); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(full), ".lyn-put-*")
@@ -317,7 +387,7 @@ func (l *LocalDisk) PutStream(_ context.Context, key string, r io.Reader, size i
 		err = fmt.Errorf("storage: %s: got %d of %d bytes: %w", key, n, size, io.ErrUnexpectedEOF)
 	}
 	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o644)
+		err = os.Chmod(tmp.Name(), l.fileMode())
 	}
 	if err != nil {
 		return err

@@ -251,7 +251,7 @@ func (m *HTTPAPIMailer) buildMailgun(from string, msg Message) (string, map[stri
 	if m.Domain == "" {
 		return "", nil, nil, fmt.Errorf("mail: mailgun requires a domain")
 	}
-	targetURL := strings.TrimRight(m.Endpoint, "/") + "/" + m.Domain + "/messages"
+	targetURL := strings.TrimRight(m.Endpoint, "/") + "/" + url.PathEscape(m.Domain) + "/messages"
 	authHdr := "Basic " + base64.StdEncoding.EncodeToString([]byte("api:"+m.APIKey))
 
 	fields := [][2]string{

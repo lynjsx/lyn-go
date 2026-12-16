@@ -395,14 +395,15 @@ func (m *Mesh) CallRaw(ctx context.Context, serviceName, fn string, args any) (j
 	if err != nil {
 		return nil, err
 	}
-	tok, err := SignClaims(Claims{
-		Service:  self,
-		Audience: serviceName,
-		Fn:       fn,
-		Hops:     nextHop,
-		User:     ForwardUserOf(m.forwardedUser(ctx)),
-	}, cfg.Secret, 60*time.Second)
-	if err != nil {
+	claims := Claims{
+		Service:    self,
+		Audience:   serviceName,
+		Fn:         fn,
+		Hops:       nextHop,
+		User:       ForwardUserOf(m.forwardedUser(ctx)),
+		BodySHA256: BodyHash(payloadBytes),
+	}
+	if _, err := SignClaims(claims, cfg.Secret, 60*time.Second); err != nil {
 		return nil, err
 	}
 	if httpClient == nil {
@@ -435,6 +436,11 @@ func (m *Mesh) CallRaw(ctx context.Context, serviceName, fn string, args any) (j
 		req.Header.Set("X-Lyn-Rpc", "1")
 		req.Header.Set("X-Lyn-Service", self)
 		req.Header.Set(HeaderLynHops, strconv.Itoa(nextHop))
+		// A fresh token (new nonce) per attempt: workers accept each token only once.
+		tok, err := SignClaims(claims, cfg.Secret, 60*time.Second)
+		if err != nil {
+			return nil, err
+		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 
 		resp, err := httpClient.Do(req)
@@ -558,7 +564,15 @@ func (m *Mesh) verifyIncoming(r *http.Request, fn string) *lyn.RpcError {
 	if resolveSecret(secret) == "" {
 		return lyn.NewRpcError("Service RPC rejected: INTERNAL_SERVICE_KEY is not configured", http.StatusServiceUnavailable)
 	}
-	c, err := VerifyRequestWith(r, secret, VerifyOptions{Audience: self, Fn: fn, MaxHops: m.effectiveMaxHops()})
+	// Later items of the same (batched) request reuse the verified claims: the nonce was
+	// consumed by the first item.
+	if prev, ok := reqClaims.get(r); ok && prev.Audience == self && (prev.Fn == "" || prev.Fn == fn) && lyn.RPCRequestBody(r) != nil {
+		return nil
+	}
+	c, err := VerifyRequestWith(r, secret, VerifyOptions{
+		Audience: self, Fn: fn, MaxHops: m.effectiveMaxHops(),
+		Body: lyn.RPCRequestBody(r), RequireBodyHash: true, RejectReplay: true,
+	})
 	if err != nil {
 		ClearRequestClaims(r)
 		var rpcErr *lyn.RpcError

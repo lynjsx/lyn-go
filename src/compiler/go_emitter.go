@@ -677,6 +677,10 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 		case JsxAttrString:
 			attrsGo = append(attrsGo, fmt.Sprintf("lyn.Attr{Name: %q, Value: %q}", a.Name, a.Value))
 		case JsxAttrExpr:
+			if isDataUnsafeAttr(a.Name) {
+				return "", NewError(e.unit.File, e.unit.Original, a.ExprOffset, dataUnsafeAttrMessage(a.Name),
+					"Use an onX={() => ...} handler for events, or a static attribute value.")
+			}
 			if !st.inReactiveBlock && st.comp != nil && st.client != nil && ExprHasReactivity(a.Value, st.comp) {
 				if len(st.staticLoopVars) > 0 {
 					if captured := findCapturedLoopVar(a.Value, st.staticLoopVars); captured != "" {
@@ -1613,6 +1617,21 @@ func isNodeExpr(expr string, comp *ComponentInfo) bool {
 	return strings.HasPrefix(trimmed, "lyn.RawHTML(") ||
 		strings.HasPrefix(trimmed, "lyn.Element(") ||
 		strings.HasPrefix(trimmed, "lyn.Fragment(")
+}
+
+// isDataUnsafeAttr reports whether name is an attribute that must never be bound to an
+// expression: lower-case inline event handlers (onclick, onerror, ...: PascalCase onX are compiled
+// handlers) and iframe srcdoc. Data placed there runs as script or HTML (XSS).
+func isDataUnsafeAttr(name string) bool {
+	if _, isEv := isEventAttr(name); isEv {
+		return false
+	}
+	lower := strings.ToLower(name)
+	return strings.HasPrefix(lower, "on") || lower == "srcdoc"
+}
+
+func dataUnsafeAttrMessage(name string) string {
+	return fmt.Sprintf("attribute %s cannot be bound to an expression: event-handler and srcdoc attributes are never set from data (use an onX={() => ...} handler or a static value)", name)
 }
 
 func isEventAttrOnly(name string) bool {

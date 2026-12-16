@@ -92,7 +92,7 @@ func HasAdminEnvCredentials() bool {
 }
 
 func isProductionEnv() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production")
+	return lyn.IsProduction()
 }
 
 // NewAdmin creates and mounts the `/_lyn/admin` Application Admin Console onto app.

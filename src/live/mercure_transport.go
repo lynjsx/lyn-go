@@ -119,7 +119,7 @@ func (m *MercureTransport) Publish(ctx context.Context, channel, event string, p
 
 	client := m.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 5 * time.Second} // never the timeout-less DefaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {

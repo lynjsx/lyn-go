@@ -122,6 +122,20 @@
 
   const INDEX = /^(0|[1-9]\d*)$/;
 
+  // Keys that reach an object's prototype chain instead of its own data (prototype pollution).
+  const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  const BUILTIN_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype]);
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  /** Assigns obj[key] = val as an own data property, also for key "__proto__" (never re-prototypes obj). */
+  function setOwn(obj, key, val) {
+    if (key === '__proto__') {
+      Object.defineProperty(obj, key, { value: val, writable: true, enumerable: true, configurable: true });
+    } else {
+      obj[key] = val;
+    }
+  }
+
   function reactive(target, onChange, onRoot) {
     const proxies = new WeakMap();
     const raws = new WeakMap();
@@ -130,11 +144,13 @@
     const wrap = (obj) => {
       // Never unwrap or re-wrap a proxy created by another reactive root (e.g. context.js shared proxies!)
       if (obj === null || typeof obj !== 'object' || raws.has(obj) || allProxies.has(obj)) return obj;
+      if (BUILTIN_PROTOS.has(obj)) return undefined; // never hand out a writable view of a built-in prototype
       if (!Array.isArray(obj) && !isPlainObject(obj)) return obj;
       const existing = proxies.get(obj);
       if (existing) return existing;
       const proxy = new Proxy(obj, {
         get(t, key) {
+          if (typeof key === 'string' && PROTO_KEYS.has(key) && !hasOwn(t, key)) return undefined;
           const value = t[key];
           if (value === null || typeof value !== 'object') return value;
           if (Array.isArray(value) && typeof key === 'string') parents.set(value, { obj: t, key });
@@ -145,7 +161,7 @@
           const rawValue = typeof value === 'object' && value !== null ? (allProxies.get(value) || raws.get(value) || value) : value;
           if (Array.isArray(t) && typeof key === 'string' && key !== 'length' && !INDEX.test(key)) {
             const map = Object.assign({}, t);
-            map[key] = rawValue;
+            setOwn(map, key, rawValue);
             const parent = parents.get(t);
             if (parent) {
               parent.obj[parent.key] = map;
@@ -158,8 +174,14 @@
               return true;
             }
           }
-          if (t[key] === rawValue && key !== 'length') return true;
-          t[key] = rawValue;
+          if (typeof key === 'string' && PROTO_KEYS.has(key) && !hasOwn(t, key) && key !== '__proto__') {
+            setOwn(t, key, rawValue);
+            stamp(t, proxies);
+            onChange();
+            return true;
+          }
+          if (t[key] === rawValue && key !== 'length' && (key !== '__proto__' || hasOwn(t, key))) return true;
+          setOwn(t, key, rawValue);
           stamp(t, proxies);
           onChange();
           return true;
@@ -271,7 +293,7 @@
     },
     get(obj, key, zero) {
       if (obj === null || obj === undefined) return zero;
-      const v = obj[key];
+      const v = obj[go.k(key)];
       return v === undefined ? zero : v;
     },
     add(a, b) {
@@ -306,21 +328,26 @@
       if (Array.isArray(r)) return r.map((x) => go.copy(x));
       if (isPlainObject(r)) {
         const out = {};
-        for (const k of Object.keys(r)) out[k] = go.copy(r[k]);
+        for (const k of Object.keys(r)) setOwn(out, k, go.copy(r[k]));
         return out;
       }
       return r;
     },
+    // Map key guard emitted by the compiler around map index keys: "__proto__", "constructor" and
+    // "prototype" become inert own keys, so m[k][k2] = v can never write to Object.prototype.
+    k(key) {
+      return typeof key === 'string' && PROTO_KEYS.has(key) ? '\u0000' + key : key;
+    },
     put(obj, key, val) {
-      if (obj && typeof obj === 'object') obj[key] = val;
+      if (obj && typeof obj === 'object') setOwn(obj, go.k(key), val);
       return val;
     },
     del(obj, key) {
-      if (obj && typeof obj === 'object') delete obj[key];
+      if (obj && typeof obj === 'object') delete obj[go.k(key)];
     },
     has(obj, key) {
       const r = raw(obj);
-      return r !== null && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, key);
+      return r !== null && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, go.k(key));
     },
     // A Go error value for a caught exception: null stays null; anything else gets an Error() method
     // (server errors also carry status and data, e.g. field validation errors)
@@ -400,6 +427,8 @@
   function applyAttr(el, name, val) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
     const lower = attrName.toLowerCase();
+    // Inline event-handler and srcdoc attributes run data as script/HTML: never set them from bindings.
+    if (lower.startsWith('on') || lower === 'srcdoc') return;
 
     if (attrName === 'html') {
       const next = val === null || val === undefined || val === false ? '' : go.strval(val);

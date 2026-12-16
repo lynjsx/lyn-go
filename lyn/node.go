@@ -306,7 +306,25 @@ func AttrHTML(name string, val any) string {
 	return b.String()
 }
 
+// validAttrName reports whether name is safe to emit as an HTML attribute name (no
+// whitespace, quotes, "=", "<", ">", "/" or control characters), so attribute names built
+// from data cannot inject further attributes.
+func validAttrName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if r <= 0x20 || r == 0x7f || r == '"' || r == '\'' || r == '=' || r == '<' || r == '>' || r == '/' || r == '`' {
+			return false
+		}
+	}
+	return true
+}
+
 func writeAttr(b *strings.Builder, name string, val any) {
+	if !validAttrName(name) {
+		return
+	}
 	if name == "className" {
 		name = "class"
 	} else if name == "htmlFor" {

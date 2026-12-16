@@ -397,6 +397,7 @@ func (c *ClientCompileContext) emitMultiAssign(n *cMultiAssign) (string, error) 
 		if err != nil {
 			return "", err
 		}
+		keyJS = c.safeMapKey(v.Key, keyJS)
 		objType := c.typeOf(v.Obj)
 		zero := c.inferMapZero(v.Obj)
 		if zero == "" {
@@ -592,6 +593,7 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		if !isLValue && strings.TrimPrefix(objType, "*") == "string" {
 			return fmt.Sprintf("__pe.go.byteAt(%s,%s)", obj, key), nil
 		}
+		key = c.safeMapKey(n.Key, key)
 		access := fmt.Sprintf("%s[%s]", obj, key)
 		if !isLValue {
 			zero := c.inferMapZero(n.Obj)
@@ -1042,4 +1044,23 @@ func (c *ClientCompileContext) inferMapZero(obj cNode) string {
 		return z
 	}
 	return ""
+}
+
+// safeMapKey routes a non-integer index key through __pe.go.k, which maps "__proto__",
+// "constructor" and "prototype" to inert keys so a map index such as m[k][k2] = v with
+// k = "__proto__" can never reach Object.prototype (prototype pollution). Integer keys
+// (slice/array indexes and numeric literals) are emitted unchanged.
+func (c *ClientCompileContext) safeMapKey(keyNode cNode, keyJS string) string {
+	if lit, ok := keyNode.(*cLit); ok && (lit.Kind == "num" || lit.Kind == "bool" || lit.Kind == "nil") {
+		return keyJS
+	}
+	if isIntType(c.typeOf(keyNode)) {
+		return keyJS
+	}
+	if lit, ok := keyNode.(*cLit); ok && lit.Kind == "str" {
+		if v, err := strconv.Unquote(lit.Raw); err == nil && v != "__proto__" && v != "constructor" && v != "prototype" {
+			return keyJS
+		}
+	}
+	return "__pe.go.k(" + keyJS + ")"
 }
