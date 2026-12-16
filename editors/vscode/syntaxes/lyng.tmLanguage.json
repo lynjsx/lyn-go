@@ -37,7 +37,7 @@
       ]
     },
     "lyn-directives": {
-      "match": "(//)(lyn:(?:route|service|auth|ratelimit|middleware))\\b(.*)$",
+      "match": "(//)(lyn:(?:route|service|auth|ratelimit|middleware|admin|permission))\\b(.*)$",
       "captures": {
         "1": { "name": "punctuation.definition.comment.go" },
         "2": { "name": "storage.modifier.directive.lyng" },
@@ -79,11 +79,19 @@
       }
     },
     "lyn-hooks": {
-      "match": "\\b(lyn)\\.(State|Context|Call|CallMethod|CallLazy|CallBody|CallHeaders|CallCredentials|Live|LiveChannel|TrackLiveReads|If|Map|MapIndexed|MapSlice|Filter|FindOr|Any|Count|Sum|SumSlice|SumBy|Keys|Values|FormatNumber|Float|Int|Str|Substr|Navigate|WithReload|WithReplace|WithShallow|WithTitle|PageTitle|PageHead|PageStatus|PageRedirect|PageNotFound|PageURL|PagePath|PageContext|PageCookie|Query|QueryInt|QueryBool|Request|ResponseWriter|Cookie|SetCookie|WithHTTP|UploadedFileFromContext|UploadedFilesFromContext|UploadedFileFromHeader|FakeUploadedFile|WithUploadedFiles|RawHTML|Text|Fragment|Element|NewRpcError|ZIndex|ZIndexNext|ZIndexCurrent|ZIndexRelease|ZIndexConfigure|ZIndexLayers|ZIndexStack|ZIndexCSSVars|ZIndexReset)\\b",
-      "captures": {
-        "1": { "name": "entity.name.namespace.go" },
-        "2": { "name": "support.function.builtin.lyng" }
-      }
+      "patterns": [
+        {
+          "match": "\\b(lyn)\\.(State|Context|Call|CallMethod|CallLazy|CallBody|CallHeaders|CallCredentials|Live|LiveChannel|TrackLiveReads|If|Map|MapIndexed|MapSlice|Filter|FindOr|Any|Count|Sum|SumSlice|SumBy|Keys|Values|FormatNumber|Float|Int|Str|Substr|Navigate|WithReload|WithReplace|WithShallow|WithTitle|PageTitle|PageHead|PageStatus|PageRedirect|PageNotFound|PageURL|PagePath|PageContext|PageCookie|Query|QueryInt|QueryBool|Request|ResponseWriter|Cookie|SetCookie|WithHTTP|UploadedFileFromContext|UploadedFilesFromContext|UploadedFileFromHeader|FakeUploadedFile|WithUploadedFiles|RawHTML|Text|Fragment|Element|NewRpcError|ZIndex|ZIndexNext|ZIndexCurrent|ZIndexRelease|ZIndexConfigure|ZIndexLayers|ZIndexStack|ZIndexCSSVars|ZIndexReset|IsAllowed|RegisterPermission|RequirePermission|RegisterAdmin)\\b",
+          "captures": {
+            "1": { "name": "entity.name.namespace.go" },
+            "2": { "name": "support.function.builtin.lyng" }
+          }
+        },
+        {
+          "match": "\\b(isAllowed|is_allowed)(?=\\s*\\()",
+          "name": "support.function.builtin.lyng"
+        }
+      ]
     },
     "go-keywords": {
       "patterns": [
@@ -330,6 +338,10 @@
         {
           "match": "\\b(on[A-Z][a-zA-Z0-9]*)\\b",
           "name": "entity.other.attribute-name.event.lyng"
+        },
+        {
+          "match": "\\b(permission)\\b(?=\\s*=)",
+          "name": "entity.other.attribute-name.permission.lyng"
         },
         {
           "match": "\\b([a-zA-Z_][a-zA-Z0-9_:-]*)\\b(?=\\s*=|\\s|/?>)",

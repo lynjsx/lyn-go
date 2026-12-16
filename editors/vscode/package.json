@@ -1,8 +1,8 @@
 {
   "name": "lyn-go-vscode",
   "displayName": "Lyn-Go",
-  "description": "Language support for Lyn-Go (.lyng) components: Go+JSX syntax highlighting, //lyn: directives (route, service, auth, ratelimit, middleware), live unsaved-buffer diagnostics with typo quick fixes, optional lyn lsp mode, go to definition, hover, component/prop autocomplete, auto-closing JSX tags, snippets, and dev server commands.",
-  "version": "0.2.0",
+  "description": "Language support for Lyn-Go (.lyng) components: Go+JSX syntax highlighting, //lyn: directives (route, admin, permission, service, auth, ratelimit, middleware), live unsaved-buffer diagnostics with typo quick fixes, lyn lsp mode, go to definition, hover, component/prop autocomplete, auto-closing JSX tags, snippets, Studio/Admin launchers, and dev server commands.",
+  "version": "0.3.0",
   "publisher": "lyn-framework",
   "license": "MIT",
   "galleryBanner": {
@@ -97,6 +97,11 @@
         "command": "lyng.openStudio",
         "title": "Lyn-Go: Open Lyn Studio",
         "icon": "$(dashboard)"
+      },
+      {
+        "command": "lyng.openAdmin",
+        "title": "Lyn-Go: Open Admin Console",
+        "icon": "$(shield)"
       }
     ],
     "menus": {

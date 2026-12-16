@@ -83,7 +83,11 @@ const LYN_BUILTINS = [
   { name: 'ZIndexCurrent', sig: 'ZIndexCurrent(layer ...string) int', doc: 'Returns the current highest active z-index in a layer (or its base value when empty).' },
   { name: 'ZIndexRelease', sig: 'ZIndexRelease(layer string, value int) bool', doc: 'Releases a previously allocated z-index from a layer stack.' },
   { name: 'ZIndexConfigure', sig: 'ZIndexConfigure(layers map[string]int, replace ...bool) error', doc: 'Merges or replaces configured z-index layers.' },
-  { name: 'ZIndexCSSVars', sig: 'ZIndexCSSVars(selector ...string) string', doc: 'Emits CSS custom properties (:root{--z-base:0;--z-modal:500;...}) for all configured z-index layers.' }
+  { name: 'ZIndexCSSVars', sig: 'ZIndexCSSVars(selector ...string) string', doc: 'Emits CSS custom properties (:root{--z-base:0;--z-modal:500;...}) for all configured z-index layers.' },
+  { name: 'IsAllowed', sig: 'IsAllowed(ctx context.Context, key string) bool', doc: 'Checks whether the current user holds the granular RBAC permission key.' },
+  { name: 'RegisterPermission', sig: 'RegisterPermission(key, label, group string)', doc: 'Registers a granular RBAC permission object visible in /_lyn/admin#rbac.' },
+  { name: 'RequirePermission', sig: 'RequirePermission(ctx context.Context, key string) error', doc: 'Returns 403 Forbidden if the active user lacks the granular RBAC permission key.' },
+  { name: 'RegisterAdmin', sig: 'RegisterAdmin(spec AdminSpec)', doc: 'Registers an endpoint or RPC panel in the Application Admin Console (/_lyn/admin).' }
 ];
 
 /**
@@ -529,6 +533,13 @@ function cmdOpenStudio() {
   vscode.env.openExternal(vscode.Uri.parse(`http://${host}:${port}/_lyn/studio`));
 }
 
+function cmdOpenAdmin() {
+  const cfg = vscode.workspace.getConfiguration('lyng');
+  const host = cfg.get('serve.host', '127.0.0.1');
+  const port = cfg.get('serve.port', 8080);
+  vscode.env.openExternal(vscode.Uri.parse(`http://${host}:${port}/_lyn/admin`));
+}
+
 // -----------------------------------------------------------------------------
 // Activation
 
@@ -706,11 +717,21 @@ function activate(context) {
         if (/\/\/lyn:[a-z]*$/.test(linePrefix)) {
           return [
             makeSnippet('route', 'route /${1:path}/{${2:param}}', 'Custom page or JSON endpoint route'),
+            makeSnippet('admin', 'admin group=${1:Dashboard} type=${2|table,stats,log,detail,chart,form,action,import,toggle|} title="${3:Overview}" order=${4:10}', 'Expose endpoint/RPC in /_lyn/admin'),
+            makeSnippet('permission', 'permission ${1:items.manage} label="${2:Manage Items}" group="${3:Items}"', 'Declare granular RBAC Permission Object'),
             makeSnippet('service', 'service ${1:billing}', 'Assign this RPC function to a named microservice'),
             makeSnippet('auth', 'auth ${1:ability}', 'Require authentication (and optional ability)'),
             makeSnippet('ratelimit', 'ratelimit ${1:60} ${2:60s}', 'Apply fixed-window rate limiting'),
             makeSnippet('middleware', 'middleware ${1:MiddlewareName}', 'Attach named route middleware')
           ];
+        }
+
+        // permission="..." RBAC attribute inside JSX tags
+        if (/\s+perm[A-Za-z]*$/.test(linePrefix)) {
+          const item = new vscode.CompletionItem('permission', vscode.CompletionItemKind.Property);
+          item.detail = 'Granular RBAC permission key';
+          item.insertText = new vscode.SnippetString('permission="${1:resource.action}"');
+          return [item];
         }
 
         // lyn.* helpers
@@ -774,7 +795,8 @@ function activate(context) {
     vscode.commands.registerCommand('lyng.build', cmdBuild),
     vscode.commands.registerCommand('lyng.check', () => cmdCheckOrList('check')),
     vscode.commands.registerCommand('lyng.list', () => cmdCheckOrList('list')),
-    vscode.commands.registerCommand('lyng.openStudio', cmdOpenStudio)
+    vscode.commands.registerCommand('lyng.openStudio', cmdOpenStudio),
+    vscode.commands.registerCommand('lyng.openAdmin', cmdOpenAdmin)
   );
 }
 

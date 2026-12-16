@@ -235,5 +235,26 @@
       "}"
     ],
     "description": "Declare a reusable local event handler closure inside a .lyng component"
+  },
+  "Lyn-Go Admin Panel": {
+    "prefix": "ladmin",
+    "body": [
+      "//lyn:route ${1|GET,POST|} /api/admin/${2:items}",
+      "//lyn:admin group=${3:Dashboard} type=${4|table,stats,log,detail,chart,form,action,import,toggle|} title=\"${5:Overview}\" order=${6:10}",
+      "func ${7:AdminItems}(${8}) (any, error) {",
+      "\t${0:return map[string]any{\"items\": []any{}}, nil}",
+      "}"
+    ],
+    "description": "Expose a typed endpoint or RPC in /_lyn/admin with //lyn:admin"
+  },
+  "Lyn-Go Permission Object": {
+    "prefix": "lperm",
+    "body": [
+      "//lyn:permission ${1:items.manage} label=\"${2:Manage Items}\" group=\"${3:Items}\"",
+      "func ${4:ManageItem}(${5}) (any, error) {",
+      "\t${0:return map[string]any{\"ok\": true}, nil}",
+      "}"
+    ],
+    "description": "Declare a granular RBAC permission object with //lyn:permission"
   }
 }
