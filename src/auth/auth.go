@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
@@ -78,7 +79,37 @@ type Manager struct {
 	// IdentitySource overrides the process-wide source installed with SetIdentitySource.
 	IdentitySource IdentitySource
 	gates          map[string]GateFunc
-	impersonated   *User // Dev-only global impersonation override (legacy Lyn Studio API)
+	impersonated   *User  // Dev-only global impersonation override (legacy Lyn Studio API)
+	fallbackSecret []byte // random per-process TokenSecret set by NewManager (refused in production)
+}
+
+// ErrWeakTokenSecret is returned by IssueToken/VerifyToken in production (lyn.IsProduction)
+// when TokenSecret was never configured or is shorter than lyn.MinSecretBytes.
+var ErrWeakTokenSecret = errors.New("auth: TokenSecret must be configured with at least 32 random bytes in production (e.g. from APP_KEY)")
+
+// PasswordRehasher is optionally implemented by a UserProvider. After a successful Attempt whose
+// stored hash NeedsRehash, the Manager calls UpdatePasswordHash with a fresh HashPassword result.
+type PasswordRehasher interface {
+	UpdatePasswordHash(userID, newHash string) error
+}
+
+// tokenKey returns the bearer-token signing key, refusing the per-process fallback or a short
+// key in production.
+func (m *Manager) tokenKey() ([]byte, error) {
+	key := m.TokenSecret
+	if lyn.IsProduction() && (len(key) < lyn.MinSecretBytes || (len(m.fallbackSecret) > 0 && bytes.Equal(key, m.fallbackSecret))) {
+		return nil, ErrWeakTokenSecret
+	}
+	if len(key) == 0 {
+		return nil, ErrWeakTokenSecret
+	}
+	return key, nil
+}
+
+func init() {
+	// //lyn:auth, //lyn:ratelimit and //lyn:middleware are enforced by auth.Default whenever an
+	// App or ServerRegistry has no explicit Enforcer (they never silently pass).
+	lyn.SetDefaultPolicyEnforcer(Default)
 }
 
 // Default is the package-level Auth Manager.
@@ -89,12 +120,13 @@ func NewManager(provider UserProvider) *Manager {
 	secret := make([]byte, 32)
 	_, _ = rand.Read(secret)
 	return &Manager{
-		Provider:    provider,
-		Sessions:    DefaultSessions,
-		RateLimiter: DefaultRateLimiter,
-		TokenSecret: secret,
-		Revocations: NewMemoryRevocationStore(),
-		gates:       make(map[string]GateFunc),
+		Provider:       provider,
+		Sessions:       DefaultSessions,
+		RateLimiter:    DefaultRateLimiter,
+		TokenSecret:    secret,
+		Revocations:    NewMemoryRevocationStore(),
+		gates:          make(map[string]GateFunc),
+		fallbackSecret: append([]byte(nil), secret...),
 	}
 }
 
@@ -270,6 +302,15 @@ func (m *Manager) Attempt(w http.ResponseWriter, r *http.Request, email, passwor
 	}
 	if !VerifyPassword(password, u.PasswordHash) {
 		return nil, lyn.NewRpcError("Invalid credentials", http.StatusUnauthorized)
+	}
+	if NeedsRehash(u.PasswordHash) {
+		if rh, ok := m.Provider.(PasswordRehasher); ok {
+			if h, err := HashPassword(password); err == nil {
+				if err := rh.UpdatePasswordHash(u.ID, h); err == nil {
+					u.PasswordHash = h
+				}
+			}
+		}
 	}
 	m.Login(w, r, u)
 	return u, nil
@@ -552,8 +593,12 @@ func (m *Manager) IssueToken(u *User, ttl time.Duration) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	key, err := m.tokenKey()
+	if err != nil {
+		return "", err
+	}
 	payload := base64.RawURLEncoding.EncodeToString(b)
-	return payload + "." + macToken(m.TokenSecret, tokenMACDomain, payload), nil
+	return payload + "." + macToken(key, tokenMACDomain, payload), nil
 }
 
 // VerifyToken validates signature, type, subject, expiry and revocation of a token issued by IssueToken.
@@ -562,7 +607,11 @@ func (m *Manager) VerifyToken(token string) (*TokenClaims, error) {
 	if !ok {
 		return nil, errors.New("malformed token")
 	}
-	expected := macToken(m.TokenSecret, tokenMACDomain, payload)
+	key, err := m.tokenKey()
+	if err != nil {
+		return nil, err
+	}
+	expected := macToken(key, tokenMACDomain, payload)
 	if subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) != 1 {
 		return nil, errors.New("invalid token signature")
 	}
@@ -591,12 +640,17 @@ func (m *Manager) VerifyToken(token string) (*TokenClaims, error) {
 
 // Enforce implements lyn.PolicyEnforcer (RateLimit -> Auth -> Named Middleware).
 func (m *Manager) Enforce(w http.ResponseWriter, r *http.Request, name string, authMeta *lyn.AuthMeta, rl *lyn.RateLimitMeta, mw []string) error {
-	if rl != nil && m.RateLimiter != nil {
+	if rl != nil {
+		limiter := m.RateLimiter
+		if limiter == nil {
+			// A declared //lyn:ratelimit never becomes a silent no-op.
+			limiter = DefaultRateLimiter
+		}
 		key := rl.Key
 		if key == "" {
 			key = name + ":" + ClientIP(r)
 		}
-		if err := m.RateLimiter.Hit(w, key, rl.Max, rl.DecaySeconds); err != nil {
+		if err := limiter.Hit(w, key, rl.Max, rl.DecaySeconds); err != nil {
 			return err
 		}
 	}

@@ -1253,6 +1253,9 @@ func (c *ClientCompileContext) emitBrowserAttrVal(a *JsxAttributeNode) (string, 
 			c.SiteCounter = sub.SiteCounter
 			return fmt.Sprintf("%s(__s,__p,%s)=>%s", prefix, jsName(evParam), body), nil
 		}
+		if isDataUnsafeAttr(a.Name) {
+			return "", NewError(c.Unit.File, c.Unit.Original, a.ExprOffset, dataUnsafeAttrMessage(a.Name))
+		}
 		return c.EmitRenderExpr(a.Value, a.ExprOffset)
 	}
 	return "null", nil

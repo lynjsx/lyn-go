@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // OAuthStateCookie is the name of the stateless HMAC-signed OAuth state/PKCE cookie.
@@ -229,18 +231,32 @@ func (m *OAuthManager) lookupLocked(provider string) (string, OAuthConfig, OAuth
 	return key, cfg, def, nil
 }
 
-func (m *OAuthManager) secretForLocked(cfg OAuthConfig) []byte {
+// ErrWeakStateSecret is returned in production (lyn.IsProduction) when the OAuth state cookie
+// would be signed with the per-process fallback secret or a key shorter than 32 bytes.
+var ErrWeakStateSecret = errors.New("oauth: configure SetStateSecret or APP_KEY (at least 32 bytes) in production")
+
+func (m *OAuthManager) secretForLocked(cfg OAuthConfig) ([]byte, error) {
+	prod := lyn.IsProduction()
 	if len(m.stateSecret) > 0 {
-		return m.stateSecret
+		if prod && len(m.stateSecret) < lyn.MinSecretBytes {
+			return nil, ErrWeakStateSecret
+		}
+		return m.stateSecret, nil
 	}
 	if envKey := os.Getenv("APP_KEY"); envKey != "" {
-		return []byte(envKey)
+		if prod && len(envKey) < lyn.MinSecretBytes {
+			return nil, ErrWeakStateSecret
+		}
+		return []byte(envKey), nil
 	}
 	if cfg.ClientSecret != "" {
 		sum := sha256.Sum256([]byte("lyn-oauth:" + cfg.ClientSecret))
-		return sum[:]
+		return sum[:], nil
 	}
-	return m.fallbackSecret
+	if prod {
+		return nil, ErrWeakStateSecret
+	}
+	return m.fallbackSecret, nil
 }
 
 // Authorization builds the provider authorization URL, cryptographic CSRF state, PKCE S256
@@ -252,8 +268,12 @@ func (m *OAuthManager) Authorization(provider string, scopes []string, extra map
 		m.mu.RUnlock()
 		return nil, err
 	}
-	secret := append([]byte(nil), m.secretForLocked(cfg)...)
+	key0, secErr := m.secretForLocked(cfg)
+	secret := append([]byte(nil), key0...)
 	m.mu.RUnlock()
+	if secErr != nil {
+		return nil, secErr
+	}
 
 	state := oauthRandB64(24)
 	verifier := oauthRandB64(32)
@@ -356,9 +376,13 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, w http.ResponseWriter
 		m.mu.RUnlock()
 		return nil, err
 	}
-	secret := append([]byte(nil), m.secretForLocked(cfg)...)
+	key0, secErr := m.secretForLocked(cfg)
+	secret := append([]byte(nil), key0...)
 	client := m.httpClient
 	m.mu.RUnlock()
+	if secErr != nil {
+		return nil, secErr
+	}
 
 	q := r.URL.Query()
 	if errCode := strings.TrimSpace(q.Get("error")); errCode != "" {

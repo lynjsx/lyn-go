@@ -80,7 +80,7 @@ func TestIsolatedWorkerRejectsUnsignedAndMisaddressedRPCs(t *testing.T) {
 		}
 		return tok
 	}
-	good := sign(Claims{Service: "gateway", Audience: "billing", Fn: "billing/refundAll", Hops: 1})
+	good := sign(Claims{Service: "gateway", Audience: "billing", Fn: "billing/refundAll", Hops: 1, BodySHA256: BodyHash([]byte(`{"fn":"billing/refundAll"}`))})
 	if rec := rpcPost(reg, `{"fn":"billing/refundAll"}`, good); rec.Code != http.StatusOK || refunds.Load() != 1 || appGuardCalls.Load() != 1 {
 		t.Fatalf("signed RPC rejected: %d %s", rec.Code, rec.Body.String())
 	}
@@ -102,7 +102,7 @@ func TestIsolatedWorkerRejectsUnsignedAndMisaddressedRPCs(t *testing.T) {
 		t.Fatalf("expected exactly one refund, got %d", refunds.Load())
 	}
 	// Signed fallback call addressed to this worker is forwarded.
-	fwd := sign(Claims{Service: "gateway", Audience: "billing", Fn: "reports/export", Hops: 1})
+	fwd := sign(Claims{Service: "gateway", Audience: "billing", Fn: "reports/export", Hops: 1, BodySHA256: BodyHash([]byte(`{"fn":"reports/export"}`))})
 	if rec := rpcPost(reg, `{"fn":"reports/export"}`, fwd); rec.Code != http.StatusOK || forwardedHits.Load() != 1 {
 		t.Fatalf("signed fallback call not forwarded: %d %s", rec.Code, rec.Body.String())
 	}

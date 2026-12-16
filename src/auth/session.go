@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Session represents a per-browser HTTP session with CSRF protection and flash data.
@@ -73,6 +75,10 @@ func (s *SessionStore) cookieSecure(r *http.Request, hint bool) bool {
 		return true
 	case SecureNever:
 		return false
+	}
+	if lyn.IsProduction() {
+		// TLS is usually terminated by a proxy in production: never send the session id in clear.
+		return true
 	}
 	if r != nil {
 		return isHTTPS(r)

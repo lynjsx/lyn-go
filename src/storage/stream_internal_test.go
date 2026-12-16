@@ -55,8 +55,8 @@ func TestLocalDiskPutStream(t *testing.T) {
 	if got, _ := d.Get(ctx, "a/b/big.bin"); !bytes.Equal(got, payload) {
 		t.Fatalf("stored %d bytes, want %d", len(got), len(payload))
 	}
-	if info, _ := os.Stat(filepath.Join(root, "a/b/big.bin")); info.Mode().Perm() != 0o644 {
-		t.Errorf("mode %v, want 0644", info.Mode().Perm())
+	if info, _ := os.Stat(filepath.Join(root, "a/b/big.bin")); info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, want 0600 (owner-only default)", info.Mode().Perm())
 	}
 	// size < 0 reads to EOF; size limits what is read
 	if err := d.PutStream(ctx, "eof.txt", strings.NewReader("hello"), -1); err != nil {

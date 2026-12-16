@@ -22,10 +22,10 @@ type LayoutFunc func(rc *RenderContext, children Node) Node
 
 // PageRoute maps a URL pattern to a page component and its nested layouts.
 type PageRoute struct {
-	Component  string                                                     `json:"component"`
-	SourceFile string                                                     `json:"sourceFile,omitempty"`
-	Pattern    string                                                     `json:"pattern"`
-	Params     []ParamMeta                                                `json:"params,omitempty"`
+	Component   string                                                     `json:"component"`
+	SourceFile  string                                                     `json:"sourceFile,omitempty"`
+	Pattern     string                                                     `json:"pattern"`
+	Params      []ParamMeta                                                `json:"params,omitempty"`
 	Layouts     []string                                                   `json:"layouts,omitempty"` // outermost -> innermost
 	Auth        *AuthMeta                                                  `json:"auth,omitempty"`
 	Permissions []PermissionMeta                                           `json:"permissions,omitempty"`
@@ -462,11 +462,9 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 		}
 	}
 
-	if opts.Enforcer != nil {
-		if err := opts.Enforcer.Enforce(w, r, ep.Name, ep.Auth, ep.RateLimit, ep.Middleware); err != nil {
-			writeEndpointError(w, err, debug)
-			return
-		}
+	if err := enforcePolicy(opts.Enforcer, w, r, ep.Name, ep.Auth, ep.RateLimit, ep.Middleware); err != nil {
+		writeEndpointError(w, err, debug)
+		return
 	}
 	if len(ep.Permissions) > 0 {
 		if err := EnforcePermissions(w, r, ep.Name, ep.Permissions); err != nil {

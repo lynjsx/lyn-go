@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	runtimedebug "runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -49,24 +50,24 @@ type ErrorPageHook func(w http.ResponseWriter, r *http.Request, recovered any)
 
 // App is the complete net/http.Handler for a Lyn Go web application.
 type App struct {
-	Config     ProjectConfig
-	BaseDir    string
-	Routes     *RouteTable
-	Server     *ServerRegistry
-	Components *ComponentRegistry
-	Contexts   *ContextRegistry
-	Enforcer   PolicyEnforcer
-	SPA        bool
-	Hot        bool
-	Debug      bool
+	Config      ProjectConfig
+	BaseDir     string
+	Routes      *RouteTable
+	Server      *ServerRegistry
+	Components  *ComponentRegistry
+	Contexts    *ContextRegistry
+	Enforcer    PolicyEnforcer
+	SPA         bool
+	Hot         bool
+	Debug       bool
 	NonceFunc   func(r *http.Request) string
 	Studio      http.Handler
 	Admin       http.Handler
 	AdminPrefix string
 	HMR         http.Handler
-	Broadcast  http.Handler
-	Live       http.Handler
-	OnRequest  ProfilerHook
+	Broadcast   http.Handler
+	Live        http.Handler
+	OnRequest   ProfilerHook
 	// OnPanic renders a rich error page for recovered panics. It is only invoked
 	// when the App runs in Debug or Hot mode; in production a plain generic 500
 	// (HTML or JSON depending on Accept) is written and the panic value is never shown.
@@ -86,7 +87,14 @@ type App struct {
 	// Same-origin requests and requests carrying an Authorization header are always
 	// allowed. Use "*" to disable the endpoint cross-site check entirely.
 	TrustedOrigins []string
-	middlewares    []Middleware
+	// SecurityHeaders overrides DefaultSecurityHeaders (X-Content-Type-Options, X-Frame-Options,
+	// Referrer-Policy, Cross-Origin-Opener-Policy) and may add more. An empty value removes a
+	// default. Headers already set by middleware or handlers always win.
+	SecurityHeaders map[string]string
+	// AllowedRedirectHosts lists extra hosts that lyn.PageRedirect may send users to. Redirects
+	// to any other absolute or scheme-relative URL are refused with 400 (open-redirect defence).
+	AllowedRedirectHosts []string
+	middlewares          []Middleware
 }
 
 // NewApp creates a new App backed by the global Default* registries.
@@ -98,7 +106,9 @@ func NewApp() *App {
 		Contexts:   DefaultContexts,
 		SPA:        true,
 	}
-	if os.Getenv("LYN_HOT") == "1" {
+	if os.Getenv("LYN_HOT") == "1" && IsProduction() {
+		log.Printf("lyn: LYN_HOT=1 ignored because LYN_ENV/APP_ENV is production")
+	} else if os.Getenv("LYN_HOT") == "1" {
 		app.Hot = true
 		app.Debug = true
 		app.Server.Debug = true
@@ -144,6 +154,18 @@ func (a *App) SetHot(hot bool) *App {
 	return a
 }
 
+// debugOutput reports whether error messages may be sent to clients: only in Debug mode,
+// and never when IsProduction().
+func (a *App) debugOutput() bool {
+	return a.Debug && !IsProduction()
+}
+
+// devPages reports whether dev pages (OnPanic, Server-Timing) are enabled: Debug or Hot
+// mode, and never when IsProduction().
+func (a *App) devPages() bool {
+	return (a.Debug || a.Hot) && !IsProduction()
+}
+
 // ServeHTTP dispatches all Lyn HTTP routes through the middleware pipeline.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var handler http.Handler = http.HandlerFunc(a.dispatch)
@@ -155,15 +177,32 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
+	if !sr.wroteHeader {
+		sr.wroteHeader = true
+		sanitizeHeaders(sr.ResponseWriter.Header())
+	}
 	sr.status = code
 	sr.ResponseWriter.WriteHeader(code)
 }
 
+func (sr *statusRecorder) Write(b []byte) (int, error) {
+	if !sr.wroteHeader {
+		sr.wroteHeader = true
+		sanitizeHeaders(sr.ResponseWriter.Header())
+	}
+	return sr.ResponseWriter.Write(b)
+}
+
 func (sr *statusRecorder) Flush() {
+	if !sr.wroteHeader {
+		sr.wroteHeader = true
+		sanitizeHeaders(sr.ResponseWriter.Header())
+	}
 	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -185,6 +224,8 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	r = r.WithContext(WithHTTP(r.Context(), sr, r))
 	kind := "page"
+	debug := a.debugOutput()
+	applySecurityHeaders(sr.Header(), a.SecurityHeaders)
 
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -203,10 +244,12 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 			if rec == http.ErrAbortHandler {
 				panic(rec)
 			}
-			if a.OnPanic != nil && (a.Debug || a.Hot) {
+			if a.OnPanic != nil && a.devPages() {
 				a.OnPanic(sr, r, rec)
 				return
 			}
+			// Details stay server-side: the client only gets a generic 500.
+			log.Printf("lyn: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, rec, runtimedebug.Stack())
 			writeGenericServerError(sr, r)
 			return
 		}
@@ -327,7 +370,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 			sr.WriteHeader(http.StatusNoContent)
 			return
 		}
-		writeEndpointError(sr, NewRpcError("Method not allowed", http.StatusMethodNotAllowed), a.Debug)
+		writeEndpointError(sr, NewRpcError("Method not allowed", http.StatusMethodNotAllowed), debug)
 		return
 	}
 
@@ -338,9 +381,9 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if matched && a.Enforcer != nil {
-		if err := a.Enforcer.Enforce(sr, r, route.Component, route.Auth, route.RateLimit, route.Middleware); err != nil {
-			status, msg := errorStatusAndMessage(err, a.Debug)
+	if matched {
+		if err := enforcePolicy(a.Enforcer, sr, r, route.Component, route.Auth, route.RateLimit, route.Middleware); err != nil {
+			status, msg := errorStatusAndMessage(err, debug)
 			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
 				http.Redirect(sr, r, route.Auth.Redirect, http.StatusFound)
 				return
@@ -349,13 +392,13 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 				writeHTMLError(sr, status, msg)
 				return
 			}
-			writeEndpointError(sr, err, a.Debug)
+			writeEndpointError(sr, err, debug)
 			return
 		}
 	}
 	if matched && len(route.Permissions) > 0 {
 		if err := EnforcePermissions(sr, r, route.Component, route.Permissions); err != nil {
-			status, msg := errorStatusAndMessage(err, a.Debug)
+			status, msg := errorStatusAndMessage(err, debug)
 			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
 				http.Redirect(sr, r, route.Auth.Redirect, http.StatusFound)
 				return
@@ -364,7 +407,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 				writeHTMLError(sr, status, msg)
 				return
 			}
-			writeEndpointError(sr, err, a.Debug)
+			writeEndpointError(sr, err, debug)
 			return
 		}
 	}
@@ -375,15 +418,24 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		nonce = a.NonceFunc(r)
 	}
 	renderStart := time.Now()
-	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot, a.Debug, nonce)
+	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot && !IsProduction(), debug, nonce)
 	if redirURL != "" {
+		if !SafeRedirectTarget(redirURL, r.Host, a.AllowedRedirectHosts) {
+			log.Printf("lyn: refused redirect from %s to %q (add the host to App.AllowedRedirectHosts)", r.URL.Path, redirURL)
+			if acceptsHTML(r.Header.Get("Accept")) {
+				writeHTMLError(sr, http.StatusBadRequest, errUnsafeRedirect)
+				return
+			}
+			writeEndpointError(sr, NewRpcError(errUnsafeRedirect, http.StatusBadRequest), debug)
+			return
+		}
 		http.Redirect(sr, r, redirURL, status)
 		return
 	}
 
 	sr.Header().Set("Content-Type", "text/html; charset=utf-8")
 	sr.Header().Set("Vary", "X-Lyn-Navigate")
-	if a.Hot || a.Debug {
+	if a.devPages() {
 		durMs := float64(time.Since(renderStart).Microseconds()) / 1000.0
 		sr.Header().Set("Server-Timing", fmt.Sprintf("lyn-render;dur=%.2f", durMs))
 	}
@@ -453,7 +505,7 @@ func writeGenericServerError(w http.ResponseWriter, r *http.Request) {
 func (a *App) endpointOptions() EndpointOptions {
 	opts := EndpointOptions{
 		Enforcer:          a.Enforcer,
-		Debug:             a.Debug,
+		Debug:             a.debugOutput(),
 		MaxUploadBytes:    a.MaxUploadBytes,
 		UploadMemoryLimit: a.UploadMemoryLimit,
 		TrustedOrigins:    a.TrustedOrigins,
@@ -520,7 +572,11 @@ func (a *App) servePublicFile(w http.ResponseWriter, r *http.Request) bool {
 	if !filepath.IsAbs(pub) && a.BaseDir != "" {
 		pub = filepath.Join(a.BaseDir, pub)
 	}
-	cleaned := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
+	rel := strings.TrimPrefix(r.URL.Path, "/")
+	if !publicPathAllowed(rel) {
+		return false
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(rel))
 	if cleaned == "." || strings.HasPrefix(cleaned, "..") {
 		return false
 	}
@@ -529,8 +585,52 @@ func (a *App) servePublicFile(w http.ResponseWriter, r *http.Request) bool {
 	if err != nil || info.IsDir() {
 		return false
 	}
+	if !withinRealRoot(pub, full) {
+		return false
+	}
 	http.ServeFile(w, r, full)
 	return true
+}
+
+// publicPathAllowed rejects request paths that could reach outside public/ or expose hidden
+// files: backslashes, NUL, "." / ".." segments and dotfiles (".env", ".git/...") except
+// the standard /.well-known/ directory.
+func publicPathAllowed(rel string) bool {
+	if strings.ContainsAny(rel, "\\\x00") {
+		return false
+	}
+	for i, seg := range strings.Split(rel, "/") {
+		if seg == "" {
+			continue
+		}
+		if seg == "." || seg == ".." {
+			return false
+		}
+		if strings.HasPrefix(seg, ".") && !(i == 0 && seg == ".well-known") {
+			return false
+		}
+	}
+	return true
+}
+
+// withinRealRoot reports whether full, after resolving symlinks, is still inside root
+// (also resolved), so a symlink in public/ cannot expose files elsewhere on disk.
+func withinRealRoot(root, full string) bool {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	realFull, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return false
+	}
+	if realAbsRoot, err := filepath.Abs(realRoot); err == nil {
+		realRoot = realAbsRoot
+	}
+	if realAbsFull, err := filepath.Abs(realFull); err == nil {
+		realFull = realAbsFull
+	}
+	return strings.HasPrefix(realFull, realRoot+string(filepath.Separator))
 }
 
 // ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or ":8080").

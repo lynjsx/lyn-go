@@ -15,3 +15,29 @@ coverage.html
 .env
 .env.*
 !.env.example
+
+# Keys, certificates and other secrets
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+secrets/
+storage/app/
+storage/framework/
+storage/*.key
+
+# Local databases
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Coverage output
+coverage/
+*.coverprofile
+cover.out
+coverage.out

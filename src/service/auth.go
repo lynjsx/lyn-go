@@ -1,12 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -27,14 +31,70 @@ const (
 
 // Claims holds the verified payload of a short-lived HMAC-SHA256 service-to-service Bearer token.
 type Claims struct {
-	Service   string         `json:"svc"`           // calling service
-	Audience  string         `json:"aud,omitempty"` // target service (checked by workers that know their name)
-	Fn        string         `json:"fn,omitempty"`  // RPC function the token was minted for
-	Hops      int            `json:"hop,omitempty"` // signed mesh hop count (tamper-evident X-Lyn-Hops)
-	User      *ForwardedUser `json:"usr,omitempty"` // end user on whose behalf the call is made
-	IssuedAt  int64          `json:"iat"`
-	ExpiresAt int64          `json:"exp"`
-	Extra     map[string]any `json:"extra,omitempty"`
+	Service  string         `json:"svc"`           // calling service
+	Audience string         `json:"aud,omitempty"` // target service (checked by workers that know their name)
+	Fn       string         `json:"fn,omitempty"`  // RPC function the token was minted for
+	Hops     int            `json:"hop,omitempty"` // signed mesh hop count (tamper-evident X-Lyn-Hops)
+	User     *ForwardedUser `json:"usr,omitempty"` // end user on whose behalf the call is made
+	// Nonce is a random token id (filled by SignClaims) used by replay protection.
+	Nonce string `json:"jti,omitempty"`
+	// BodySHA256 binds the token to an exact request body (see BodyHash). When present,
+	// VerifyRequestWith rejects a request whose body hashes differently.
+	BodySHA256 string         `json:"bsh,omitempty"`
+	IssuedAt   int64          `json:"iat"`
+	ExpiresAt  int64          `json:"exp"`
+	Extra      map[string]any `json:"extra,omitempty"`
+}
+
+// BodyHash returns the value for Claims.BodySHA256: base64url(SHA-256(body)).
+func BodyHash(body []byte) string {
+	sum := sha256.Sum256(body)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// maxClockSkew is how far in the future a token's iat may be.
+const maxClockSkew = 60 * time.Second
+
+// ErrWeakServiceKey is returned in production (lyn.IsProduction) when the service secret is
+// shorter than lyn.MinSecretBytes.
+var ErrWeakServiceKey = errors.New("service: INTERNAL_SERVICE_KEY must be at least 32 bytes in production")
+
+func checkKeyStrength(key string) error {
+	if lyn.IsProduction() && len(key) < lyn.MinSecretBytes {
+		return ErrWeakServiceKey
+	}
+	return nil
+}
+
+// replayCache remembers token nonces until they expire, so a captured token cannot be
+// replayed while still valid (bounded; when full of live entries new tokens are refused).
+type replayCache struct {
+	mu    sync.Mutex
+	seen  map[string]int64
+	limit int
+}
+
+var nonceCache = &replayCache{seen: make(map[string]int64), limit: 200_000}
+
+// remember records nonce (valid until exp) and reports false if it was already seen.
+func (c *replayCache) remember(nonce string, exp, now int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if until, ok := c.seen[nonce]; ok && until >= now {
+		return false
+	}
+	if len(c.seen) >= c.limit {
+		for k, until := range c.seen {
+			if until < now {
+				delete(c.seen, k)
+			}
+		}
+		if len(c.seen) >= c.limit {
+			return false
+		}
+	}
+	c.seen[nonce] = exp
+	return true
 }
 
 // ForwardedUser is the end-user identity a gateway forwards inside a signed service token.
@@ -194,9 +254,16 @@ func SignToken(serviceName, secret string, ttl time.Duration, extra ...map[strin
 // SignClaims signs c (filling IssuedAt/ExpiresAt from ttl, default 60s) into a service token.
 // Set Audience (and optionally Fn) so receiving workers can reject tokens minted for another target.
 func SignClaims(c Claims, secret string, ttl time.Duration) (string, error) {
+	return signClaimsAt(c, secret, ttl, time.Now())
+}
+
+func signClaimsAt(c Claims, secret string, ttl time.Duration, at time.Time) (string, error) {
 	key := resolveSecret(secret)
 	if key == "" {
 		return "", errors.New("service: missing secret (pass secret or set INTERNAL_SERVICE_KEY)")
+	}
+	if err := checkKeyStrength(key); err != nil {
+		return "", err
 	}
 	c.Service = strings.TrimSpace(c.Service)
 	if c.Service == "" {
@@ -205,9 +272,14 @@ func SignClaims(c Claims, secret string, ttl time.Duration) (string, error) {
 	if ttl <= 0 {
 		ttl = 60 * time.Second
 	}
-	now := time.Now().Unix()
+	now := at.Unix()
 	c.IssuedAt = now
 	c.ExpiresAt = now + int64(ttl.Seconds())
+	if c.Nonce == "" {
+		var nb [16]byte
+		_, _ = rand.Read(nb[:])
+		c.Nonce = hex.EncodeToString(nb[:])
+	}
 	payload, err := json.Marshal(c)
 	if err != nil {
 		return "", err
@@ -224,6 +296,9 @@ func VerifyToken(token, secret string) (*Claims, error) {
 	key := resolveSecret(secret)
 	if key == "" {
 		return nil, errors.New("service: missing secret")
+	}
+	if err := checkKeyStrength(key); err != nil {
+		return nil, err
 	}
 	enc, sig, ok := strings.Cut(strings.TrimSpace(token), ".")
 	if !ok || enc == "" || sig == "" {
@@ -243,8 +318,12 @@ func VerifyToken(token, secret string) (*Claims, error) {
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, errors.New("service: invalid token JSON")
 	}
-	if c.Service == "" || time.Now().Unix() > c.ExpiresAt {
+	now := time.Now().Unix()
+	if c.Service == "" || now > c.ExpiresAt {
 		return nil, errors.New("service: token expired or missing svc")
+	}
+	if c.IssuedAt > now+int64(maxClockSkew.Seconds()) {
+		return nil, errors.New("service: token issued in the future")
 	}
 	return &c, nil
 }
@@ -259,6 +338,13 @@ type VerifyOptions struct {
 	Fn string
 	// MaxHops, when > 0, rejects tokens whose signed hop count exceeds it.
 	MaxHops int
+	// Body is the request body to check against Claims.BodySHA256. When nil and the token
+	// carries a body hash, the body is read from r (and restored).
+	Body []byte
+	// RequireBodyHash rejects tokens without a BodySHA256 claim.
+	RequireBodyHash bool
+	// RejectReplay accepts each token nonce only once (tokens without a nonce are refused).
+	RejectReplay bool
 }
 
 // VerifyRequest extracts and verifies the Bearer service token on r, optionally restricting allowedServices.
@@ -291,6 +377,28 @@ func VerifyRequestWith(r *http.Request, secret string, opts VerifyOptions) (*Cla
 	}
 	if opts.MaxHops > 0 && c.Hops > opts.MaxHops {
 		return nil, lyn.NewRpcError("Microservice forwarding loop detected", http.StatusLoopDetected)
+	}
+	if c.BodySHA256 != "" || opts.RequireBodyHash {
+		body := opts.Body
+		if body == nil {
+			body = lyn.RPCRequestBody(r)
+		}
+		if body == nil && r.Body != nil {
+			b, err := io.ReadAll(io.LimitReader(r.Body, lyn.DefaultMaxRPCBodyBytes+1))
+			if err != nil {
+				return nil, lyn.NewRpcError("Invalid service request body", http.StatusBadRequest)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			body = b
+		}
+		if c.BodySHA256 == "" || !hmac.Equal([]byte(c.BodySHA256), []byte(BodyHash(body))) {
+			return nil, lyn.NewRpcError("Service token does not match the request body", http.StatusUnauthorized)
+		}
+	}
+	if opts.RejectReplay {
+		if c.Nonce == "" || !nonceCache.remember(c.Service+"/"+c.Nonce, c.ExpiresAt, time.Now().Unix()) {
+			return nil, lyn.NewRpcError("Service token was already used", http.StatusUnauthorized)
+		}
 	}
 	return c, nil
 }

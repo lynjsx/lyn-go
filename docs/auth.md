@@ -34,8 +34,10 @@ use `auth.SetIdentitySource` (see [Reference](#reference)) instead of passwords.
 
 ## How a request is checked
 
-1. You set `app.Enforcer = auth.Default` once in `main.go`. Without it, the `//lyn:auth`,
-   `//lyn:ratelimit` and `//lyn:middleware` lines in your `.lyng` files **do nothing**.
+1. You set `app.Enforcer = auth.Default` once in `main.go`. If you forget, Lyn falls back to
+   `auth.Default` whenever the `auth` package is linked in, and if no enforcer exists at all,
+   pages, RPCs and endpoints that carry `//lyn:auth`, `//lyn:ratelimit` or `//lyn:middleware`
+   are refused with a 500 instead of running unprotected.
 2. For every page, [server function (RPC)](glossary.md#server-function-rpc) and `//lyn:route`
    [endpoint](glossary.md#endpoint) that has directives, Lyn runs, in this order:
    rate limit → sign-in and ability check → named middleware. The first failure stops the request.
@@ -1188,7 +1190,7 @@ The RPC name is `<module path>/<package dir>.<Function>`. Run `lyn list` to see 
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Guests can open a `//lyn:auth` page, or it crashes with a nil pointer | `app.Enforcer` is not set, so directives are ignored | Add `app.Enforcer = auth.Default` in `main.go`. Also check `u == nil` in pages that use the user. |
+| A `//lyn:auth` page answers 500 "Access policy is not configured", or crashes with a nil pointer | No `PolicyEnforcer` is set and the `auth` package is not linked in | Add `app.Enforcer = auth.Default` in `main.go`. Also check `u == nil` in pages that use the user. |
 | A directive has no effect | A blank line between the comment and `func`, or a typo such as `// lyn:auth` | Put `//lyn:...` (no space after `//`) in the comment block directly above `func`. |
 | Sign-in always says "Invalid credentials" | Passwords were saved in plain text, or with another hash format | Save `auth.HashPassword(pw)` in `PasswordHash`. `VerifyPassword` only accepts `pbkdf2$sha256$...` hashes. |
 | `Attempt` returns "auth provider not configured" | `auth.Default.Provider` is nil | Set `auth.Default.Provider` to your user store before the app starts. |

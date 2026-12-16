@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
@@ -173,29 +174,43 @@ func (r *Repo[T]) filterFillable(attrs map[string]any) (map[string]any, error) {
 	if pk == "" {
 		pk = "id"
 	}
+	// Column names are compared trimmed and case-folded: SQL identifiers are case-insensitive
+	// on most databases, so "IS_ADMIN" must not slip past Guarded: ["is_admin"].
 	guarded := make(map[string]bool, len(r.Guarded)+1)
 	for _, g := range r.Guarded {
-		if g == "*" {
+		if strings.TrimSpace(g) == "*" {
 			return map[string]any{}, nil
 		}
-		guarded[g] = true
+		guarded[normalizeColumn(g)] = true
 	}
-	guarded[pk] = true
-	var allowed map[string]bool
+	guarded[normalizeColumn(pk)] = true
+	var allowed map[string]string
 	if len(r.Fillable) > 0 {
-		allowed = make(map[string]bool, len(r.Fillable))
+		allowed = make(map[string]string, len(r.Fillable))
 		for _, f := range r.Fillable {
-			allowed[f] = true
+			allowed[normalizeColumn(f)] = strings.TrimSpace(f)
 		}
 	}
 	out := make(map[string]any, len(attrs))
 	for k, v := range attrs {
-		if guarded[k] || (allowed != nil && !allowed[k]) {
+		nk := normalizeColumn(k)
+		if guarded[nk] {
 			continue
+		}
+		if allowed != nil {
+			canon, ok := allowed[nk]
+			if !ok {
+				continue
+			}
+			k = canon // always write the declared column name
 		}
 		out[k] = v
 	}
 	return out, nil
+}
+
+func normalizeColumn(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 func (r *Repo[T]) decodeRow(row map[string]any, dst *T) error {

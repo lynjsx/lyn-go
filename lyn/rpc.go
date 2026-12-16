@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -226,6 +227,18 @@ type rpcEnvelope struct {
 	Batch []rpcCallPayload `json:"batch"`
 }
 
+type rpcBodyCtxKey struct{}
+
+// RPCRequestBody returns the raw JSON body of the /_lyn/rpc request r (nil outside RPC
+// dispatch). Guards use it to check signatures that cover the request body.
+func RPCRequestBody(r *http.Request) []byte {
+	if r == nil {
+		return nil
+	}
+	b, _ := r.Context().Value(rpcBodyCtxKey{}).([]byte)
+	return b
+}
+
 // HandleHTTP serves POST /_lyn/rpc (single and batched server function invocations).
 func (s *ServerRegistry) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handleHTTP(w, r, s.Enforcer)
@@ -280,6 +293,8 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		writeRPCError(w, http.StatusBadRequest, "Invalid JSON payload", nil)
 		return
 	}
+	// Guards (e.g. the service-mesh worker guard) can verify a signature over the exact body.
+	r = r.WithContext(context.WithValue(r.Context(), rpcBodyCtxKey{}, body))
 
 	if env.Batch != nil {
 		if len(env.Batch) == 0 || len(env.Batch) > MaxBatchCalls {
@@ -352,10 +367,8 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 
 	// Enforcer runs for local functions and for Fallback-forwarded (service mesh)
 	// calls alike; forwarded calls have no local directives, so meta is empty.
-	if enforcer != nil {
-		if err := enforcer.Enforce(w, r, fnName, meta.Auth, meta.RateLimit, meta.Middleware); err != nil {
-			return nil, s.mapError(fnName, err)
-		}
+	if err := enforcePolicy(enforcer, w, r, fnName, meta.Auth, meta.RateLimit, meta.Middleware); err != nil {
+		return nil, s.mapError(fnName, err)
 	}
 	if ok && len(meta.Permissions) > 0 {
 		if err := EnforcePermissions(w, r, fnName, meta.Permissions); err != nil {
@@ -402,7 +415,9 @@ func endpointCrossSiteError(r *http.Request, trusted []string) string {
 	default:
 		return ""
 	}
-	if r.Header.Get("Authorization") != "" {
+	// Bearer/API-key schemes are never attached by browsers on their own; Basic credentials
+	// are (cached by the browser), so they get the same cross-site checks as cookies.
+	if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" && !strings.HasPrefix(strings.ToLower(authz), "basic ") {
 		return ""
 	}
 	origin := r.Header.Get("Origin")
@@ -470,9 +485,10 @@ func (s *ServerRegistry) mapError(fnName string, err error) *RpcError {
 			return mapped
 		}
 	}
-	if s.Debug {
+	if s.Debug && !IsProduction() {
 		return NewRpcError(fmt.Sprintf("%s() failed: %v", fnName, err), http.StatusInternalServerError)
 	}
+	log.Printf("lyn: server function %s() failed: %v", fnName, err)
 	return NewRpcError(fmt.Sprintf("Server function %s() failed", fnName), http.StatusInternalServerError)
 }
 
