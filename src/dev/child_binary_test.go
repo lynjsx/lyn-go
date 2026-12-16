@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,4 +38,16 @@ func TestStartAppProcessNamesAMissingOrNonExecutableBinary(t *testing.T) {
 			t.Errorf("%s: took %v to fail (waited for the port instead of failing to start)", bin, d)
 		}
 	}
+}
+
+// listenLocal reserves a loopback port for a Serve in a test. The listener goes to Serve
+// (ServeOptions.Listener), so no other process can take the port between picking and binding it.
+func listenLocal(t *testing.T) (net.Listener, int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() }) // Serve closes it too; a second Close is harmless
+	return ln, ln.Addr().(*net.TCPAddr).Port
 }

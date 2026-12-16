@@ -63,15 +63,12 @@ func main() {
 	stale := filepath.Join(cache, "lyn-dev-app-12345")
 	_ = os.WriteFile(stale, []byte("old"), 0o755)
 
-	port, err := pickFreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln, port := listenLocal(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- Serve(ctx, ServeOptions{Target: dir, Host: "127.0.0.1", Port: port, Hot: true})
+		errCh <- Serve(ctx, ServeOptions{Target: dir, Listener: ln, Hot: true})
 	}()
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 

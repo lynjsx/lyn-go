@@ -102,20 +102,16 @@ func TestDevServerServeHotReloadAndErrors(t *testing.T) {
 
 	// 4. Full Serve lifecycle with Hot: true — initial build, proxy, HMR, CSS reload, code hot reload, compile error reload, clean shutdown
 	dir := makeMinimalBuildableApp(t)
-	port, err := pickFreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln, port := listenLocal(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- Serve(ctx, ServeOptions{
-			Target: dir,
-			Host:   "127.0.0.1",
-			Port:   port,
-			Hot:    true,
+			Target:   dir,
+			Listener: ln,
+			Hot:      true,
 		})
 	}()
 
@@ -263,14 +259,11 @@ func Counter() lyn.Node {
 	}
 
 	// Serve in single-file mode with immediate cancel after listening (build fails due to no go.mod in staged dir -> shows build error page)
-	port, err := pickFreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
+	singleLn, port := listenLocal(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- Serve(ctx, ServeOptions{Target: singleFile, Host: "127.0.0.1", Port: port, Hot: false})
+		errCh <- Serve(ctx, ServeOptions{Target: singleFile, Listener: singleLn, Hot: false})
 	}()
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	sawBuildErr := false
@@ -438,19 +431,16 @@ func TestBuildSplitEnvAndSplitDevServer(t *testing.T) {
 
 	// 2. Serve with Service: "billing" passes LYN_SERVICE=billing
 	splitDir := makeSplitBuildableApp(t)
-	svcPort, err := pickFreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
+	svcLn, svcPort := listenLocal(t)
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	errCh1 := make(chan error, 1)
 	go func() {
 		errCh1 <- Serve(ctx1, ServeOptions{
-			Target:  splitDir,
-			Host:    "127.0.0.1",
-			Port:    svcPort,
-			Hot:     false,
-			Service: "billing",
+			Target:   splitDir,
+			Host:     "127.0.0.1",
+			Listener: svcLn,
+			Hot:      false,
+			Service:  "billing",
 		})
 	}()
 	svcURL := fmt.Sprintf("http://127.0.0.1:%d/", svcPort)
@@ -477,17 +467,14 @@ func TestBuildSplitEnvAndSplitDevServer(t *testing.T) {
 	}
 
 	// 3. Serve with Split: true, Replicas: 2 spawns isolated billing replicas and routes gateway RPC
-	gwPort, err := pickFreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
+	gwLn, gwPort := listenLocal(t)
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	errCh2 := make(chan error, 1)
 	go func() {
 		errCh2 <- Serve(ctx2, ServeOptions{
 			Target:   splitDir,
 			Host:     "127.0.0.1",
-			Port:     gwPort,
+			Listener: gwLn,
 			Hot:      false,
 			Split:    true,
 			Replicas: 2,
@@ -539,19 +526,16 @@ func TestBuildSplitEnvAndSplitDevServer(t *testing.T) {
 
 	// 4. Serve with Split: true when app has NO //lyn:service functions falls back cleanly to single-process mode
 	plainDir := makeMinimalBuildableApp(t)
-	plainPort, err := pickFreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
+	plainLn, plainPort := listenLocal(t)
 	ctx3, cancel3 := context.WithCancel(context.Background())
 	errCh3 := make(chan error, 1)
 	go func() {
 		errCh3 <- Serve(ctx3, ServeOptions{
-			Target: plainDir,
-			Host:   "127.0.0.1",
-			Port:   plainPort,
-			Hot:    false,
-			Split:  true,
+			Target:   plainDir,
+			Host:     "127.0.0.1",
+			Listener: plainLn,
+			Hot:      false,
+			Split:    true,
 		})
 	}()
 	plainURL := fmt.Sprintf("http://127.0.0.1:%d/", plainPort)
@@ -581,7 +565,7 @@ func TestBuildSplitEnvAndSplitDevServer(t *testing.T) {
 	if _, err := startAppProcess(filepath.Join(t.TempDir(), "no-such-bin"), t.TempDir(), "127.0.0.1:1", nil, 50*time.Millisecond); err == nil {
 		t.Fatal("expected start error for missing binary")
 	}
-	if _, err := startSplitWorkers(filepath.Join(t.TempDir(), "no-such-bin"), t.TempDir(), specs[:1], 50*time.Millisecond); err == nil {
+	if _, _, err := startSplitWorkers(filepath.Join(t.TempDir(), "no-such-bin"), t.TempDir(), specs[:1], 50*time.Millisecond); err == nil {
 		t.Fatal("expected split worker start error")
 	}
 	// Existing executable that exits immediately without listening on TCP -> waitForTCP timeout

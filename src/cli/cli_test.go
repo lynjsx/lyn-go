@@ -448,40 +448,56 @@ func TestRunServeFlagsErrorAndSignalShutdown(t *testing.T) {
 		t.Fatalf("expected exit 1 for nonexistent serve target, got %d", code)
 	}
 
-	// Clean shutdown via SIGTERM on a real free port
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-
-	// Empty dir fails build quickly (serving error page), still starts HTTP server immediately
-	serveDir := t.TempDir()
-	done := make(chan int, 1)
-	go func() {
-		var sOut, sErr bytes.Buffer
-		done <- Run([]string{
-			"serve",
-			serveDir,
-			"--host=127.0.0.1",
-			fmt.Sprintf("--port=%d", port),
-			"--no-hot",
-		}, &sOut, &sErr)
-	}()
-
-	// Poll until dev server HTTP endpoint is listening
-	url := fmt.Sprintf("http://127.0.0.1:%d/_lyn/hmr", port)
-	deadline := time.Now().Add(5 * time.Second)
+	// Clean shutdown via SIGTERM on a real free port. `lyn serve --port` can only be given a port
+	// number, which another process may bind between picking and serving: then serve exits at once
+	// with the listen error, and the test tries another port.
+	serveDir := t.TempDir() // empty: the build fails quickly (error page), the HTTP server still starts
+	var done chan int
 	ready := false
-	for time.Now().Before(deadline) {
-		resp, err := http.Get(url)
-		if err == nil {
-			_ = resp.Body.Close()
-			ready = true
-			break
+	for attempt := 0; attempt < 3 && !ready; attempt++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(25 * time.Millisecond)
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+
+		done = make(chan int, 1)
+		go func() {
+			var sOut, sErr bytes.Buffer
+			done <- Run([]string{
+				"serve",
+				serveDir,
+				"--host=127.0.0.1",
+				fmt.Sprintf("--port=%d", port),
+				"--no-hot",
+			}, &sOut, &sErr)
+		}()
+
+		// Poll until the dev server answers on its HMR endpoint
+		url := fmt.Sprintf("http://127.0.0.1:%d/_lyn/hmr", port)
+		deadline := time.Now().Add(5 * time.Second)
+		exitedEarly := false
+	poll:
+		for time.Now().Before(deadline) {
+			select {
+			case code := <-done:
+				t.Logf("serve on port %d exited with %d before listening (port taken?); retrying", port, code)
+				exitedEarly = true
+				break poll
+			default:
+			}
+			resp, err := http.Get(url)
+			if err == nil {
+				_ = resp.Body.Close()
+				ready = true
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !exitedEarly {
+			break // still running but not answering: no point in another port
+		}
 	}
 	if !ready {
 		t.Fatal("dev server did not start listening in time")
