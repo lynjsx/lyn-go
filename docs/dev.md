@@ -114,4 +114,6 @@ dlv exec /tmp/app-debug
 
 For tests, use `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/ui.test ./ui` and `dlv exec /tmp/ui.test -- -test.run TestName`. In VS Code (Go extension), add `"buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json"` to the launch configuration. Breakpoints in `.lyng` files need the `debug.allowBreakpointsEverywhere` setting.
 
+Coverage works the same way: `lyn test -coverprofile=cover.out ./...` then `lyn cover -func=cover.out` or `lyn cover -html=cover.out -o cover.html` reports `.lyng` files and lines (see the USERGUIDE testing section; plain `go test -cover` with an overlay fails because Go's cover tool does not read overlays).
+
 Browser code has its own source maps: with `app.Debug` set (as under `lyn serve`), pages ship readable component JS with an inline source map to the `.lyng` lines, and a `debugger` statement in a handler stops in the browser's DevTools.

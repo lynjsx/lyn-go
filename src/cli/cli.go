@@ -477,6 +477,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	case "tool":
 		return runTool(rest, os.Stdin, stdout)
+	case "test":
+		return runGoTest(rest, stdout, stderr)
+	case "cover":
+		return runCover(rest, stdout, stderr)
+	case "toolexec":
+		return runToolexec(rest, stdout, stderr)
 
 	default:
 		fmt.Fprintf(stderr, "Unknown command %q\n\n", cmd)
@@ -815,6 +821,9 @@ Usage:
   lyn list [target] [--json]                  List pages, JSON endpoints, components, and RPCs
   lyn compile <file.lyng|dir> [--out-go=] [--out-js=] Compile .lyng source to Go + JS
   lyn build [target] [--out=<bin>]            Compile .lyng files and build a single Go binary
+  lyn test [go test flags] [packages]         Compile, then go test with the overlay (-cover and -coverprofile work)
+  lyn cover -func=<profile> | -html=<profile> [-o file.html]
+                                              Coverage report by function or as HTML, with .lyng files and lines
   lyn clear [target]                          Remove .lyn-cache and any generated artifacts
   lyn queue:status [--json]                   Show queue depth, delayed, failed, and progress counts
   lyn queue:failed [--json]                   List dead-lettered failed queue jobs

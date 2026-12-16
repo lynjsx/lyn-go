@@ -14,7 +14,11 @@ lyn check --format=json
 lyn compile .
 
 # 3. Compile and run Go tests against the generated .lyng overlay
-go test -overlay=.lyn-cache/overlay.json ./...
+lyn test ./...    # = go test -overlay=.lyn-cache/overlay.json ./... after compiling
+
+# Coverage (plain `go test -cover -overlay=...` fails: Go's cover tool ignores overlays)
+lyn test -coverpkg=./... -coverprofile=cover.out ./...
+lyn cover -func=cover.out    # or: lyn cover -html=cover.out -o cover.html (.lyng files and lines)
 
 # Optional: inspect routes/RPCs, split service topology, or verify full single-binary build
 lyn list --json

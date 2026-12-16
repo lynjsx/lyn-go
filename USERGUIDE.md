@@ -1524,9 +1524,17 @@ func TestAppFlows(t *testing.T) {
 
 **Run tests against compiled `.lyng` files:**
 ```bash
-lyn compile .
-go test -race -overlay=.lyn-cache/overlay.json ./...
+lyn test -race ./...    # same as: lyn compile . && go test -overlay=.lyn-cache/overlay.json -race ./...
 ```
+
+**Coverage, with `.lyng` files and lines:**
+```bash
+lyn test -coverpkg=./... -coverprofile=cover.out ./...
+lyn cover -func=cover.out              # per function: ui/components/Cart.lyng:12:  AddItem  87.5%
+lyn cover -html=cover.out -o cover.html
+```
+
+`lyn test` passes any `go test` flag through. Plain `go test -cover -overlay=...` fails, because Go's cover tool does not read build overlays (it reports `open .../ui/x_lyn.go: no such file or directory`). `lyn test` adds `-toolexec="lyn toolexec"`, which hands the cover tool the generated files in `.lyn-cache/gen/`; add that flag yourself when you run `go test` directly. Use `lyn cover` rather than `go tool cover`: the profile names `.lyng` files with lines of the generated code, and `lyn cover` translates them back to `.lyng` lines.
 
 ---
 
@@ -1578,6 +1586,7 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | List all pages, APIs, RPCs | `lyn list` (`--json`) |
 | Compile `.lyng` to `.lyn-cache/` | `lyn compile .` |
 | Build standalone single binary | `lyn build --out=./dist/app` |
+| Run tests / coverage | `lyn test ./...`, `lyn test -coverprofile=cover.out ./...`, `lyn cover -func=cover.out`, `lyn cover -html=cover.out -o cover.html` |
 | Run & inspect queues | `lyn queue:status`, `lyn queue:failed`, `lyn queue:retry --all`, `lyn queue:work --queue=default,emails --stop-when-empty` |
 | Run & inspect cron schedules | `lyn schedule:list`, `lyn schedule:run`, `lyn schedule:work` |
 | Scaffold a page/island/backend file | `lyn make pages/About --island`, `lyn make:model Order`, `lyn make:migration create_orders`, `lyn make:job SendEmail`, `lyn make:workflow Checkout`, `lyn make:mail Welcome` |
@@ -1593,7 +1602,8 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | Using `className` or `onChange` on text `<input>` | Use standard HTML `class="..."` and `onInput={(e) => x = e.target.value}` for live typing (`onChange` is for `<select>` / checkboxes). |
 | Calling `lyn.State()` inside `if`, `for`, or helper funcs | Declare `x := lyn.State(init)` and `c := lyn.Context(key, init)` **only at the top level** of a component function. |
 | Mutating state during render (`count++` outside handler) | Only mutate state variables inside event handlers (`onClick`, `onInput`, `onSubmit`, etc.). |
-| Running `go test ./...` without `-overlay` | Always run `lyn compile .` then `go test -overlay=.lyn-cache/overlay.json ./...`. |
+| Running `go test ./...` without `-overlay` | Run `lyn test ./...` (it compiles, then runs `go test` with the overlay), or `lyn compile .` then `go test -overlay=.lyn-cache/overlay.json ./...`. |
+| `go test -cover` fails with `open .../ui/x_lyn.go: no such file or directory` | Use `lyn test -cover ./...` (or add `-toolexec="lyn toolexec"`), and `lyn cover -func=` / `-html=` for reports. |
 | Building a list with `rows := lyn.Map(...)`, using it more than once, then changing the slice before the markup | `rows := lyn.Map(...)` used once as `{rows}` works like the inline form; otherwise write `{lyn.Map(items, ...)}` inline in the JSX, where items that use the loop variable in a handler or in reactive text become a reactive block automatically. |
 | Reading `err` after a server call in a handler | Use Go's two-value form: `res, err := Save(x)` then `if err != nil { msg = err.Error() }` (`err.status` and `err.data` carry the HTTP status and 422 field errors). |
 | Expecting `href={user.Website}` to accept any URL | `javascript:`, `vbscript:` and `data:` URLs render as `about:invalid#lyn-unsafe-url`; use `lyn.TrustedURL(...)` only for URLs you control. |

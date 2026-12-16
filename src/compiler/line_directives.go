@@ -253,3 +253,34 @@ func RelocateLineDirectives(code, srcPath, genPath string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// FuncSpan is a function or method of a `.lyng` file, in `.lyng` lines (for coverage reports).
+type FuncSpan struct {
+	Name      string
+	StartLine int
+	EndLine   int
+}
+
+// LyngFuncs parses a `.lyng` file and returns its functions and methods with their `.lyng` lines.
+func LyngFuncs(file, src string) ([]FuncSpan, error) {
+	unit, err := ParseUnit(file, "", src)
+	if unit == nil || unit.AST == nil {
+		if err == nil {
+			err = fmt.Errorf("cannot parse %s", file)
+		}
+		return nil, err
+	}
+	var out []FuncSpan
+	for _, d := range unit.AST.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		out = append(out, FuncSpan{
+			Name:      fd.Name.Name,
+			StartLine: unit.lyngLine(unit.Fset.Position(fd.Pos()).Offset),
+			EndLine:   unit.lyngLine(unit.Fset.Position(fd.End()).Offset),
+		})
+	}
+	return out, nil
+}
