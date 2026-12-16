@@ -1,0 +1,19 @@
+package pages
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func NotFound() lyn.Node {
+	lyn.PageTitle("Not Found — ShiftGrid")
+	return (
+		<div class="sg-page">
+			<section class="sg-panel sg-empty-box">
+				<div class="sg-eyebrow">404</div>
+				<h1 class="sg-title">Page Not Found</h1>
+				<p class="sg-sub">The requested ShiftGrid schedule view does not exist.</p>
+				<div style="margin-top:16px;">
+					<a class="sg-btn sg-btn-primary" href="/">Return to Weekly Schedule</a>
+				</div>
+			</section>
+		</div>
+	)
+}

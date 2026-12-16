@@ -1,0 +1,401 @@
+package pages
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"taskboard/store"
+	"taskboard/ui/components"
+)
+
+// Server RPC functions (automatically exposed via typed POST /_lyn/rpc)
+
+func CreateTask(title, priority, assignee string) store.TaskResult {
+	return store.Create(title, priority, assignee)
+}
+
+func MoveTask(id int, column string) store.TaskResult {
+	return store.Move(id, column)
+}
+
+func DeleteTask(id int) store.TaskResult {
+	return store.Delete(id)
+}
+
+func ResetBoard() []store.Task {
+	return store.Reset()
+}
+
+// Pure Go helpers compiled identically for SSR and browser reactivity
+
+type ColumnDef struct {
+	Key   string
+	Label string
+	Hint  string
+}
+
+func prevColumn(col string) string {
+	if col == "doing" {
+		return "todo"
+	}
+	if col == "done" {
+		return "doing"
+	}
+	return ""
+}
+
+func nextColumn(col string) string {
+	if col == "todo" {
+		return "doing"
+	}
+	if col == "doing" {
+		return "done"
+	}
+	return ""
+}
+
+func priorityLabel(p string) string {
+	if p == "high" {
+		return "High"
+	}
+	if p == "low" {
+		return "Low"
+	}
+	return "Medium"
+}
+
+func initialsOf(name string) string {
+	parts := strings.Fields(strings.TrimSpace(name))
+	if len(parts) == 0 {
+		return "UN"
+	}
+	if len(parts) == 1 {
+		w := strings.ToUpper(parts[0])
+		if len(w) >= 2 {
+			return w[:2]
+		}
+		return w
+	}
+	return strings.ToUpper(parts[0][:1] + parts[len(parts)-1][:1])
+}
+
+func Index() lyn.Node {
+	qPrio := strings.ToLower(strings.TrimSpace(lyn.Query("priority", "all")))
+	if qPrio != "high" && qPrio != "medium" && qPrio != "low" {
+		qPrio = "all"
+	}
+
+	tasks := lyn.State(store.List())
+	cols := lyn.State([]ColumnDef{
+		{Key: "todo", Label: "To Do", Hint: "Queued for engineering"},
+		{Key: "doing", Label: "In Progress", Hint: "Actively being built"},
+		{Key: "done", Label: "Done", Hint: "Verified & shipped"},
+	})
+	draft := lyn.State("")
+	priority := lyn.State("medium")
+	assignee := lyn.State("Elena Vance")
+	filter := lyn.State(qPrio)
+	draggingID := lyn.State(0)
+	overCol := lyn.State("")
+	errMsg := lyn.State("")
+	busy := lyn.State(false)
+
+	openCount := lyn.Count(tasks, func(t store.Task) bool { return t.Column != "done" })
+	doneCount := lyn.Count(tasks, func(t store.Task) bool { return t.Column == "done" })
+	totalCount := len(tasks)
+	visible := lyn.Filter(tasks, func(t store.Task) bool {
+		return filter == "all" || t.Priority == filter
+	})
+
+	lyn.PageTitle(fmt.Sprintf("Go TaskBoard (%d open)", openCount))
+
+	setFilter := func(next string) {
+		filter = next
+		if next == "all" {
+			lyn.Navigate("/", lyn.WithShallow())
+		} else {
+			lyn.Navigate("/?priority="+next, lyn.WithShallow())
+		}
+	}
+
+	return (
+		<div class="tb-page">
+			<section class="tb-hero">
+				<div class="tb-hero-copy">
+					<div class="tb-eyebrow">Zero-JS Drag-and-Drop Kanban</div>
+					<h1 class="tb-title">Engineering Sprint Board</h1>
+					<p class="tb-sub">
+						Drag cards across columns or use quick arrows. Every mutation executes a typed Go RPC over <code>POST /_lyn/rpc</code>.
+					</p>
+				</div>
+				<div class="tb-stats">
+					<div class="tb-stat-card">
+						<span class="tb-stat-label">Open Tasks</span>
+						<span class="tb-stat-val tb-stat-accent" data-testid="open-count">{openCount}</span>
+					</div>
+					<div class="tb-stat-card">
+						<span class="tb-stat-label">Completed</span>
+						<span class="tb-stat-val tb-stat-ok">{doneCount}</span>
+					</div>
+					<div class="tb-stat-card">
+						<span class="tb-stat-label">Total</span>
+						<span class="tb-stat-val">{totalCount}</span>
+					</div>
+				</div>
+			</section>
+
+			<section class="tb-toolbar">
+				<form
+					class="tb-add-form"
+					onSubmit={(e) => {
+						e.preventDefault()
+						if busy {
+							return
+						}
+						errMsg = ""
+						busy = true
+						res := CreateTask(draft, priority, assignee)
+						busy = false
+						if res.OK {
+							tasks = res.Tasks
+							draft = ""
+						} else {
+							errMsg = res.Error
+						}
+					}}
+				>
+					<input
+						class="tb-input tb-input-title"
+						type="text"
+						value={draft}
+						onInput={(e) => draft = e.target.value}
+						placeholder="Add a new Go task..."
+						aria-label="Task title"
+					/>
+					<select
+						class="tb-select"
+						value={priority}
+						onChange={(e) => priority = e.target.value}
+						aria-label="Task priority"
+					>
+						<option value="high">High Priority</option>
+						<option value="medium">Medium Priority</option>
+						<option value="low">Low Priority</option>
+					</select>
+					<input
+						class="tb-input tb-input-assignee"
+						type="text"
+						value={assignee}
+						onInput={(e) => assignee = e.target.value}
+						placeholder="Assignee"
+						aria-label="Task assignee"
+					/>
+					<button
+						type="submit"
+						class="tb-btn tb-btn-primary"
+						disabled={strings.TrimSpace(draft) == "" || busy}
+					>
+						<components.IconPlus />
+						<span>Add Task</span>
+					</button>
+				</form>
+
+				<div class="tb-toolbar-right">
+					<div class="tb-filters" role="group" aria-label="Filter by priority">
+						<button type="button" class={filter == "all" ? "tb-pill active" : "tb-pill"} onClick={() => setFilter("all")}>All</button>
+						<button type="button" class={filter == "high" ? "tb-pill active" : "tb-pill"} onClick={() => setFilter("high")}>High</button>
+						<button type="button" class={filter == "medium" ? "tb-pill active" : "tb-pill"} onClick={() => setFilter("medium")}>Medium</button>
+						<button type="button" class={filter == "low" ? "tb-pill active" : "tb-pill"} onClick={() => setFilter("low")}>Low</button>
+					</div>
+
+					<button
+						type="button"
+						class="tb-btn tb-btn-ghost"
+						title="Reset demo tasks"
+						disabled={busy}
+						onClick={() => {
+							busy = true
+							errMsg = ""
+							tasks = ResetBoard()
+							busy = false
+						}}
+					>
+						<components.IconRotateCcw />
+						<span>Reset</span>
+					</button>
+				</div>
+			</section>
+
+			{errMsg != "" ? <div class="tb-alert-err" role="alert">{errMsg}</div> : nil}
+
+			<section class="tb-board" aria-label="Kanban columns">
+				{lyn.Map(cols, func(col ColumnDef) lyn.Node {
+					colTasks := lyn.Filter(visible, func(t store.Task) bool { return t.Column == col.Key })
+					return (
+						<div
+							key={col.Key}
+							data-col={col.Key}
+							class={overCol == col.Key ? "tb-col tb-col-" + col.Key + " drop-active" : "tb-col tb-col-" + col.Key}
+							onDragOver={(e) => {
+								e.preventDefault()
+								if e.dataTransfer {
+									e.dataTransfer.dropEffect = "move"
+								}
+								if overCol != col.Key {
+									overCol = col.Key
+								}
+							}}
+							onDragLeave={(e) => {
+								if overCol == col.Key && (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) {
+									overCol = ""
+								}
+							}}
+							onDrop={(e) => {
+								e.preventDefault()
+								overCol = ""
+								tid := draggingID
+								if tid <= 0 && e.dataTransfer {
+									tid = lyn.Int(e.dataTransfer.getData("text/plain"))
+								}
+								draggingID = 0
+								if tid > 0 {
+									res := MoveTask(tid, col.Key)
+									if res.OK {
+										tasks = res.Tasks
+									} else {
+										errMsg = res.Error
+									}
+								}
+							}}
+						>
+							<div class="tb-col-head">
+								<div class="tb-col-title-group">
+									<span class={"tb-col-dot tb-dot-" + col.Key}></span>
+									<div>
+										<div class="tb-col-name">{col.Label}</div>
+										<div class="tb-col-hint">{col.Hint}</div>
+									</div>
+								</div>
+								<span class="tb-col-count">{len(colTasks)}</span>
+							</div>
+
+							<div class="tb-col-body">
+								{len(colTasks) == 0 ? (
+									<div class="tb-empty">Drop a task here or add one above</div>
+								) : nil}
+								{lyn.Map(colTasks, func(t store.Task) lyn.Node {
+										pCol := prevColumn(t.Column)
+										nCol := nextColumn(t.Column)
+										return (
+											<article
+												key={t.ID}
+												data-task-id={t.ID}
+												class={draggingID == t.ID ? "tb-card dragging" : "tb-card"}
+												draggable="true"
+												onDragStart={(e) => {
+													draggingID = t.ID
+													if e.dataTransfer {
+														e.dataTransfer.effectAllowed = "move"
+														e.dataTransfer.setData("text/plain", lyn.Str(t.ID))
+													}
+												}}
+												onDragEnd={() => {
+													draggingID = 0
+													overCol = ""
+												}}
+											>
+												<div class="tb-card-top">
+													<span class={"tb-prio tb-prio-" + t.Priority}>{priorityLabel(t.Priority)}</span>
+													<div class="tb-card-id-grip">
+														<span class="tb-card-id">#{t.ID}</span>
+														<span class="tb-grip" title="Drag card">
+															<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+																<circle cx="9" cy="6" r="1" />
+																<circle cx="9" cy="12" r="1" />
+																<circle cx="9" cy="18" r="1" />
+																<circle cx="15" cy="6" r="1" />
+																<circle cx="15" cy="12" r="1" />
+																<circle cx="15" cy="18" r="1" />
+															</svg>
+														</span>
+													</div>
+												</div>
+
+												<div class="tb-card-title">{t.Title}</div>
+
+												<div class="tb-card-foot">
+													<div class="tb-assignee">
+														<span class="tb-avatar">{initialsOf(t.Assignee)}</span>
+														<span class="tb-assignee-name">{t.Assignee}</span>
+													</div>
+
+													<div class="tb-card-actions">
+														{pCol != "" ? (
+															<button
+																type="button"
+																class="tb-icon-btn"
+																title="Move back"
+																aria-label="Move task back"
+																onClick={() => {
+																	res := MoveTask(t.ID, pCol)
+																	if res.OK {
+																		tasks = res.Tasks
+																	}
+																}}
+															>
+																<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+																	<path d="m15 18-6-6 6-6" />
+																</svg>
+															</button>
+														) : nil}
+														{nCol != "" ? (
+															<button
+																type="button"
+																class="tb-icon-btn tb-icon-advance"
+																title="Advance column"
+																aria-label="Advance task to next column"
+																onClick={() => {
+																	res := MoveTask(t.ID, nCol)
+																	if res.OK {
+																		tasks = res.Tasks
+																	}
+																}}
+															>
+																<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+																	<path d="m9 18 6-6-6-6" />
+																</svg>
+															</button>
+														) : nil}
+														<button
+															type="button"
+															class="tb-icon-btn tb-icon-del"
+															title="Delete task"
+															aria-label="Delete task"
+															onClick={() => {
+																res := DeleteTask(t.ID)
+																if res.OK {
+																	tasks = res.Tasks
+																}
+															}}
+														>
+															<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+																<path d="M3 6h18" />
+																<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+																<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+															</svg>
+														</button>
+													</div>
+												</div>
+											</article>
+										)
+									})}
+							</div>
+						</div>
+					)
+				})}
+			</section>
+		</div>
+	)
+}

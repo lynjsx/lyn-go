@@ -1,0 +1,344 @@
+package pages
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"roster/store"
+)
+
+// Server RPC functions for shift swap & time-off approvals
+
+func DecideRequestRPC(reqID int, decision, role string) store.RequestResult {
+	return store.DecideRequest(reqID, decision, role)
+}
+
+func SubmitSwapRPC(shiftID, targetStaffID int, reason, role string) store.RequestResult {
+	return store.SubmitSwapRequest(shiftID, targetStaffID, reason, role)
+}
+
+func SubmitTimeOffRPC(leaveType, dates, reason, role string) store.RequestResult {
+	return store.SubmitTimeOffRequest(leaveType, dates, reason, role)
+}
+
+func Requests() lyn.Node {
+	qTab := strings.ToLower(strings.TrimSpace(lyn.Query("tab", "pending")))
+	if qTab != "pending" && qTab != "swap" && qTab != "pto" && qTab != "all" {
+		qTab = "pending"
+	}
+
+	initial := store.GetRequests()
+	defaultShiftID := 0
+	if len(initial.Shifts) > 0 {
+		defaultShiftID = initial.Shifts[0].ID
+	}
+
+	snap := lyn.State(initial)
+	activeTab := lyn.State(qTab)
+	busy := lyn.State(false)
+
+	// Submit swap form state
+	swapShiftID := lyn.State(defaultShiftID)
+	swapTargetID := lyn.State(0)
+	swapReason := lyn.State("")
+	swapErr := lyn.State("")
+
+	// Submit time-off form state
+	ptoType := lyn.State("PTO")
+	ptoDates := lyn.State("Fri Dec 18 - Sat Dec 19")
+	ptoReason := lyn.State("")
+	ptoErr := lyn.State("")
+
+	// Shared layout contexts
+	role := lyn.Context("role", "manager")
+	pendingCount := lyn.Context("pendingCount", initial.PendingCount)
+	toast := lyn.Context("toast", "")
+
+	canApprove := role == "manager" || role == "charge"
+
+	visible := lyn.Filter(snap.Requests, func(r store.ApprovalRequest) bool {
+		if activeTab == "all" {
+			return true
+		}
+		if activeTab == "pending" {
+			return r.Status == "pending"
+		}
+		return r.Kind == activeTab
+	})
+
+	lyn.PageTitle(fmt.Sprintf("Swaps & Approvals (%d pending) — ShiftGrid", snap.PendingCount))
+
+	setTab := func(next string) {
+		activeTab = next
+		if next == "pending" {
+			lyn.Navigate("/requests", lyn.WithShallow())
+		} else {
+			lyn.Navigate("/requests?tab="+next, lyn.WithShallow())
+		}
+	}
+
+	return (
+		<div class="sg-page">
+			<header class="sg-page-head">
+				<div>
+					<div class="sg-eyebrow">Clinical Workforce Governance</div>
+					<h1 class="sg-title">Shift Swaps &amp; Time-Off Approvals</h1>
+					<p class="sg-sub">
+						<strong data-testid="pending-count">{snap.PendingCount}</strong> pending request(s) awaiting review ({snap.PendingSwaps} swap, {snap.PendingPTO} time-off).
+					</p>
+				</div>
+
+				<div class="sg-seg" role="tablist" aria-label="Filter requests">
+					<button type="button" class={activeTab == "pending" ? "sg-seg-btn active" : "sg-seg-btn"} onClick={() => setTab("pending")}>
+						Pending ({snap.PendingCount})
+					</button>
+					<button type="button" class={activeTab == "swap" ? "sg-seg-btn active" : "sg-seg-btn"} onClick={() => setTab("swap")}>
+						Shift Swaps
+					</button>
+					<button type="button" class={activeTab == "pto" ? "sg-seg-btn active" : "sg-seg-btn"} onClick={() => setTab("pto")}>
+						Time Off
+					</button>
+					<button type="button" class={activeTab == "all" ? "sg-seg-btn active" : "sg-seg-btn"} onClick={() => setTab("all")}>
+						All ({len(snap.Requests)})
+					</button>
+				</div>
+			</header>
+
+			{!canApprove ? (
+				<div class="sg-alert sg-alert-info">
+					Viewing as <strong>Staff</strong>. Switch to <strong>Operations Manager</strong> or <strong>Charge Nurse</strong> in the sidebar to approve or reject pending requests.
+				</div>
+			) : nil}
+
+			<section class="sg-panel">
+				<div class="sg-panel-head">
+					<h2>Approval Queue ({len(visible)})</h2>
+				</div>
+
+				{len(visible) == 0 ? (
+					<div class="sg-empty">No requests match the selected filter.</div>
+				) : (
+					<div class="sg-req-grid">
+						{lyn.Map(visible, func(req store.ApprovalRequest) lyn.Node {
+							return (
+								<article key={req.ID} data-req-id={req.ID} class="sg-req-card">
+									<div class="sg-row-between">
+										<div class="sg-req-title-row">
+											<span class="sg-dot" style={"background:" + req.DeptColor}></span>
+											<strong>{req.RequesterName}</strong>
+											{req.Kind == "swap" ? (
+												<span class="sg-muted">to {req.TargetName}</span>
+											) : (
+												<span class="sg-pill sg-pill-subtle">{req.TargetName}</span>
+											)}
+										</div>
+										<div class="sg-row-gap">
+											<span class="sg-pill sg-pill-subtle">{req.Kind == "swap" ? "SHIFT SWAP" : "TIME OFF"}</span>
+											<span class={"sg-pill sg-pill-" + req.Status}>{strings.ToUpper(req.Status)}</span>
+										</div>
+									</div>
+
+									<div class="sg-req-summary">
+										<span>{req.Department}</span>
+										<span>·</span>
+										<span>{req.Summary}</span>
+									</div>
+
+									<p class="sg-req-reason">{req.Reason}</p>
+
+									{req.Status == "pending" && canApprove ? (
+										<div class="sg-row-gap">
+											<button
+												type="button"
+												class="sg-btn sg-btn-sm sg-btn-ok"
+												disabled={busy}
+												onClick={() => {
+													busy = true
+													res := DecideRequestRPC(req.ID, "approved", role)
+													busy = false
+													if res.OK {
+														snap = res.Snapshot
+														pendingCount = res.Snapshot.PendingCount
+														toast = res.Message
+													} else {
+														toast = res.Error
+													}
+												}}
+											>
+												<svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+													<path d="M20 6 9 17l-5-5" />
+												</svg>
+												<span>{req.Kind == "swap" ? "Approve & Reassign" : "Approve"}</span>
+											</button>
+											<button
+												type="button"
+												class="sg-btn sg-btn-sm sg-btn-danger"
+												disabled={busy}
+												onClick={() => {
+													busy = true
+													res := DecideRequestRPC(req.ID, "rejected", role)
+													busy = false
+													if res.OK {
+														snap = res.Snapshot
+														pendingCount = res.Snapshot.PendingCount
+														toast = res.Message
+													} else {
+														toast = res.Error
+													}
+												}}
+											>
+												<svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+													<path d="M18 6 6 18" />
+													<path d="m6 6 12 12" />
+												</svg>
+												<span>Reject</span>
+											</button>
+										</div>
+									) : (
+										req.ReviewedBy != "" ? (
+											<div class="sg-small sg-muted">Reviewed by {req.ReviewedBy}</div>
+										) : (
+											<div class="sg-small sg-muted">Awaiting manager or charge nurse decision</div>
+										)
+									)}
+								</article>
+							)
+						})}
+					</div>
+				)}
+			</section>
+
+			<div class="sg-two-col">
+				<section class="sg-panel">
+					<h2>Submit Shift Swap Request</h2>
+					<form
+						class="sg-stack"
+						onSubmit={(e) => {
+							e.preventDefault()
+							if busy {
+								return
+							}
+							busy = true
+							swapErr = ""
+							res := SubmitSwapRPC(swapShiftID, swapTargetID, swapReason, role)
+							busy = false
+							if res.OK {
+								snap = res.Snapshot
+								pendingCount = res.Snapshot.PendingCount
+								swapReason = ""
+								toast = res.Message
+							} else {
+								swapErr = res.Error
+							}
+						}}
+					>
+						<label class="sg-field">
+							<span>Assigned Shift</span>
+							<select value={lyn.Str(swapShiftID)} onChange={(e) => swapShiftID = lyn.Int(e.target.value)}>
+								{lyn.Map(snap.Shifts, func(sh store.Shift) lyn.Node {
+									return (
+										<option key={sh.ID} value={lyn.Str(sh.ID)}>
+											{sh.StaffName} · {strings.ToUpper(sh.Day)} {sh.StartTime}–{sh.EndTime} ({sh.Department})
+										</option>
+									)
+								})}
+							</select>
+						</label>
+
+						<label class="sg-field">
+							<span>Proposed Replacement</span>
+							<select value={lyn.Str(swapTargetID)} onChange={(e) => swapTargetID = lyn.Int(e.target.value)}>
+								<option value="0">Release to Open Shift Pool</option>
+								{lyn.Map(snap.Staff, func(st store.StaffMember) lyn.Node {
+									return (
+										<option key={st.ID} value={lyn.Str(st.ID)}>
+											{st.Name} ({st.Department} · {st.WeeklyHours}h)
+										</option>
+									)
+								})}
+							</select>
+						</label>
+
+						<label class="sg-field">
+							<span>Reason</span>
+							<input
+								type="text"
+								value={swapReason}
+								onInput={(e) => swapReason = e.target.value}
+								placeholder="e.g. Overtime mitigation or clinical rotation handover"
+							/>
+						</label>
+
+						{swapErr != "" ? <div class="sg-alert sg-alert-danger">{swapErr}</div> : nil}
+
+						<button type="submit" class="sg-btn sg-btn-primary" disabled={busy || strings.TrimSpace(swapReason) == ""}>
+							Submit Swap Request
+						</button>
+					</form>
+				</section>
+
+				<section class="sg-panel">
+					<h2>Submit Time-Off Request</h2>
+					<form
+						class="sg-stack"
+						onSubmit={(e) => {
+							e.preventDefault()
+							if busy {
+								return
+							}
+							busy = true
+							ptoErr = ""
+							res := SubmitTimeOffRPC(ptoType, ptoDates, ptoReason, role)
+							busy = false
+							if res.OK {
+								snap = res.Snapshot
+								pendingCount = res.Snapshot.PendingCount
+								ptoReason = ""
+								toast = res.Message
+							} else {
+								ptoErr = res.Error
+							}
+						}}
+					>
+						<label class="sg-field">
+							<span>Leave Type</span>
+							<select value={ptoType} onChange={(e) => ptoType = e.target.value}>
+								<option value="PTO">Paid Time Off (PTO)</option>
+								<option value="Sick Leave">Sick Leave</option>
+								<option value="CME Leave">Continuing Medical Education (CME)</option>
+							</select>
+						</label>
+
+						<label class="sg-field">
+							<span>Requested Dates</span>
+							<input
+								type="text"
+								value={ptoDates}
+								onInput={(e) => ptoDates = e.target.value}
+								placeholder="e.g. Mon Dec 21 - Tue Dec 22"
+							/>
+						</label>
+
+						<label class="sg-field">
+							<span>Reason</span>
+							<input
+								type="text"
+								value={ptoReason}
+								onInput={(e) => ptoReason = e.target.value}
+								placeholder="e.g. Family commitment or certification exam"
+							/>
+						</label>
+
+						{ptoErr != "" ? <div class="sg-alert sg-alert-danger">{ptoErr}</div> : nil}
+
+						<button type="submit" class="sg-btn sg-btn-primary" disabled={busy || strings.TrimSpace(ptoReason) == ""}>
+							Submit Time-Off Request
+						</button>
+					</form>
+				</section>
+			</div>
+		</div>
+	)
+}

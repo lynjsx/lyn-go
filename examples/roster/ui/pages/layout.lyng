@@ -1,0 +1,194 @@
+package pages
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"roster/store"
+)
+
+func roleMetaName(role string) string {
+	if role == "charge" {
+		return "Maya Patel"
+	}
+	if role == "staff" {
+		return "Jordan Rivera"
+	}
+	return "Elena Vance"
+}
+
+func roleMetaTitle(role string) string {
+	if role == "charge" {
+		return "Charge Nurse · ICU"
+	}
+	if role == "staff" {
+		return "Staff RN · ER"
+	}
+	return "Operations Manager"
+}
+
+func roleMetaInitials(role string) string {
+	if role == "charge" {
+		return "MP"
+	}
+	if role == "staff" {
+		return "JR"
+	}
+	return "EV"
+}
+
+// Layout stays mounted across SPA navigation (/, /requests, /staff), preserving
+// the active role switcher persona, dark/light theme, live pending badge, and toast.
+func Layout(children lyn.Node) lyn.Node {
+	lyn.PageHead(`<meta name="viewport" content="width=device-width, initial-scale=1">`)
+	lyn.PageHead(`<link rel="stylesheet" href="/style.css">`)
+
+	dark := lyn.Context("dark", false)
+	role := lyn.Context("role", "manager")
+	pendingCount := lyn.Context("pendingCount", store.PendingCount())
+	toast := lyn.Context("toast", "")
+
+	curPath := lyn.PagePath()
+
+	return (
+		<div class={dark ? "sg-shell theme-dark" : "sg-shell theme-light"}>
+			<aside class="sg-sidebar" aria-label="ShiftGrid navigation">
+				<a href="/" class="sg-brand">
+					<span class="sg-brand-mark" aria-hidden="true">
+						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+							<rect x="3" y="3" width="7" height="7" rx="1.5" />
+							<rect x="14" y="3" width="7" height="7" rx="1.5" />
+							<rect x="3" y="14" width="7" height="7" rx="1.5" />
+							<path d="M17.5 14v7" />
+							<path d="M14 17.5h7" />
+						</svg>
+					</span>
+					<div>
+						<div class="sg-brand-name">ShiftGrid</div>
+						<div class="sg-brand-sub">Hospital Roster · .lyng</div>
+					</div>
+				</a>
+
+				<nav class="sg-nav">
+					<a href="/" class={curPath == "/" ? "sg-nav-item active" : "sg-nav-item"}>
+						<svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<rect x="3" y="4" width="18" height="18" rx="2" />
+							<path d="M16 2v4" />
+							<path d="M8 2v4" />
+							<path d="M3 10h18" />
+						</svg>
+						<span>Weekly Schedule</span>
+					</a>
+
+					<a href="/requests" class={curPath == "/requests" ? "sg-nav-item active" : "sg-nav-item"}>
+						<svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="m16 3 4 4-4 4" />
+							<path d="M20 7H4" />
+							<path d="m8 21-4-4 4-4" />
+							<path d="M4 17h16" />
+						</svg>
+						<span>Swaps &amp; Approvals</span>
+						{pendingCount > 0 ? <span class="sg-nav-badge" data-testid="sidebar-pending">{pendingCount}</span> : nil}
+					</a>
+
+					<a href="/staff" class={curPath == "/staff" ? "sg-nav-item active" : "sg-nav-item"}>
+						<svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+							<circle cx="9" cy="7" r="4" />
+							<path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+							<path d="M16 3.13a4 4 0 0 1 0 7.75" />
+						</svg>
+						<span>Staff Directory</span>
+					</a>
+				</nav>
+
+				<div class="sg-sidebar-spacer"></div>
+
+				<div class="sg-role-box">
+					<div class="sg-section-label">Active Role</div>
+					<div class="sg-persona">
+						<span class="sg-avatar">{roleMetaInitials(role)}</span>
+						<div class="sg-persona-meta">
+							<div class="sg-persona-name">{roleMetaName(role)}</div>
+							<div class="sg-persona-role">{roleMetaTitle(role)}</div>
+						</div>
+					</div>
+					<div class="sg-role-switcher" role="group" aria-label="Switch user role">
+						<button
+							type="button"
+							class={role == "manager" ? "sg-role-opt active" : "sg-role-opt"}
+							onClick={() => {
+								role = "manager"
+								toast = "Switched view to Operations Manager (full schedule & approvals)."
+							}}
+						>
+							Operations Manager
+						</button>
+						<button
+							type="button"
+							class={role == "charge" ? "sg-role-opt active" : "sg-role-opt"}
+							onClick={() => {
+								role = "charge"
+								toast = "Switched view to Charge Nurse (clinical lead & approvals)."
+							}}
+						>
+							Charge Nurse
+						</button>
+						<button
+							type="button"
+							class={role == "staff" ? "sg-role-opt active" : "sg-role-opt"}
+							onClick={() => {
+								role = "staff"
+								toast = "Switched view to Staff (claim open shifts & submit requests)."
+							}}
+						>
+							Staff
+						</button>
+					</div>
+				</div>
+
+				<div class="sg-sidebar-tools">
+					<button
+						type="button"
+						class="sg-btn sg-btn-ghost sg-btn-block"
+						onClick={() => dark = !dark}
+					>
+						{dark ? (
+							<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<circle cx="12" cy="12" r="4" />
+								<path d="M12 2v2" />
+								<path d="M12 20v2" />
+								<path d="m4.93 4.93 1.41 1.41" />
+								<path d="m17.66 17.66 1.41 1.41" />
+								<path d="M2 12h2" />
+								<path d="M20 12h2" />
+								<path d="m6.34 17.66-1.41 1.41" />
+								<path d="m19.07 4.93-1.41 1.41" />
+							</svg>
+						) : (
+							<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+							</svg>
+						)}
+						<span>{dark ? "Light Theme" : "Dark Theme"}</span>
+					</button>
+				</div>
+			</aside>
+
+			<main class="sg-main">
+				{children}
+			</main>
+
+			{toast != "" ? (
+				<div class="sg-toast" role="status">
+					<span>{toast}</span>
+					<button type="button" class="sg-toast-close" aria-label="Dismiss notification" onClick={() => toast = ""}>
+						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M18 6 6 18" />
+							<path d="m6 6 12 12" />
+						</svg>
+					</button>
+				</div>
+			) : nil}
+		</div>
+	)
+}

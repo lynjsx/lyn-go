@@ -1,0 +1,218 @@
+package pages
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"roster/store"
+)
+
+func Staff() lyn.Node {
+	qDept := strings.ToUpper(strings.TrimSpace(lyn.Query("dept", "ALL")))
+	if qDept != "ER" && qDept != "ICU" && qDept != "PEDS" && qDept != "SURG" {
+		qDept = "ALL"
+	}
+	qSearch := strings.TrimSpace(lyn.Query("q", ""))
+
+	dir := lyn.State(store.GetStaffDirectory())
+	deptFilter := lyn.State(qDept)
+	search := lyn.State(qSearch)
+	onlyOvertime := lyn.State(false)
+
+	needle := strings.ToLower(strings.TrimSpace(search))
+	filtered := lyn.Filter(dir.Staff, func(st store.StaffMember) bool {
+		if deptFilter != "ALL" && st.Department != deptFilter {
+			return false
+		}
+		if onlyOvertime && !st.IsOvertime {
+			return false
+		}
+		if needle == "" {
+			return true
+		}
+		hay := strings.ToLower(st.Name + " " + st.Title + " " + st.RoleLabel + " " + st.Department + " " + st.SkillsText)
+		return strings.Contains(hay, needle)
+	})
+
+	lyn.PageTitle(fmt.Sprintf("Staff Directory (%d) — ShiftGrid", dir.TotalStaff))
+
+	setDept := func(code string) {
+		next := code
+		if deptFilter == code {
+			next = "ALL"
+		}
+		deptFilter = next
+		if next == "ALL" {
+			lyn.Navigate("/staff", lyn.WithShallow())
+		} else {
+			lyn.Navigate("/staff?dept="+url.QueryEscape(next), lyn.WithShallow())
+		}
+	}
+
+	return (
+		<div class="sg-page">
+			<header class="sg-page-head">
+				<div>
+					<div class="sg-eyebrow">Hospital Workforce &amp; Compliance</div>
+					<h1 class="sg-title">Staff Directory</h1>
+					<p class="sg-sub">
+						Live weekly hours and 40h overtime compliance status across all four hospital departments.
+					</p>
+				</div>
+				<button
+					type="button"
+					class={onlyOvertime ? "sg-btn sg-btn-danger" : "sg-btn sg-btn-ghost"}
+					onClick={() => onlyOvertime = !onlyOvertime}
+				>
+					<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+						<path d="M12 9v4" />
+						<path d="M12 17h.01" />
+					</svg>
+					<span>{onlyOvertime ? "Showing Overtime Only" : fmt.Sprintf("Overtime >40h (%d)", dir.OvertimeCount)}</span>
+				</button>
+			</header>
+
+			<section class="sg-kpi-strip">
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Active Clinicians</div>
+					<div class="sg-kpi-val">{dir.TotalStaff}</div>
+					<div class="sg-kpi-sub">Across 4 clinical departments</div>
+				</div>
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Total Weekly Hours</div>
+					<div class="sg-kpi-val">{dir.TotalHours}h</div>
+					<div class="sg-kpi-sub">Avg {dir.AvgHours}h per staff member</div>
+				</div>
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Overtime (&gt;40h)</div>
+					<div class={dir.OvertimeCount > 0 ? "sg-kpi-val text-danger" : "sg-kpi-val text-ok"}>
+						{dir.OvertimeCount}
+					</div>
+					<div class="sg-kpi-sub">Flagged for compliance review</div>
+				</div>
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Compliant Staff</div>
+					<div class="sg-kpi-val text-ok">{dir.TotalStaff - dir.OvertimeCount}</div>
+					<div class="sg-kpi-sub">At or below 40h weekly cap</div>
+				</div>
+			</section>
+
+			<section class="sg-dept-cards">
+				{lyn.Map(dir.Departments, func(d store.Department) lyn.Node {
+					return (
+						<button
+							key={d.Code}
+							type="button"
+							class={deptFilter == d.Code ? "sg-dept-card active" : "sg-dept-card"}
+							onClick={() => setDept(d.Code)}
+						>
+							<div class="sg-row-between">
+								<strong>
+									<span class="sg-dot" style={"background:" + d.Color}></span>
+									{d.Name}
+								</strong>
+								<span class="sg-pill sg-pill-subtle">{d.Code}</span>
+							</div>
+							<div class="sg-small sg-muted">
+								{d.StaffCount} staff · {d.WeeklyHours}h scheduled · {d.OpenCount} open
+							</div>
+						</button>
+					)
+				})}
+			</section>
+
+			<section class="sg-toolbar">
+				<div class="sg-search-wrap sg-search-grow">
+					<svg class="sg-search-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<circle cx="11" cy="11" r="8" />
+						<path d="m21 21-4.3-4.3" />
+					</svg>
+					<input
+						type="search"
+						class="sg-search-input"
+						placeholder="Search by name, role, department, or credential (e.g. CCRN, PALS)..."
+						value={search}
+						onInput={(e) => search = e.target.value}
+					/>
+				</div>
+				{deptFilter != "ALL" || onlyOvertime ? (
+					<button
+						type="button"
+						class="sg-btn sg-btn-sm sg-btn-ghost"
+						onClick={() => {
+							deptFilter = "ALL"
+							onlyOvertime = false
+							lyn.Navigate("/staff", lyn.WithShallow())
+						}}
+					>
+						Clear Filters
+					</button>
+				) : nil}
+			</section>
+
+			{len(filtered) == 0 ? (
+				<div class="sg-panel sg-empty">No staff members match the active filters.</div>
+			) : (
+				<section class="sg-staff-grid">
+					{lyn.Map(filtered, func(st store.StaffMember) lyn.Node {
+						return (
+							<article key={st.ID} class={st.IsOvertime ? "sg-staff-card sg-staff-ot" : "sg-staff-card"}>
+								<div class="sg-row-between">
+									<div class="sg-row-gap">
+										<div class="sg-avatar" style={"background:" + st.DeptColor}>
+											{st.Initials}
+										</div>
+										<div>
+											<div class="sg-staff-name">{st.Name}</div>
+											<div class="sg-small sg-muted">{st.Title}</div>
+										</div>
+									</div>
+									{st.IsOvertime ? (
+										<span class="sg-pill sg-pill-danger" data-compliance="overtime">
+											&gt;40h OVERTIME (+{st.OvertimeHrs}h)
+										</span>
+									) : (
+										<span class="sg-pill sg-pill-ok" data-compliance="compliant">
+											Compliant
+										</span>
+									)}
+								</div>
+
+								<div class="sg-staff-meta-row">
+									<span class="sg-pill sg-pill-info">{st.RoleLabel}</span>
+									<span class="sg-pill sg-pill-subtle">
+										<span class="sg-dot" style={"background:" + st.DeptColor}></span>
+										{st.Department}
+									</span>
+								</div>
+
+								<div class="sg-staff-hours">
+									<div class="sg-row-between">
+										<span class="sg-small sg-muted">Weekly Scheduled Hours</span>
+										<strong class={st.IsOvertime ? "text-danger" : ""}>{st.WeeklyHours}h / 40h</strong>
+									</div>
+									<div class="sg-progress-track">
+										<div
+											class={st.IsOvertime ? "sg-progress-fill fill-danger" : "sg-progress-fill"}
+											style={fmt.Sprintf("width:%d%%", clampPct(st.UtilPct))}
+										></div>
+									</div>
+								</div>
+
+								<div class="sg-skill-row">
+									{lyn.Map(st.Skills, func(sk string) lyn.Node {
+										return <span key={sk} class="sg-pill sg-pill-subtle">{sk}</span>
+									})}
+								</div>
+							</article>
+						)
+					})}
+				</section>
+			)}
+		</div>
+	)
+}

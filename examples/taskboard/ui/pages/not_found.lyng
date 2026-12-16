@@ -1,0 +1,24 @@
+package pages
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"taskboard/ui/components"
+)
+
+func NotFound() lyn.Node {
+	lyn.PageTitle("Not Found — Go TaskBoard")
+	return (
+		<div class="tb-about-wrap">
+			<section class="tb-about-card tb-center">
+				<div class="tb-eyebrow">404</div>
+				<h1 class="tb-title">Page Not Found</h1>
+				<p class="tb-about-lead">The page you requested does not exist on this TaskBoard.</p>
+				<a class="tb-btn tb-btn-primary" href="/">
+					<components.IconArrowLeft />
+					<span>Return to Board</span>
+				</a>
+			</section>
+		</div>
+	)
+}

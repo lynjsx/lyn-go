@@ -1,0 +1,51 @@
+package pages
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"taskboard/ui/components"
+)
+
+// /about — zero state, zero event handlers, zero bytes of component JavaScript.
+func About() lyn.Node {
+	lyn.PageTitle("About — Go TaskBoard")
+	lyn.PageHead(`<meta name="description" content="Zero-JS static page built with Lyn Go (.lyng)">`)
+
+	return (
+		<div class="tb-about-wrap">
+			<section class="tb-about-card">
+				<div class="tb-eyebrow">Static Route · 0 Bytes Component JS</div>
+				<h1 class="tb-title">About Go TaskBoard</h1>
+				<p class="tb-about-lead">
+					This page is authored in <code>.lyng</code> (plain Go 1.24 with inline JSX) and rendered completely on the server.
+					Because it declares no reactive state or event handlers, Lyn Go emits <strong>0 bytes</strong> of page-specific JavaScript.
+				</p>
+
+				<div class="tb-feature-grid">
+					<div class="tb-feature-item">
+						<div class="tb-feature-icon"><components.IconBolt /></div>
+						<h2>Single Static Binary</h2>
+						<p>Compiles via <code>CGO_ENABLED=0 lyn build</code> into one standalone executable with embedded styles and pure-Go state.</p>
+					</div>
+					<div class="tb-feature-item">
+						<div class="tb-feature-icon"><components.IconLayers /></div>
+						<h2>Typed Go RPCs</h2>
+						<p>Drag-and-drop transitions, task creation, and deletion compile into strongly typed <code>POST /_lyn/rpc</code> calls.</p>
+					</div>
+					<div class="tb-feature-item">
+						<div class="tb-feature-icon"><components.IconCheckCircle /></div>
+						<h2>Shallow URL Sync</h2>
+						<p>Priority filters synchronize cleanly with the URL query string via <code>lyn.Navigate</code> without full page reloads.</p>
+					</div>
+				</div>
+
+				<div class="tb-about-foot">
+					<a class="tb-btn tb-btn-primary" href="/">
+						<components.IconArrowLeft />
+						<span>Back to TaskBoard</span>
+					</a>
+				</div>
+			</section>
+		</div>
+	)
+}

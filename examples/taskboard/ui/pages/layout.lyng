@@ -1,0 +1,69 @@
+package pages
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"taskboard/ui/components"
+)
+
+// Layout wraps every route. In SPA mode it remains mounted across / and /about,
+// preserving the dark/light theme preference with zero custom JavaScript.
+func Layout(children lyn.Node) lyn.Node {
+	lyn.PageHead(`<meta name="viewport" content="width=device-width, initial-scale=1">`)
+	lyn.PageHead(`<link rel="stylesheet" href="/style.css">`)
+
+	dark := lyn.Context("dark", true)
+	curPath := lyn.PagePath()
+
+	return (
+		<div class={dark ? "tb-shell theme-dark" : "tb-shell theme-light"}>
+			<header class="tb-topbar">
+				<div class="tb-topbar-inner">
+					<a class="tb-brand" href="/">
+						<span class="tb-brand-icon">
+							<components.IconKanban />
+						</span>
+						<span class="tb-brand-text">Go TaskBoard</span>
+						<span class="tb-lang-pill">.lyng</span>
+					</a>
+
+					<nav class="tb-nav" aria-label="Primary navigation">
+						<a href="/" class={curPath == "/" ? "tb-nav-link active" : "tb-nav-link"}>
+							Board
+						</a>
+						<a href="/about" class={curPath == "/about" ? "tb-nav-link active" : "tb-nav-link"}>
+							About (0 JS)
+						</a>
+						<button
+							type="button"
+							class="tb-theme-btn"
+							aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+							onClick={() => dark = !dark}
+						>
+							{dark ? (
+								<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<circle cx="12" cy="12" r="4" />
+									<path d="M12 2v2" />
+									<path d="M12 20v2" />
+									<path d="m4.93 4.93 1.41 1.41" />
+									<path d="m17.66 17.66 1.41 1.41" />
+									<path d="M2 12h2" />
+									<path d="M20 12h2" />
+									<path d="m6.34 17.66-1.41 1.41" />
+									<path d="m19.07 4.93-1.41 1.41" />
+								</svg>
+							) : (
+								<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+								</svg>
+							)}
+							<span>{dark ? "Light" : "Dark"}</span>
+						</button>
+					</nav>
+				</div>
+			</header>
+
+			<main class="tb-main">{children}</main>
+		</div>
+	)
+}

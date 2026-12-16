@@ -1,0 +1,566 @@
+package pages
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"roster/store"
+)
+
+// Server RPC functions for schedule mutations
+
+func AddShiftRPC(staffID int, dept, day, preset, notes string) store.MutationResult {
+	return store.AddShift(staffID, dept, day, preset, notes)
+}
+
+func ClaimOpenShiftRPC(shiftID int, role string) store.MutationResult {
+	return store.ClaimOpenShift(shiftID, role)
+}
+
+func UnassignShiftRPC(shiftID int) store.MutationResult {
+	return store.UnassignShift(shiftID)
+}
+
+func DeleteShiftRPC(shiftID int) store.MutationResult {
+	return store.DeleteShift(shiftID)
+}
+
+func ResetRosterRPC() store.RosterSnapshot {
+	return store.Reset()
+}
+
+func clampPct(p int) int {
+	if p < 0 {
+		return 0
+	}
+	if p > 100 {
+		return 100
+	}
+	return p
+}
+
+func Index() lyn.Node {
+	qDept := strings.ToUpper(strings.TrimSpace(lyn.Query("dept", "ALL")))
+	if qDept != "ER" && qDept != "ICU" && qDept != "PEDS" && qDept != "SURG" {
+		qDept = "ALL"
+	}
+	qSearch := strings.TrimSpace(lyn.Query("q", ""))
+
+	roster := lyn.State(store.GetRoster())
+	deptFilter := lyn.State(qDept)
+	search := lyn.State(qSearch)
+
+	// Shared layout contexts
+	role := lyn.Context("role", "manager")
+	pendingCount := lyn.Context("pendingCount", roster.PendingCount)
+	toast := lyn.Context("toast", "")
+
+	// Add Shift form panel state
+	showAdd := lyn.State(false)
+	formStaffID := lyn.State(0)
+	formDept := lyn.State("ER")
+	formDay := lyn.State("thu")
+	formPreset := lyn.State("day12")
+	formNotes := lyn.State("")
+	formErr := lyn.State("")
+	busy := lyn.State(false)
+
+	canManage := role == "manager" || role == "charge"
+
+	needle := strings.ToLower(strings.TrimSpace(search))
+	visibleStaff := lyn.Filter(roster.Staff, func(st store.StaffMember) bool {
+		if deptFilter != "ALL" && st.Department != deptFilter {
+			return false
+		}
+		if needle == "" {
+			return true
+		}
+		hay := strings.ToLower(st.Name + " " + st.Title + " " + st.RoleLabel + " " + st.Department + " " + st.SkillsText)
+		return strings.Contains(hay, needle)
+	})
+
+	openShifts := lyn.Filter(roster.Shifts, func(sh store.Shift) bool {
+		if sh.StaffID != 0 {
+			return false
+		}
+		return deptFilter == "ALL" || sh.Department == deptFilter
+	})
+
+	lyn.PageTitle(fmt.Sprintf("ShiftGrid (%d open) — Weekly Schedule", roster.OpenCount))
+
+	syncURL := func(nextDept string, nextQ string) {
+		target := "/"
+		sep := "?"
+		if nextDept != "ALL" {
+			target = target + sep + "dept=" + url.QueryEscape(nextDept)
+			sep = "&"
+		}
+		if strings.TrimSpace(nextQ) != "" {
+			target = target + sep + "q=" + url.QueryEscape(strings.TrimSpace(nextQ))
+		}
+		lyn.Navigate(target, lyn.WithShallow(), lyn.WithReplace())
+	}
+
+	openQuickAdd := func(staffID int, dept string, day string) {
+		formStaffID = staffID
+		if dept != "" && dept != "ALL" {
+			formDept = dept
+		} else {
+			formDept = "ER"
+		}
+		formDay = day
+		formNotes = ""
+		formErr = ""
+		showAdd = true
+	}
+
+	return (
+		<div class="sg-page">
+			<header class="sg-page-head">
+				<div>
+					<div class="sg-eyebrow">Hospital Operations · {roster.WeekLabel}</div>
+					<h1 class="sg-title">Weekly Shift Schedule</h1>
+					<p class="sg-sub">
+						Mon–Sun clinical coverage across ER, ICU, Pediatrics, and Surgery. Claim open shifts or adjust assignments in real time.
+					</p>
+				</div>
+
+				<div class="sg-head-actions">
+					{canManage ? (
+						<button
+							type="button"
+							class="sg-btn sg-btn-primary"
+							onClick={() => {
+								showAdd = !showAdd
+								formErr = ""
+							}}
+						>
+							<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<path d="M12 5v14" />
+								<path d="M5 12h14" />
+							</svg>
+							<span>{showAdd ? "Close Shift Form" : "Add Shift"}</span>
+						</button>
+					) : (
+						<span class="sg-pill sg-pill-info">Staff View · Claim open shifts below</span>
+					)}
+					<button
+						type="button"
+						class="sg-btn sg-btn-ghost"
+						disabled={busy}
+						onClick={() => {
+							busy = true
+							snap := ResetRosterRPC()
+							roster = snap
+							pendingCount = snap.PendingCount
+							toast = "Restored default hospital schedule."
+							busy = false
+						}}
+					>
+						<svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+							<path d="M3 3v5h5" />
+						</svg>
+						<span>Reset</span>
+					</button>
+				</div>
+			</header>
+
+			<section class="sg-kpi-strip" aria-label="Schedule metrics">
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Assigned Shifts</div>
+					<div class="sg-kpi-val">{roster.AssignedCount}</div>
+					<div class="sg-kpi-sub">Active clinical coverage</div>
+				</div>
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Open Shifts</div>
+					<div class={roster.OpenCount > 0 ? "sg-kpi-val text-warn" : "sg-kpi-val text-ok"} data-testid="open-shifts">
+						{roster.OpenCount}
+					</div>
+					<div class="sg-kpi-sub">Available for immediate claim</div>
+				</div>
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Scheduled Hours</div>
+					<div class="sg-kpi-val">{roster.TotalHours}h</div>
+					<div class="sg-kpi-sub">Across {len(roster.Staff)} hospital staff</div>
+				</div>
+				<div class="sg-kpi-card">
+					<div class="sg-kpi-label">Overtime Alerts</div>
+					<div class={roster.OvertimeStaff > 0 ? "sg-kpi-val text-danger" : "sg-kpi-val text-ok"}>
+						{roster.OvertimeStaff}
+					</div>
+					<div class="sg-kpi-sub">Clinicians exceeding 40h/wk</div>
+				</div>
+			</section>
+
+			{showAdd && canManage ? (
+				<section class="sg-panel sg-add-panel">
+					<div class="sg-panel-head">
+						<h2>Schedule New Shift</h2>
+						<button type="button" class="sg-btn sg-btn-sm sg-btn-ghost" onClick={() => showAdd = false}>Close</button>
+					</div>
+					<form
+						class="sg-shift-form"
+						onSubmit={(e) => {
+							e.preventDefault()
+							if busy {
+								return
+							}
+							busy = true
+							formErr = ""
+							res := AddShiftRPC(formStaffID, formDept, formDay, formPreset, formNotes)
+							busy = false
+							if res.OK {
+								roster = res.Roster
+								pendingCount = res.Roster.PendingCount
+								toast = res.Message
+								formNotes = ""
+								showAdd = false
+							} else {
+								formErr = res.Error
+							}
+						}}
+					>
+						<label class="sg-field">
+							<span>Staff Member</span>
+							<select
+								value={lyn.Str(formStaffID)}
+								onChange={(e) => formStaffID = lyn.Int(e.target.value)}
+							>
+								<option value="0">Open / Unassigned Shift</option>
+								{lyn.Map(roster.Staff, func(st store.StaffMember) lyn.Node {
+									return (
+										<option key={st.ID} value={lyn.Str(st.ID)}>
+											{st.Name} ({st.Department} · {st.WeeklyHours}h)
+										</option>
+									)
+								})}
+							</select>
+						</label>
+
+						<label class="sg-field">
+							<span>Department</span>
+							<select value={formDept} onChange={(e) => formDept = e.target.value}>
+								<option value="ER">ER — Emergency</option>
+								<option value="ICU">ICU — Intensive Care</option>
+								<option value="PEDS">PEDS — Pediatrics</option>
+								<option value="SURG">SURG — Surgery</option>
+							</select>
+						</label>
+
+						<label class="sg-field">
+							<span>Day</span>
+							<select value={formDay} onChange={(e) => formDay = e.target.value}>
+								{lyn.Map(roster.Days, func(d store.DaySlot) lyn.Node {
+									return <option key={d.Key} value={d.Key}>{d.Label} {d.DateLabel}</option>
+								})}
+							</select>
+						</label>
+
+						<label class="sg-field">
+							<span>Shift Window</span>
+							<select value={formPreset} onChange={(e) => formPreset = e.target.value}>
+								<option value="day8">Day 07:00–15:00 (8h)</option>
+								<option value="day12">Day 07:00–19:00 (12h)</option>
+								<option value="evening8">Evening 15:00–23:00 (8h)</option>
+								<option value="night12">Night 19:00–07:00 (12h)</option>
+								<option value="night8">Night 23:00–07:00 (8h)</option>
+							</select>
+						</label>
+
+						<label class="sg-field sg-field-wide">
+							<span>Assignment Notes</span>
+							<input
+								type="text"
+								value={formNotes}
+								onInput={(e) => formNotes = e.target.value}
+								placeholder="e.g. Trauma Bay 2, ECMO Float, OR #1 Scrub..."
+							/>
+						</label>
+
+						<div class="sg-form-submit">
+							<button type="submit" class="sg-btn sg-btn-primary" disabled={busy}>
+								{busy ? "Saving..." : "Save Shift"}
+							</button>
+						</div>
+					</form>
+					{formErr != "" ? <div class="sg-alert sg-alert-danger">{formErr}</div> : nil}
+				</section>
+			) : nil}
+
+			<section class="sg-toolbar">
+				<div class="sg-dept-pills" role="group" aria-label="Filter by department">
+					<button
+						type="button"
+						class={deptFilter == "ALL" ? "sg-chip active" : "sg-chip"}
+						onClick={() => {
+							deptFilter = "ALL"
+							syncURL("ALL", search)
+						}}
+					>
+						All Depts
+					</button>
+					{lyn.Map(roster.Departments, func(d store.Department) lyn.Node {
+						return (
+							<button
+								key={d.Code}
+								type="button"
+								class={deptFilter == d.Code ? "sg-chip active" : "sg-chip"}
+								onClick={() => {
+									deptFilter = d.Code
+									syncURL(d.Code, search)
+								}}
+							>
+								<span class="sg-dot" style={"background:" + d.Color}></span>
+								<span>{d.Code}</span>
+							</button>
+						)
+					})}
+				</div>
+
+				<div class="sg-search-wrap">
+					<svg class="sg-search-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<circle cx="11" cy="11" r="8" />
+						<path d="m21 21-4.3-4.3" />
+					</svg>
+					<input
+						type="search"
+						class="sg-search-input"
+						placeholder="Search clinician, role, or skill (e.g. ACLS)..."
+						value={search}
+						onInput={(e) => {
+							search = e.target.value
+							syncURL(deptFilter, search)
+						}}
+					/>
+				</div>
+			</section>
+
+			<div class="sg-roster-wrap">
+				<table class="sg-roster-table">
+					<thead>
+						<tr>
+							<th class="sg-col-emp">Clinician ({len(visibleStaff)})</th>
+							{lyn.Map(roster.Days, func(d store.DaySlot) lyn.Node {
+								return (
+									<th
+										key={d.Key}
+										class={d.IsToday ? "sg-col-day today" : (d.IsWeekend ? "sg-col-day weekend" : "sg-col-day")}
+									>
+										<div class="sg-day-head">
+											<span class="sg-day-dow">{d.Label}</span>
+											<span class="sg-day-num">{d.DateLabel}</span>
+										</div>
+									</th>
+								)
+							})}
+						</tr>
+					</thead>
+					<tbody>
+						<tr class="sg-open-row">
+							<td class="sg-emp-cell">
+								<div class="sg-emp-top">
+									<span class="sg-open-tag">OPEN</span>
+									<strong>Unassigned Shifts ({len(openShifts)})</strong>
+								</div>
+								<div class="sg-muted sg-small">
+									Click Claim to pick up as {roleMetaName(role)}
+								</div>
+							</td>
+							{lyn.Map(roster.Days, func(d store.DaySlot) lyn.Node {
+								dayOpen := lyn.Filter(openShifts, func(sh store.Shift) bool { return sh.Day == d.Key })
+								return (
+									<td key={d.Key} class={d.IsWeekend ? "sg-shift-cell weekend" : "sg-shift-cell"}>
+										{lyn.Map(dayOpen, func(sh store.Shift) lyn.Node {
+											return (
+												<div key={sh.ID} class="sg-shift-pill sg-shift-open" style={"border-left-color:" + sh.DeptColor}>
+													<div class="sg-shift-top">
+														<span class="sg-shift-time">{sh.StartTime}–{sh.EndTime}</span>
+														<span class="sg-shift-dept">{sh.Department}</span>
+													</div>
+													<div class="sg-shift-meta">{sh.Hours}h · {sh.Notes != "" ? sh.Notes : "Open Shift"}</div>
+													<div class="sg-shift-actions">
+														<button
+															type="button"
+															class="sg-mini-btn sg-mini-claim"
+															disabled={busy}
+															onClick={() => {
+																busy = true
+																res := ClaimOpenShiftRPC(sh.ID, role)
+																busy = false
+																if res.OK {
+																	roster = res.Roster
+																	toast = res.Message
+																} else {
+																	toast = res.Error
+																}
+															}}
+														>
+															Claim
+														</button>
+														{canManage ? (
+															<button
+																type="button"
+																class="sg-mini-btn sg-mini-del"
+																title="Delete open shift"
+																disabled={busy}
+																onClick={() => {
+																	busy = true
+																	res := DeleteShiftRPC(sh.ID)
+																	busy = false
+																	if res.OK {
+																		roster = res.Roster
+																		toast = res.Message
+																	}
+																}}
+															>
+																Delete
+															</button>
+														) : nil}
+													</div>
+												</div>
+											)
+										})}
+										{canManage ? (
+											<button
+												type="button"
+												class="sg-cell-add"
+												onClick={() => openQuickAdd(0, deptFilter, d.Key)}
+											>
+												+ Open
+											</button>
+										) : nil}
+									</td>
+								)
+							})}
+						</tr>
+
+						{lyn.Map(visibleStaff, func(emp store.StaffMember) lyn.Node {
+							return (
+								<tr key={emp.ID}>
+									<td class="sg-emp-cell">
+										<div class="sg-emp-top">
+											<span class="sg-dot" style={"background:" + emp.DeptColor}></span>
+											<strong>{emp.Name}</strong>
+											{emp.IsOvertime ? (
+												<span class="sg-pill sg-pill-danger">OT +{emp.OvertimeHrs}h</span>
+											) : nil}
+										</div>
+										<div class="sg-muted sg-small">{emp.Department} · {emp.Title}</div>
+										<div class="sg-util-row">
+											<div class="sg-util-bar">
+												<div
+													class={emp.IsOvertime ? "sg-util-fill over" : "sg-util-fill"}
+													style={fmt.Sprintf("width:%d%%", clampPct(emp.UtilPct))}
+												></div>
+											</div>
+											<span class="sg-small sg-muted">{emp.WeeklyHours}/40h</span>
+										</div>
+									</td>
+
+									{lyn.Map(roster.Days, func(d store.DaySlot) lyn.Node {
+										cellShifts := lyn.Filter(roster.Shifts, func(sh store.Shift) bool {
+											return sh.StaffID == emp.ID && sh.Day == d.Key
+										})
+										return (
+											<td
+												key={d.Key}
+												class={d.IsToday ? "sg-shift-cell today" : (d.IsWeekend ? "sg-shift-cell weekend" : "sg-shift-cell")}
+											>
+												{lyn.Map(cellShifts, func(sh store.Shift) lyn.Node {
+													return (
+														<div
+															key={sh.ID}
+															class={"sg-shift-pill sg-shift-" + sh.ShiftType}
+															style={"border-left-color:" + sh.DeptColor}
+														>
+															<div class="sg-shift-top">
+																<span class="sg-shift-time">{sh.StartTime}–{sh.EndTime}</span>
+																<span class="sg-shift-dept">{sh.Department}</span>
+															</div>
+															<div class="sg-shift-meta">{sh.Hours}h · {sh.Notes != "" ? sh.Notes : sh.ShiftType}</div>
+															{canManage ? (
+																<div class="sg-shift-actions">
+																	<button
+																		type="button"
+																		class="sg-mini-btn"
+																		title="Release to Open Shifts"
+																		disabled={busy}
+																		onClick={() => {
+																			busy = true
+																			res := UnassignShiftRPC(sh.ID)
+																			busy = false
+																			if res.OK {
+																				roster = res.Roster
+																				toast = res.Message
+																			}
+																		}}
+																	>
+																		Unassign
+																	</button>
+																	<button
+																		type="button"
+																		class="sg-mini-btn sg-mini-del"
+																		title="Delete shift"
+																		disabled={busy}
+																		onClick={() => {
+																			busy = true
+																			res := DeleteShiftRPC(sh.ID)
+																			busy = false
+																			if res.OK {
+																				roster = res.Roster
+																				toast = res.Message
+																			}
+																		}}
+																	>
+																		Delete
+																	</button>
+																</div>
+															) : nil}
+														</div>
+													)
+												})}
+
+												{canManage ? (
+													<button
+														type="button"
+														class="sg-cell-add"
+														title="Add shift"
+														onClick={() => openQuickAdd(emp.ID, emp.Department, d.Key)}
+													>
+														+
+													</button>
+												) : nil}
+											</td>
+										)
+									})}
+								</tr>
+							)
+						})}
+					</tbody>
+					<tfoot>
+						<tr class="sg-coverage-row">
+							<td class="sg-emp-cell">
+								<strong>Daily Coverage</strong>
+								<div class="sg-muted sg-small">Assigned vs Target</div>
+							</td>
+							{lyn.Map(roster.Days, func(d store.DaySlot) lyn.Node {
+								return (
+									<td key={d.Key} class="sg-cov-cell">
+										<span class={d.Assigned < d.Target ? "sg-pill sg-pill-warn" : "sg-pill sg-pill-ok"}>
+											{d.Assigned} / {d.Target}
+										</span>
+										{d.Open > 0 ? <div class="sg-small sg-muted">{d.Open} open</div> : nil}
+									</td>
+								)
+							})}
+						</tr>
+					</tfoot>
+				</table>
+			</div>
+		</div>
+	)
+}
