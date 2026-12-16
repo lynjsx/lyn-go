@@ -740,14 +740,14 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 		// Resolve user function in same package
 		if c.Symbols != nil {
 			if fn := c.Symbols.ResolveFunc(c.Unit, "", id.Name); fn != nil {
-				return c.emitUserFuncCall(fn, args, id.Offset)
+				return c.emitUserFuncCall(fn, args, n.Spread, id.Offset)
 			}
 		}
 		// Check same-file function directly even without project SymbolTable
 		if c.Unit != nil {
 			for _, fn := range c.Unit.Functions {
 				if fn.Name == id.Name {
-					return c.emitUserFuncCall(fn, args, id.Offset)
+					return c.emitUserFuncCall(fn, args, n.Spread, id.Offset)
 				}
 			}
 		}
@@ -873,7 +873,7 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 						if err != nil {
 							return "", err
 						}
-						return c.emitUserFuncCall(fn, args, mem.Offset)
+						return c.emitUserFuncCall(fn, args, n.Spread, mem.Offset)
 					}
 				}
 			}
@@ -948,7 +948,35 @@ func (c *ClientCompileContext) emitComponentCall(comp *ComponentInfo, n *cCall, 
 	return fmt.Sprintf("__pe.c(__pe.fn.%s,{%s})", target, strings.Join(props, ",")), nil
 }
 
-func (c *ClientCompileContext) emitUserFuncCall(fn *FuncInfo, args []string, offset int) (string, error) {
+// variadicParam returns the index (among the non-context parameters) and element type of fn's
+// variadic parameter, or -1 when fn is not variadic.
+func variadicParam(fn *FuncInfo) (int, string) {
+	idx := 0
+	for i, p := range fn.Params {
+		if p.IsContext {
+			continue
+		}
+		if i == len(fn.Params)-1 && strings.HasPrefix(p.Type, "...") {
+			return idx, strings.TrimPrefix(p.Type, "...")
+		}
+		idx++
+	}
+	return -1, ""
+}
+
+// packVariadicArgs passes a variadic parameter as one JS array, the shape the server wrapper
+// and compiled helpers expect: `Sum(a, 1, 2)` sends [a,[1,2]] and `Sum(a, xs...)` sends [a,xs].
+func packVariadicArgs(fn *FuncInfo, args []string, spread bool) []string {
+	fixed, _ := variadicParam(fn)
+	if fixed < 0 || spread || len(args) < fixed {
+		return args
+	}
+	packed := append([]string{}, args[:fixed]...)
+	return append(packed, "["+strings.Join(args[fixed:], ",")+"]")
+}
+
+func (c *ClientCompileContext) emitUserFuncCall(fn *FuncInfo, args []string, spread bool, offset int) (string, error) {
+	args = packVariadicArgs(fn, args, spread)
 	// In handler mode, calling a user Go function invokes it on the server via RPC!
 	if c.Mode == ModeHandler {
 		if c.nestedFunc != "" {

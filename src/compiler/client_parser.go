@@ -63,6 +63,7 @@ type cCall struct {
 	Callee cNode
 	Args   []cNode
 	Offset int
+	Spread bool // the last argument is spread with Go's `xs...`
 }
 
 type cArrayLit struct {
@@ -96,7 +97,7 @@ type cFunc struct {
 }
 
 type cAssign struct {
-	Op     string // "=", ":=", "+=", "-=", "*=", "/="
+	Op     string // "=", ":=", or a compound operator such as "+=", "%=", "<<=", "&^="
 	Target cNode
 	Value  cNode
 	Offset int
@@ -343,10 +344,19 @@ func lexClient(src string, baseOffset int) ([]cTok, error) {
 			i += 3
 			continue
 		}
+		if i+2 < n {
+			switch three := src[i : i+3]; three {
+			case "<<=", ">>=", "&^=":
+				toks = append(toks, cTok{Kind: tkOp, Val: three, Offset: baseOffset + i})
+				i += 3
+				continue
+			}
+		}
 		if i+1 < n {
 			two := src[i : i+2]
 			switch two {
-			case "=>", ":=", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "??":
+			case "=>", ":=", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "??",
+				"<<", ">>", "&^", "&=", "|=", "^=":
 				toks = append(toks, cTok{Kind: tkOp, Val: two, Offset: baseOffset + i})
 				i += 2
 				continue
@@ -356,7 +366,7 @@ func lexClient(src string, baseOffset int) ([]cTok, error) {
 		switch ch {
 		case '(', ')', '[', ']', '{', '}', ',', ';', '.', ':':
 			toks = append(toks, cTok{Kind: tkPunct, Val: string(ch), Offset: baseOffset + i})
-		case '+', '-', '*', '/', '%', '!', '<', '>', '=', '?', '&':
+		case '+', '-', '*', '/', '%', '!', '<', '>', '=', '?', '&', '|', '^':
 			toks = append(toks, cTok{Kind: tkOp, Val: string(ch), Offset: baseOffset + i})
 		default:
 			return nil, fmt.Errorf("unexpected character %q in expression", ch)
@@ -478,7 +488,7 @@ func (p *clientParser) parseAssignExpr() (cNode, error) {
 	}
 	op := p.peek()
 	switch op.Val {
-	case "=", ":=", "+=", "-=", "*=", "/=":
+	case "=", ":=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "&^=":
 		p.next()
 		val, err := p.parseAssignExpr()
 		if err != nil {
@@ -594,9 +604,9 @@ func binPrec(op string) int {
 		return 4
 	case "<", "<=", ">", ">=":
 		return 5
-	case "+", "-":
+	case "+", "-", "|", "^":
 		return 6
-	case "*", "/", "%":
+	case "*", "/", "%", "<<", ">>", "&", "&^":
 		return 7
 	}
 	return 0
@@ -625,7 +635,7 @@ func (p *clientParser) parseBinary(minPrec int) (cNode, error) {
 
 func (p *clientParser) parseUnary() (cNode, error) {
 	tok := p.peek()
-	if tok.Val == "!" || tok.Val == "-" || tok.Val == "+" || (tok.Kind == tkIdent && tok.Val == "await") {
+	if tok.Val == "!" || tok.Val == "-" || tok.Val == "+" || tok.Val == "^" || (tok.Kind == tkIdent && tok.Val == "await") {
 		p.next()
 		x, err := p.parseUnary()
 		if err != nil {
@@ -687,15 +697,17 @@ func (p *clientParser) parsePostfix() (cNode, error) {
 			prevNoLit := p.noStructLit
 			p.noStructLit = false
 			var args []cNode
+			spread := false
 			for p.peek().Val != ")" && p.peek().Kind != tkEOF {
 				arg, err := p.parseExpr()
 				if err != nil {
 					p.noStructLit = prevNoLit
 					return nil, err
 				}
-				// Ignore Go variadic `...` suffix if present
+				// Go's `xs...` spreads a slice into a variadic parameter.
 				if p.peek().Val == "..." {
 					p.next()
+					spread = true
 				}
 				args = append(args, arg)
 				if p.peek().Val == "," {
@@ -717,7 +729,7 @@ func (p *clientParser) parsePostfix() (cNode, error) {
 					continue
 				}
 			}
-			expr = &cCall{Callee: expr, Args: args, Offset: lp.Offset}
+			expr = &cCall{Callee: expr, Args: args, Offset: lp.Offset, Spread: spread}
 		case "{":
 			// Qualified Go struct literal `pkg.Type{Field: val}` (only outside if/for headers)
 			if !p.noStructLit {

@@ -537,7 +537,7 @@ Run `lyn list` anytime to see every discovered route, endpoint, component, and R
 
 ### 4.2 Dynamic URL Parameters (`//lyn:route`)
 
-Use a Go doc comment `//lyn:route /path/{param}`. Parameter types (`string`, `int`, `int64`, `float64`, `bool`) are parsed automatically!
+Use a Go doc comment `//lyn:route /path/{param}`. Parameter types (`string`, `int`, `int64`, `float64`, `bool`) are parsed automatically! Every page parameter comes from the URL path, so other types (slices, structs) are a compile error: parse them inside the page, or read query values with `lyn.Query` / `lyn.QueryInt`.
 
 **File:** `ui/pages/Product.lyng`
 ```go
@@ -1568,6 +1568,9 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | Reading `err` after a server call in a handler | Use Go's two-value form: `res, err := Save(x)` then `if err != nil { msg = err.Error() }` (`err.status` and `err.data` carry the HTTP status and 422 field errors). |
 | Expecting `href={user.Website}` to accept any URL | `javascript:`, `vbscript:` and `data:` URLs render as `about:invalid#lyn-unsafe-url`; use `lyn.TrustedURL(...)` only for URLs you control. |
 | Getting a 403 from a `//lyn:route POST` endpoint called from another site | Cross-site browser calls need an `Authorization` header or an entry in `app.TrustedOrigins`. |
+| Swapping a local handler (`if n > 10 { h = reset }`) | Local handlers are compiled once, so reassigning one is a compile error: branch inside a single handler instead. |
+| Writing `flags & 1` in browser code and expecting JavaScript's 32-bit behaviour | Bitwise operators follow Go: 64-bit `int`, and wrap-around for `uint8`, `int32` and other sized types. |
+| Giving a page a `[]int` or struct parameter | Page parameters come from the URL path: use `string`, `int`, `int64`, `float64` or `bool`. |
 | Passing `*http.Request` or `*sql.DB` to an RPC function | Pass `ctx context.Context` as the first param and read `lyn.Request(ctx)` / `lyn.ResponseWriter(ctx)` inside the Go function. |
 
 ---

@@ -503,6 +503,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		if n.Op == "!" {
 			return "(!__pe.go.bool(" + x + "))", nil
 		}
+		if n.Op == "^" {
+			return fmt.Sprintf("__pe.go.bit(\"~\",%s,0,%q)", x, c.bitType("~", n.X, nil)), nil
+		}
 		return "(" + n.Op + x + ")", nil
 
 	case *cBinary:
@@ -513,6 +516,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		r, err := c.emitNode(n.Right, false)
 		if err != nil {
 			return "", err
+		}
+		if bitwiseOps[n.Op] {
+			return fmt.Sprintf("__pe.go.bit(%q,%s,%s,%q)", n.Op, l, r, c.bitType(n.Op, n.Left, n.Right)), nil
 		}
 		if op, ok := c.int64Op(n.Op, n.Left, n.Right); ok {
 			if strings.HasPrefix(op, "cmp") {
@@ -702,6 +708,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		if err != nil {
 			return "", err
 		}
+		if op := strings.TrimSuffix(n.Op, "="); bitwiseOps[op] {
+			return fmt.Sprintf("%s = __pe.go.bit(%q,%s,%s,%q)", target, op, target, val, c.bitType(op, n.Target, n.Value)), nil
+		}
 		if len(n.Op) == 2 && n.Op[1] == '=' {
 			if op, ok := c.int64Op(n.Op[:1], n.Target, n.Value); ok {
 				return fmt.Sprintf("%s = __pe.go.i64(%q,%s,%s)", target, op, target, val), nil
@@ -824,6 +833,25 @@ func (c *ClientCompileContext) int64Op(op string, l, r cNode) (string, bool) {
 	return "", false
 }
 
+// bitwiseOps are Go's bitwise binary operators; browser code runs them through __pe.go.bit so
+// results follow Go's integer widths instead of JavaScript's 32-bit operators.
+var bitwiseOps = map[string]bool{"&": true, "|": true, "^": true, "&^": true, "<<": true, ">>": true}
+
+// bitType is the Go integer type a bitwise operation works in: a shift takes its left operand's
+// type, other operators the typed one of their operands. Untyped or unknown types mean int.
+func (c *ClientCompileContext) bitType(op string, l, r cNode) string {
+	operands := []cNode{l, r}
+	if op == "<<" || op == ">>" || r == nil {
+		operands = operands[:1]
+	}
+	for _, n := range operands {
+		if t := c.typeOf(n); isIntType(t) && !isUntyped(t) {
+			return t
+		}
+	}
+	return "int"
+}
+
 func (c *ClientCompileContext) isIntDivision(l, r cNode) bool {
 	lt, rt := c.typeOf(l), c.typeOf(r)
 	return isIntType(lt) && isIntType(rt)
@@ -899,6 +927,9 @@ func (c *ClientCompileContext) emitIdent(n *cIdent, isLValue bool) (string, erro
 	if c.Comp != nil {
 		if _, isState := c.Comp.StateMap[name]; isState {
 			return "__s." + name, nil
+		}
+		if _, isLH := c.Comp.LocalHandlers[name]; isLH && isLValue {
+			return "", localHandlerReassignError(c.Unit.File, c.Unit.Original, n.Offset, name)
 		}
 		if _, isDerived := c.Comp.Derived[name]; isDerived {
 			if isLValue {

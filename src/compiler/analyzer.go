@@ -489,6 +489,8 @@ func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
 
 	// Pass 2: check illegal direct state/trigger mutation outside handlers & record locals/localHandlers
 	var bodyStmts []ast.Stmt
+	handlerDecls := make(map[*ast.Ident]bool) // the identifiers declaring local handlers
+	handlerSets := make(map[*ast.Ident]bool)  // top-level `h = func() {...}` replacements (last one wins, as in Go)
 	for _, stmt := range comp.FuncDecl.Body.List {
 		if handledStmts[stmt] {
 			continue
@@ -508,6 +510,11 @@ func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
 				if len(st.Rhs) == len(st.Lhs) {
 					rhs := st.Rhs[idx]
 					if fl, ok := rhs.(*ast.FuncLit); ok {
+						if _, seen := comp.LocalHandlers[id.Name]; seen && st.Tok == token.ASSIGN {
+							handlerSets[id] = true
+						} else {
+							handlerDecls[id] = true
+						}
 						comp.LocalHandlers[id.Name] = sliceNode(goSrc, fset, fl)
 						continue
 					}
@@ -552,10 +559,49 @@ func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
 		}
 	}
 
+	u.checkLocalHandlerReassign(comp, handlerDecls, handlerSets)
 	u.classifyReactiveLocals(comp, bodyStmts, paramSet)
 
 	// Pass 3: collect reactive lyn.PageTitle / lyn.PageHead / lyn.PageRedirect effects
 	comp.PageEffects = collectPageEffects(comp, goSrc, fset)
+}
+
+// checkLocalHandlerReassign reports assignments to a local handler other than its declaration and
+// unconditional top-level replacements. The browser compiles a local handler once, from its func
+// literal, so `if cond { h = g }` or `h = g` would otherwise be silently ignored. Identifiers are
+// matched by their resolved object, so a shadowing `h := ...` in an inner scope is not reported.
+func (u *SourceUnit) checkLocalHandlerReassign(comp *ComponentInfo, decls, sets map[*ast.Ident]bool) {
+	objs := make(map[*ast.Object]bool)
+	for id := range decls {
+		if id.Obj != nil {
+			objs[id.Obj] = true
+		}
+	}
+	if len(objs) == 0 {
+		return
+	}
+	goSrc := u.Extracted.GoSource
+	ast.Inspect(comp.FuncDecl.Body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for _, lhs := range as.Lhs {
+			id, ok := lhs.(*ast.Ident)
+			if !ok || id.Obj == nil || !objs[id.Obj] || decls[id] || sets[id] {
+				continue
+			}
+			u.Errors = append(u.Errors, localHandlerReassignError(u.File, goSrc, u.Fset.Position(id.Pos()).Offset, id.Name))
+		}
+		return true
+	})
+}
+
+// localHandlerReassignError explains why a local handler can't be reassigned and how to choose instead.
+func localHandlerReassignError(file, src string, offset int, name string) *CompileError {
+	return NewError(file, src, offset,
+		fmt.Sprintf("local handler %q can't be reassigned: the browser always runs the func literal it was declared with", name),
+		fmt.Sprintf("Choose inside one handler instead, e.g. `%s := func() { if cond { other() } else { ... } }`.", name))
 }
 
 // checkStateMutations reports state variables or call triggers assigned outside event handlers.

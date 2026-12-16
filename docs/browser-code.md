@@ -9,7 +9,8 @@ statement; Lyn never emits JavaScript that silently behaves differently.
 
 | Go | Browser |
 |----|---------|
-| `x := v`, `x = v`, `x += v`, `x++` | yes |
+| `x := v`, `x = v`, `x++`, `x--` | yes |
+| `x op= v` for `+ - * / % & \| ^ << >> &^` | yes |
 | `var x T`, `var a, b = 1, 2`, `const k = 3` | yes; `var x T` gets Go's zero value for `T` (structs get their JSON shape) |
 | `a, b := b, a` / `a, b = b, a` | parallel assignment, like Go |
 | `v, ok := m[k]` | comma-ok map lookup |
@@ -37,6 +38,11 @@ if err != nil {
 and `data` (the server error payload). A single-result call `x := Save(name)` still throws on failure
 (the island reports it via `lyn:error`).
 
+A **variadic** server function works as in Go: `Sum(label, 1, 2, 3)`, `Sum(label, xs...)` and
+`Sum(label)` all call it. The browser sends the variadic arguments as one JSON array
+(`["label",[1,2,3]]`), which is also the shape to use when calling it over HTTP; leaving that array
+out means no values. (A `//lyn:route` endpoint can't be variadic: use a slice parameter.)
+
 A server function can't be called inside a callback that must return synchronously
 (`lyn.Filter(xs, func(x T) bool { return Check(x) })`): that is a compile error; call it in the
 handler body first.
@@ -62,6 +68,25 @@ server-side. Restrictions, each reported at compile time:
 - a `lyn.Node` value (e.g. `children`) can't be re-rendered by the browser: keep it outside reactive
   markup and toggle visibility (`hidden={!open}`) instead.
 
+## Local handlers
+
+`h := func() { ... }` in the component body is compiled once, from that func literal. Reassigning it
+(`if n > 10 { h = reset }`, or `h = g` in another handler) is a compile error, because the browser
+would keep running the original; choose inside one handler instead:
+
+```go
+h := func() {
+    if n > 10 {
+        n = 0
+    } else {
+        n++
+    }
+}
+```
+
+An unconditional top-level `h = func() { ... }` simply replaces it (the markup sees the last one, as
+in Go), and a new `h := ...` in an inner scope is a different variable.
+
 ## Types and data
 
 - Struct fields are accessed by their **JSON names**, resolved from the static type of the value
@@ -70,6 +95,10 @@ server-side. Restrictions, each reported at compile time:
   struct in the project agrees on its JSON key.
 - Composite literals zero omitted fields: `Item{}` is `{"id":0,"title":""}` in the browser.
 - Integer `/` truncates (`7/2 == 3`), as do `/=`; `%` follows Go's sign rules.
+- Bitwise operators `&`, `|`, `^`, `&^`, `<<`, `>>` and unary `^x` use Go's precedence and the
+  integer width of the operand's type: `1 << 40` works, `^uint8(0)` is `255`, `int8` and `uint32`
+  values wrap, `>>` is arithmetic for signed types, and a negative shift count panics. `int64`/`uint64`
+  results beyond ±2^53 are exact decimal strings, as with arithmetic.
 - **`int64` / `uint64`**: integers beyond JavaScript's exact range (±2^53) arrive from the server as
   exact decimal strings (a one-time console warning names the component), and arithmetic and ordering
   on `int64`/`uint64` values use exact 64-bit math (with Go's wrap-around), returning a number while

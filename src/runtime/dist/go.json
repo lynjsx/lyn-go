@@ -55,6 +55,7 @@
   "strconv_ParseBool2": "strconv_ParseBool2(r){const t=String(r??\"\");return/^(1|t|T|true|TRUE|True)$/.test(t)?[!0,null]:/^(0|f|F|false|FALSE|False)$/.test(t)?[!1,null]:[!1,numError(\"ParseBool\",r,\"invalid syntax\")]}",
   "i64": "i64(e,t,r){const n=e.length>1,i=e[0];if(\"number\"==typeof t&&\"number\"==typeof r&&Number.isInteger(t)&&Number.isInteger(r)){let e;if((\"/\"===i||\"%\"===i)&&0===r)throw new RangeError(\"integer divide by zero\");if(e=\"+\"===i?t+r:\"-\"===i?t-r:\"*\"===i?t*r:\"/\"===i?Math.trunc(t/r):t%r,Number.isSafeInteger(e)&&(!n||e>=0))return e}const g=e=>\"bigint\"==typeof e?e:\"string\"==typeof e&&/^\\s*[+-]?\\d+\\s*$/.test(e)?BigInt(e.trim()):BigInt(Math.trunc(Number(e)||0)),o=g(t),s=g(r);if((\"/\"===i||\"%\"===i)&&0n===s)throw new RangeError(\"integer divide by zero\");let u=\"+\"===i?o+s:\"-\"===i?o-s:\"*\"===i?o*s:\"/\"===i?o/s:o%s;u=n?BigInt.asUintN(64,u):BigInt.asIntN(64,u);const b=Number(u);return Number.isSafeInteger(b)?b:u.toString()}",
   "i64cmp": "i64cmp(t,r){if(\"number\"==typeof t&&\"number\"==typeof r)return t<r?-1:t>r?1:0;const e=t=>\"string\"==typeof t&&/^\\s*[+-]?\\d+\\s*$/.test(t)?BigInt(t.trim()):BigInt(Math.trunc(Number(t)||0)),n=e(t),i=e(r);return n<i?-1:n>i?1:0}",
+  "bit": "bit(t,n,i,e){const r=t=>\"bigint\"==typeof t?t:\"string\"==typeof t&&/^\\s*[+-]?\\d+\\s*$/.test(t)?BigInt(t.trim()):BigInt(Math.trunc(Number(t)||0)),s={int8:8,uint8:8,byte:8,int16:16,uint16:16,int32:32,rune:32,uint32:32}[e]||64,g=/^(uint|byte)/.test(e||\"\"),u=t=>g?BigInt.asUintN(s,t):BigInt.asIntN(s,t),o=u(r(n)),I=r(i);let a;if(\"<<\"===t||\">>\"===t){if(I<0n)throw new RangeError(\"negative shift amount\");const n=I>BigInt(s)?BigInt(s):I;a=\"<<\"===t?n===BigInt(s)?0n:o<<n:o>>n}else if(\"~\"===t)a=~o;else{const n=u(I);a=\"&\"===t?o&n:\"|\"===t?o|n:\"^\"===t?o^n:o&~n}a=u(a);const b=Number(a);return Number.isSafeInteger(b)||\"int64\"!==e&&\"uint64\"!==e?b:a.toString()}",
   "byteAt": "byteAt(t,e){const n=utf8Bytes(t),r=go.intval(e);if(r<0||r>=n.length)throw new RangeError(\"index out of range [\"+r+\"] with length \"+n.length);return n[r]}",
   "strSlice": "strSlice(t,e,i){const n=String(t??\"\");if(/^[\\x00-\\x7f]*$/.test(n))return n.slice(e,i);const o=utf8Bytes(n);return utf8Decode(o.slice(void 0===e?0:go.intval(e),void 0===i?o.length:go.intval(i)))}",
   "math_Abs": "math_Abs:a=>Math.abs(Number(a)||0)",
@@ -155,6 +156,7 @@
   ],
   "i64": [],
   "i64cmp": [],
+  "bit": [],
   "byteAt": [
    "utf8Bytes"
   ],

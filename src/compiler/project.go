@@ -559,6 +559,15 @@ func discoverRoutes(res *ProjectResult) {
 				validateRouteParams(pattern, comp.Params, comp.File, u.Original, comp.Offset, &res.Errors)
 			}
 
+			for _, p := range comp.Params {
+				if p.IsContext || p.IsNode || p.IsHandler || pageParamTypes[p.Type] {
+					continue
+				}
+				res.Errors = append(res.Errors, NewError(comp.File, u.Original, comp.Offset,
+					fmt.Sprintf("page %s: parameter %q has type %s, but page parameters come from the URL path", comp.Name, p.Name, p.Type),
+					"Use string, int, int64, float64 or bool, and parse anything else in the page (query values: lyn.Query, lyn.QueryInt)."))
+			}
+
 			if prev, dup := seenPagePatterns[pattern]; dup {
 				res.Errors = append(res.Errors, NewError(comp.File, u.Original, comp.Offset,
 					fmt.Sprintf("duplicate page route %q (already handled by %s)", pattern, prev.FQN)))
@@ -615,6 +624,9 @@ func discoverRoutes(res *ProjectResult) {
 		return res.Endpoints[i].Method < res.Endpoints[j].Method
 	})
 }
+
+// pageParamTypes are the parameter types the generated page wiring parses from URL path segments.
+var pageParamTypes = map[string]bool{"string": true, "int": true, "int64": true, "float64": true, "bool": true}
 
 func validateRouteParams(pattern string, params []ParamInfo, file, src string, offset int, errs *[]*CompileError) {
 	paramSet := make(map[string]bool)

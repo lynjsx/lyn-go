@@ -440,6 +440,8 @@ func (c *ClientCompileContext) typeOf(n cNode) string {
 		switch x.Op {
 		case "==", "!=", "<", "<=", ">", ">=", "&&", "||":
 			return "bool"
+		case "<<", ">>":
+			return c.typeOf(x.Left) // a shift has its left operand's type
 		}
 		lt, rt := c.typeOf(x.Left), c.typeOf(x.Right)
 		return combineArith(lt, rt)

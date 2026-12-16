@@ -1125,6 +1125,15 @@ func (e *goFileEmitter) emitServerFuncRegistration(fn *FuncInfo) string {
 		metaParams = append(metaParams, fmt.Sprintf("{Name: %q, Type: %q}", p.Name, p.Type))
 		argNames = append(argNames, strconv.Quote(p.Name))
 		varName := fmt.Sprintf("arg%d", posIdx)
+		if elem, ok := strings.CutPrefix(p.Type, "..."); ok {
+			// The browser sends a variadic parameter as one array; omitting it means no values.
+			decodeLines.WriteString(fmt.Sprintf("\t\t\tvar %s []%s\n", varName, elem))
+			decodeLines.WriteString(fmt.Sprintf("\t\t\tif _, ok := named[%q]; ok || (named == nil && len(pos) > %d) {\n\t\t\t\tif err := lyn.DecodeArg(pos, named, %d, %q, &%s); err != nil { return nil, err }\n\t\t\t}\n",
+				p.Name, posIdx, posIdx, p.Name, varName))
+			callExprArgs = append(callExprArgs, varName+"...")
+			posIdx++
+			continue
+		}
 		decodeLines.WriteString(fmt.Sprintf("\t\t\tvar %s %s\n", varName, p.Type))
 		decodeLines.WriteString(fmt.Sprintf("\t\t\tif err := lyn.DecodeArg(pos, named, %d, %q, &%s); err != nil { return nil, err }\n",
 			posIdx, p.Name, varName))

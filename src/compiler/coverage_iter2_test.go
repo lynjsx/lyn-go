@@ -404,15 +404,10 @@ func Demo() lyn.Node {
 	box.V = n
 	ptr := &Box{}
 	(*ptr).V = n
-	// a local handler reassigned under a state condition is not itself a derived value
-	h := func() {}
-	g := func() { n++ }
-	if n > 10 {
-		h = g
-	}
+	// (a local handler reassigned under a state condition is a compile error: TestLocalHandlerReassignment)
 	return <div>
 		<p>{doubled} {total} {sign} {kind} {arr[0]} {box.V} {ptr.V}</p>
-		<button onClick={() => h()}>x</button>
+		<button onClick={() => n++}>x</button>
 	</div>
 }
 `, "window.__pe.derive", "doubled=", "total++", "if(__pe.go.bool((x>3))){sign=1;}", "switch(", "arr[0]=__s.n", "box.V=__s.n")

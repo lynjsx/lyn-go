@@ -334,6 +334,34 @@
       return x < y ? -1 : x > y ? 1 : 0;
     },
 
+    // --- Bitwise operators (& | ^ &^ << >>, and unary ^ as '~') with Go semantics for the integer
+    // type t: two's complement at t's width, so shifts past 32 bits work and ^uint8(0) is 255.
+    // int64/uint64 results beyond 2^53 are exact decimal strings, as with i64.
+    bit(op, a, b, t) {
+      const big = (v) => {
+        if (typeof v === 'bigint') return v;
+        if (typeof v === 'string' && /^\s*[+-]?\d+\s*$/.test(v)) return BigInt(v.trim());
+        return BigInt(Math.trunc(Number(v) || 0));
+      };
+      const w = { int8: 8, uint8: 8, byte: 8, int16: 16, uint16: 16, int32: 32, rune: 32, uint32: 32 }[t] || 64;
+      const unsigned = /^(uint|byte)/.test(t || '');
+      const fit = (r) => (unsigned ? BigInt.asUintN(w, r) : BigInt.asIntN(w, r));
+      const x = fit(big(a)), y = big(b);
+      let r;
+      if (op === '<<' || op === '>>') {
+        if (y < 0n) throw new RangeError('negative shift amount');
+        const s = y > BigInt(w) ? BigInt(w) : y;
+        r = op === '<<' ? (s === BigInt(w) ? 0n : x << s) : x >> s;
+      } else if (op === '~') r = ~x;
+      else {
+        const z = fit(y);
+        r = op === '&' ? x & z : op === '|' ? x | z : op === '^' ? x ^ z : x & ~z;
+      }
+      r = fit(r);
+      const n = Number(r);
+      return Number.isSafeInteger(n) || (t !== 'int64' && t !== 'uint64') ? n : r.toString();
+    },
+
     // --- Go string indexing and slicing work on UTF-8 bytes
     byteAt(s, i) {
       const b = utf8Bytes(s);

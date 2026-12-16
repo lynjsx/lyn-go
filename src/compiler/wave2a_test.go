@@ -804,7 +804,7 @@ type BankUser struct {
 type BankUser struct { Role string `+"`json:\"wrong_from_test\"`"+` }
 `)
 	writeFile(t, dir, "core/broken_ignore.go", `package core; func ( broken syntax`)
-	writeFile(t, dir, "ui/pages/index.lyng", `package pages
+	writeFile(t, dir, "ui/widgets/index.lyng", `package widgets
 
 import (
 	"bank/core"
@@ -832,7 +832,7 @@ func Index(initial core.BankUser) lyn.Node {
 	var js string
 	for _, cf := range res.Compiled {
 		if strings.HasSuffix(cf.SourceFile, "index.lyng") {
-			js = cf.ComponentJS["bank/ui/pages.Index"]
+			js = cf.ComponentJS["bank/ui/widgets.Index"]
 		}
 	}
 	if !strings.Contains(js, `__s.u.role`) || !strings.Contains(js, `__s.u.user_id`) {
@@ -1072,7 +1072,7 @@ func TestWave2AEdgeCasesAndErrorPaths(t *testing.T) {
 	writeFile(t, dir, "ui/lib/api.lyng", `package lib
 func RemoteSave(n int) int { return n }
 `)
-	writeFile(t, dir, "ui/pages/complex.lyng", `package pages
+	writeFile(t, dir, "ui/widgets/complex.lyng", `package widgets
 
 import (
 	"demo/ui/lib"
@@ -1105,7 +1105,7 @@ func Complex(items []int) lyn.Node {
 	var compJS string
 	for _, cf := range res.Compiled {
 		if strings.HasSuffix(cf.SourceFile, "complex.lyng") {
-			compJS = cf.ComponentJS["demo/ui/pages.Complex"]
+			compJS = cf.ComponentJS["demo/ui/widgets.Complex"]
 		}
 	}
 	if !strings.Contains(compJS, "const hComplex=async()=>{") || !strings.Contains(compJS, "(await hComplex())") {
