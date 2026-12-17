@@ -135,6 +135,9 @@ type compEmitState struct {
 	inReactiveBlock bool
 	staticLoopVars  map[string]bool
 	rawText         bool // emitting the children of a <style> or <script> element
+	// conditional: emitting markup only some renders make (in an expression, or kept in a local of an inner block)
+	conditional bool
+	elHoists    map[int]*hoist // of elements whose bindings are conditional
 }
 
 // bindingCount is the number of browser bindings allocated so far for the component.
@@ -380,9 +383,12 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 			Helpers:       make(map[string]string),
 			BrowserComps:  make(map[string]string),
 		},
-		elIDs: make(map[*JsxElementNode]int),
+		elIDs:    make(map[*JsxElementNode]int),
+		elHoists: make(map[int]*hoist),
 	}
-	st.client.enableDerive()
+	fl := newFlowCtx(comp)
+	st.client.flow = fl
+	st.client.findSites()
 
 	for varName, ctxKey := range comp.Contexts {
 		st.bindings.Context[varName] = ctxKey
@@ -391,18 +397,11 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 		st.bindings.UsesLive = true
 	}
 
-	// Build rewritten body from the component's Go source
+	// The component's Go source, and the edits that make the generated body of it (offsets in GoSource)
 	goSrc := e.unit.Extracted.GoSource
 	fset := e.unit.Fset
 	bodyBase := comp.BodyStart + 1
 	bodyInner := goSrc[bodyBase : comp.BodyEnd-1]
-
-	// Collect exact byte-span edits for lyn.Live, lyn.LiveChannel, and lyn.Call statements
-	type bodyEdit struct {
-		start int
-		end   int
-		rep   string
-	}
 	var edits []bodyEdit
 
 	// 1. Compile reactive lyn.Live(...) & lyn.LiveChannel(...) declarations
@@ -412,11 +411,16 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 		}
 		rep := e.buildLiveGoReplacement(sv, goSrc, fset)
 		edits = append(edits, bodyEdit{
-			start: sv.StmtStart - bodyBase,
-			end:   sv.StmtEnd - bodyBase,
+			start: sv.StmtStart,
+			end:   sv.StmtEnd,
 			rep:   rep,
 		})
 	}
+
+	// The statements the browser runs again when state changes: one memoised derive function (derive.go). What they say
+	// about the component's conditions also holds in its markup, so they are compiled first.
+	der := st.client.newDeriver()
+	der.build()
 
 	// 2. Compile reactive lyn.Call(...) declarations into JS CallBinding specs + SSR RenderState stubs
 	for _, cd := range comp.Calls {
@@ -426,70 +430,70 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 		}
 		st.bindings.Calls = append(st.bindings.Calls, cb)
 		edits = append(edits, bodyEdit{
-			start: cd.StmtStart - bodyBase,
-			end:   cd.StmtEnd - bodyBase,
+			start: cd.StmtStart,
+			end:   cd.StmtEnd,
 			rep:   buildCallGoReplacement(cd),
 		})
 	}
 
-	// 3. Compile reactive lyn.PageTitle / lyn.PageHead / lyn.PageRedirect effects
-	for _, eff := range comp.PageEffects {
-		fnJS, err := st.client.EmitPageEffectTree(eff.Tree)
+	// 3. Compile reactive lyn.PageTitle / lyn.PageHead / lyn.PageRedirect effects. Those that only sometimes run are
+	// part of the derive function, which keeps their value in a variable.
+	for i, eff := range comp.PageEffects {
+		if !eff.Plain {
+			first := true
+			for _, before := range comp.PageEffects[:i] {
+				first = first && before.Var != eff.Var
+			}
+			if first {
+				st.bindings.Page = append(st.bindings.Page, PageBinding{Kind: eff.Kind, Fn: deriveVar + "(__s,__p)." + eff.Var})
+			}
+			continue
+		}
+		fl.hoist = fl.newHoist(eff.Stmt)
+		fnJS, err := st.client.EmitRenderExpr(eff.Expr, e.unit.Extracted.MapOffset(eff.Offset))
+		fl.hoist = nil
 		if err != nil {
 			return "", err
 		}
-		st.bindings.Page = append(st.bindings.Page, PageBinding{
-			Kind: eff.Kind,
-			Fn:   fnJS,
-		})
-	}
-
-	// Line markers in front of every body statement (the replaced lyn.Live / lyn.Call statements carry
-	// theirs in the replacement), so the generated Go reports `.lyng` lines.
-	skip := make([][2]int, len(edits))
-	for i := range edits {
-		skip[i] = [2]int{edits[i].start + bodyBase, edits[i].end + bodyBase}
-		edits[i].rep = srcLineMarker(e.unit.lyngLine(edits[i].start+bodyBase)) + edits[i].rep
-	}
-	for off, line := range e.unit.stmtMarkerOffsets(comp.FuncDecl.Body, skip) {
-		edits = append(edits, bodyEdit{start: off - bodyBase, end: off - bodyBase, rep: srcLineMarker(line)})
-	}
-
-	// Apply statement-level edits from end to start so offsets stay exact
-	if len(edits) > 0 {
-		sort.Slice(edits, func(i, j int) bool { return edits[i].start > edits[j].start })
-		for _, ed := range edits {
-			if ed.start >= 0 && ed.end <= len(bodyInner) && ed.start <= ed.end {
-				bodyInner = bodyInner[:ed.start] + ed.rep + bodyInner[ed.end:]
-			}
-		}
+		st.bindings.Page = append(st.bindings.Page, PageBinding{Kind: eff.Kind, Fn: fnJS})
 	}
 
 	// Track any top-level static lyn.Map / lyn.MapIndexed callbacks directly in component body (F1-04)
 	topStaticLoops := extractStaticMapLoopParamsFromAST(comp.FuncDecl.Body, comp)
 
-	// Replace JSX placeholders inside component body FIRST so we know whether this component is interactive (an island)
-	// and what locals need to be captured!
-	expandedBody, err := substituteJSXPlaceholders(bodyInner, func(id int) (string, error) {
+	// The block of a component whose root the browser renders, because what it returns depends on state
+	rootSlot := -1
+	if comp.RootReactive {
+		rootSlot = st.nextBlkSlot
+		st.nextBlkSlot++
+		st.bindings.Blocks[rootSlot] = deriveVar + "(__s,__p).$r()"
+	}
+
+	// Compile the markup in the body, so we know whether this component is interactive (an island) and what it reads
+	markup := make(map[int]string)
+	if _, err := substituteJSXPlaceholders(bodyInner, func(id int) (string, error) {
 		el := e.unit.Extracted.Trees[id]
 		if el == nil {
-			return "nil", nil
+			markup[id] = "nil"
+			return "", nil
 		}
+		prev := st.staticLoopVars
 		if vars := topStaticLoops[id]; len(vars) > 0 {
-			prev := st.staticLoopVars
 			st.staticLoopVars = mergeLoopVars(prev, vars)
-			res, err := e.emitGoJSX(el, st)
-			st.staticLoopVars = prev
-			return res, err
 		}
-		return e.emitGoJSX(el, st)
-	})
-	if err != nil {
+		res, err := e.emitPlacedJSX(id, el, st)
+		st.staticLoopVars = prev
+		markup[id] = res
+		return "", err
+	}); err != nil {
 		return "", err
 	}
 
-	// Reactive locals the bindings read: one memoised derive function per component (derive.go)
-	deriveJS, err := st.client.EmitDeriveFunc(st.client.usedDerived)
+	// Now that it is known what the markup and the handlers read, the derive function can leave the rest out
+	deriveJS, err := der.emit(false)
+	if fl.fs.tooBig {
+		return "", e.conditionsError(comp)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -563,8 +567,21 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 		e.res.DebugJS[comp.FQN] = debugJS
 	}
 
+	edits = append(edits, e.conditionEdits(fl)...)
+	edits = append(edits, e.returnEdits(st, rootSlot)...)
+	expandedBody, err := substituteJSXPlaceholders(applyBodyEdits(bodyInner, bodyBase, edits, e.unit, comp), func(id int) (string, error) {
+		return markup[id], nil
+	})
+	if err != nil {
+		return "", err
+	}
+	expandedBody = fl.expandInline(expandedBody)
+	if fl.fs.tooBig {
+		return "", e.conditionsError(comp)
+	}
+
 	// Rewrite lyn.State / lyn.Context / lyn.Page* / lyn.Query* calls inside the component body
-	rewritten := rewriteComponentBody(expandedBody, comp, st)
+	rewritten := rewriteComponentBody(expandedBody)
 
 	// Build parameter signature and forwarding argument list
 	paramsSig := formatParamList(comp.Params)
@@ -613,6 +630,12 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 	return out.String(), nil
 }
 
+func (e *goFileEmitter) conditionsError(comp *ComponentInfo) error {
+	return NewError(e.unit.File, e.unit.Original, comp.Offset,
+		fmt.Sprintf("component <%s> has too many conditions that depend on each other to tell which values the browser may get", comp.Name),
+		"Move part of it into a component of its own.")
+}
+
 func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string, error) {
 	e.needLyn = true
 
@@ -635,6 +658,17 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 	var attrsGo []string
 	var permAttr *JsxAttributeNode
 	needsElID := false
+	// A permission that depends on state: the browser renders the whole element
+	permBlock := false
+	if !st.inReactiveBlock && st.comp != nil && st.client != nil {
+		for _, a := range el.Attrs {
+			if a.Name == "permission" && a.Kind == JsxAttrExpr && ExprHasReactivity(a.Value, st.comp) {
+				permBlock = true
+				st.inReactiveBlock = true
+				defer func() { st.inReactiveBlock = false }()
+			}
+		}
+	}
 
 	// First scan attributes to see if this element has reactive attrs or inline events
 	for _, a := range el.Attrs {
@@ -660,12 +694,12 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 							"Wrap the iterated slice in lyn.State(...) so each iteration binds its loop variable in the browser.")
 					}
 				}
-				fnJS, err := st.client.EmitHandler(a.Value, a.ExprOffset)
+				elID := st.allocElID(el)
+				needsElID = true
+				fnJS, err := st.bindEl(elID, func() (string, error) { return st.client.EmitHandler(a.Value, a.ExprOffset) })
 				if err != nil {
 					return "", err
 				}
-				elID := st.allocElID(el)
-				needsElID = true
 				st.bindings.Events = append(st.bindings.Events, EventBinding{
 					El:    elID,
 					Event: domEv,
@@ -698,21 +732,24 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 							"Call lyn.Map directly inside the JSX (or wrap the slice in lyn.State(...)) so the browser can re-render each item.")
 					}
 				}
-				exprJS, err := st.client.EmitRenderExpr(a.Value, a.ExprOffset)
+				elID := st.allocElID(el)
+				needsElID = true
+				exprJS, err := st.bindEl(elID, func() (string, error) { return st.client.EmitRenderExpr(a.Value, a.ExprOffset) })
 				if err != nil {
 					return "", err
 				}
-				elID := st.allocElID(el)
-				needsElID = true
 				st.bindings.Attrs = append(st.bindings.Attrs, AttrBinding{
 					El:   elID,
 					Attr: a.Name,
 					Fn:   exprJS,
 				})
 			}
+			outer := st.conditional
+			st.conditional = true
 			goVal, err := DesugarGoExpr(a.Value, false, func(id int) (string, error) {
 				return e.emitGoJSX(e.unit.Extracted.Trees[id], st)
 			})
+			st.conditional = outer
 			if err != nil {
 				return "", NewError(e.unit.File, e.unit.Original, a.ExprOffset, "invalid attribute expression: "+err.Error())
 			}
@@ -722,13 +759,20 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 
 	if needsElID {
 		elID := st.elIDs[el]
-		attrsGo = append([]string{fmt.Sprintf(`lyn.Attr{Name: "data-pe-e", Value: %q}`, strconv.Itoa(elID))}, attrsGo...)
+		attr := fmt.Sprintf(`lyn.Attr{Name: "data-pe-e", Value: %q}`, strconv.Itoa(elID))
+		if h := st.elHoists[elID]; h != nil {
+			attr = st.client.flow.show(fmt.Sprintf("e%d", elID), attr, h)
+		}
+		attrsGo = append([]string{attr}, attrsGo...)
 	}
 
-	prevRaw := st.rawText
+	prevRaw, prevBlk := st.rawText, st.inReactiveBlock
 	st.rawText = isRawTextTag(el.Tag)
+	if permBlock {
+		st.inReactiveBlock = true
+	}
 	childExprs, err := e.emitGoChildren(el.Children, st)
-	st.rawText = prevRaw
+	st.rawText, st.inReactiveBlock = prevRaw, prevBlk
 	if err != nil {
 		return "", err
 	}
@@ -748,15 +792,9 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 		if err != nil {
 			return "", err
 		}
-		if permAttr.Kind == JsxAttrExpr && !st.inReactiveBlock && st.comp != nil && st.client != nil && ExprHasReactivity(permAttr.Value, st.comp) {
-			jsExpr, err := st.client.EmitBrowserJSX(el)
-			if err != nil {
-				return "", err
-			}
-			slot := st.nextBlkSlot
-			st.nextBlkSlot++
-			st.bindings.Blocks[slot] = jsExpr
-			return fmt.Sprintf("__lyn.ReactiveBlock(%d, %s)", slot, guarded), nil
+		if permBlock {
+			st.inReactiveBlock = false
+			return st.bindBlock(guarded, func() (string, error) { return st.client.EmitBrowserJSX(el) })
 		}
 		return guarded, nil
 	}
@@ -803,10 +841,11 @@ func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitSta
 				}
 			}
 
-			prevInBlk := st.inReactiveBlock
+			prevInBlk, prevCond := st.inReactiveBlock, st.conditional
 			if reactive && isBlock {
 				st.inReactiveBlock = true
 			}
+			st.conditional = true
 			var staticLoops map[int][]string
 			if !reactive && !st.inReactiveBlock && (strings.Contains(ch.Expr, "lyn.Map(") || strings.Contains(ch.Expr, "lyn.MapIndexed(") || strings.Contains(ch.Expr, "lyn.MapSlice(")) {
 				staticLoops = extractStaticMapLoopParams(ch.Expr)
@@ -821,7 +860,10 @@ func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitSta
 				}
 				return e.emitGoJSX(e.unit.Extracted.Trees[id], st)
 			})
-			st.inReactiveBlock = prevInBlk
+			st.inReactiveBlock, st.conditional = prevInBlk, prevCond
+			if ce, ok := err.(*CompileError); ok {
+				return nil, ce
+			}
 			if err != nil {
 				return nil, NewError(e.unit.File, e.unit.Original, ch.Offset, "invalid child expression: "+err.Error())
 			}
@@ -829,21 +871,17 @@ func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitSta
 			goExpr = markNodeFuncBodies(goExpr, e.unit.origLine(ch.Offset))
 
 			if reactive {
-				jsExpr, err := st.client.EmitRenderExpr(ch.Expr, ch.Offset)
+				emit := func() (string, error) { return st.client.EmitRenderExpr(ch.Expr, ch.Offset) }
+				var bound string
+				if isBlock {
+					bound, err = st.bindBlock(e.directComponentCall(ch.Expr, goExpr), emit)
+				} else {
+					bound, err = st.bindText(goExpr, emit)
+				}
 				if err != nil {
 					return nil, err
 				}
-				if isBlock {
-					slot := st.nextBlkSlot
-					st.nextBlkSlot++
-					st.bindings.Blocks[slot] = jsExpr
-					out = append(out, fmt.Sprintf("__lyn.ReactiveBlock(%d, %s)", slot, e.directComponentCall(ch.Expr, goExpr)))
-				} else {
-					slot := st.nextTextSlot
-					st.nextTextSlot++
-					st.bindings.Texts[slot] = jsExpr
-					out = append(out, fmt.Sprintf("__lyn.ReactiveText(%d, %s)", slot, goExpr))
-				}
+				out = append(out, bound)
 			} else {
 				// Non-reactive child expression: could be lyn.Node (like `children` or `lyn.Map(...)` or ternary with JSX) or scalar
 				if isBlock || isNodeExpr(ch.Expr, st.comp) {
@@ -926,12 +964,17 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 	}
 
 	// Check if any prop is reactive -> wrap entire child component call in a reactive block so browser updates it!
+	// (inside a block the browser already renders all of it)
 	hasReactiveProp := false
 	for _, a := range el.Attrs {
-		if a.Kind == JsxAttrExpr && !isEventAttrOnly(a.Name) && st.comp != nil && ExprHasReactivity(a.Value, st.comp) {
+		if a.Kind == JsxAttrExpr && !isEventAttrOnly(a.Name) && st.comp != nil && st.client != nil && !st.inReactiveBlock && ExprHasReactivity(a.Value, st.comp) {
 			hasReactiveProp = true
 			break
 		}
+	}
+	if hasReactiveProp {
+		st.inReactiveBlock = true
+		defer func() { st.inReactiveBlock = false }()
 	}
 
 	// Assemble ordered arguments for Go call
@@ -1010,15 +1053,9 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 		}
 	}
 
-	if hasReactiveProp && st.client != nil {
-		jsExpr, err := st.client.EmitBrowserJSX(el)
-		if err != nil {
-			return "", err
-		}
-		slot := st.nextBlkSlot
-		st.nextBlkSlot++
-		st.bindings.Blocks[slot] = jsExpr
-		return fmt.Sprintf("__lyn.ReactiveBlock(%d, %s)", slot, goCall), nil
+	if hasReactiveProp {
+		st.inReactiveBlock = false
+		return st.bindBlock(goCall, func() (string, error) { return st.client.EmitBrowserJSX(el) })
 	}
 
 	return goCall, nil
@@ -1036,24 +1073,30 @@ func (e *goFileEmitter) emitComponentPropArg(a *JsxAttributeNode, p ParamInfo, s
 			if st.comp != nil && isHandlerParam(st.comp, a.Value) {
 				return a.Value, nil
 			}
+			if st.client != nil && st.inReactiveBlock {
+				// The browser renders the component with its handlers; only the island's own markup binds them here
+				return "__lyn.Handler(-1)", nil
+			}
 			if st.client != nil {
-				if !st.inReactiveBlock && len(st.staticLoopVars) > 0 {
+				if len(st.staticLoopVars) > 0 {
 					if captured := findCapturedLoopVar(a.Value, st.staticLoopVars); captured != "" {
 						return "", NewError(e.unit.File, e.unit.Original, a.ExprOffset,
 							fmt.Sprintf("event handler %s captures loop variable %q inside a static lyn.Map; wrap the list in lyn.State(...) so it renders as a reactive block", a.Name, captured),
 							"Wrap the iterated slice in lyn.State(...) so each iteration binds its loop variable in the browser.")
 					}
 				}
-				fnJS, err := st.client.EmitHandler(a.Value, a.ExprOffset)
-				if err != nil {
-					return "", err
-				}
 				hid := st.nextHandler
 				st.nextHandler++
-				st.bindings.Handlers[hid] = fnJS
-				return fmt.Sprintf("__lyn.Handler(%d)", hid), nil
+				return st.bind(fmt.Sprintf("h%d", hid), fmt.Sprintf("__lyn.Handler(%d)", hid), func() error {
+					fnJS, err := st.client.EmitHandler(a.Value, a.ExprOffset)
+					st.bindings.Handlers[hid] = fnJS
+					return err
+				})
 			}
 		}
+		outer := st.conditional
+		st.conditional = true
+		defer func() { st.conditional = outer }()
 		return DesugarGoExpr(a.Value, p.IsNode, func(id int) (string, error) {
 			return e.emitGoJSX(e.unit.Extracted.Trees[id], st)
 		})
@@ -1074,24 +1117,22 @@ func (e *goFileEmitter) emitBrowserComponentDef(comp *ComponentInfo, parent *Cli
 		return "", fmt.Errorf("its source is not available")
 	}
 	nameJSON, _ := json.Marshal(comp.FQN)
-	body := comp.FuncDecl.Body.List
+	body := comp.BodyStmts
 	if len(body) == 0 {
 		return "", fmt.Errorf("it has no return statement")
 	}
-	ret, ok := body[len(body)-1].(*ast.ReturnStmt)
-	if !ok || len(ret.Results) != 1 {
-		return "", fmt.Errorf("its body must end with a single `return <markup>`")
-	}
-	// Statements before the final return run in the browser only as derived values; an earlier
-	// (conditional) return would be silently skipped, so reject it.
-	for _, stmt := range body[:len(body)-1] {
-		if pos := findNestedReturn(stmt); pos.IsValid() {
-			return "", NewError(unit.File, unit.Original, unit.Extracted.MapOffset(unit.Fset.Position(pos).Offset),
-				"early return statements can't be rendered in the browser",
-				"Use a single return with a ternary or && in the markup instead.")
+	// The browser computes all of it: every local is derived, and with more than one return, what it returns too
+	comp = comp.inBrowser()
+	var final *ast.ReturnStmt
+	if ret, ok := body[len(body)-1].(*ast.ReturnStmt); ok && len(comp.Returns) == 1 {
+		final = ret
+		comp.BodyStmts, comp.Returns = body[:len(body)-1], nil
+		if len(ret.Results) != 1 {
+			return "", fmt.Errorf("its body must end with a single `return <markup>`")
 		}
+	} else if len(comp.Returns) == 0 {
+		return "", fmt.Errorf("its body must end with a `return <markup>`")
 	}
-	retSrc := sliceNode(unit.Extracted.GoSource, unit.Fset, ret.Results[0])
 	ctx := &ClientCompileContext{
 		Unit:            unit,
 		Comp:            comp,
@@ -1108,11 +1149,16 @@ func (e *goFileEmitter) emitBrowserComponentDef(comp *ComponentInfo, parent *Cli
 		// Share helper / nested component registries with the island that renders this component.
 		ctx.HelperFuncs, ctx.BrowserComps = parent.HelperFuncs, parent.BrowserComps
 	}
-	ctx.enableDerive()
-	retOff := unit.Extracted.MapOffset(unit.Fset.Position(ret.Results[0].Pos()).Offset)
-	renderJS, err := ctx.EmitRenderExpr(retSrc, retOff)
-	if err != nil {
-		return "", err
+	ctx.flow = newFlowCtx(comp)
+	ctx.flow.all = true
+	renderJS := deriveVar + "(__s,__p).$r()"
+	if final != nil {
+		retSrc := sliceNode(unit.Extracted.GoSource, unit.Fset, final.Results[0])
+		retOff := unit.Extracted.MapOffset(unit.Fset.Position(final.Results[0].Pos()).Offset)
+		var err error
+		if renderJS, err = ctx.EmitRenderExpr(retSrc, retOff); err != nil {
+			return "", err
+		}
 	}
 	for i := len(comp.Directives.Permissions) - 1; i >= 0; i-- {
 		perm := comp.Directives.Permissions[i]
@@ -1127,11 +1173,6 @@ func (e *goFileEmitter) emitBrowserComponentDef(comp *ComponentInfo, parent *Cli
 		}
 		renderJS = fmt.Sprintf("(__pe.go.is_allowed(%s)?(%s):(%s))", string(keyJSON), renderJS, fbJS)
 	}
-	if parent != nil {
-		for fqn, fn := range ctx.ServerCalls {
-			parent.ServerCalls[fqn] = fn
-		}
-	}
 	var initParts []string
 	for _, sv := range comp.States {
 		initJS, err := ctx.EmitRenderExpr(sv.InitSrc, sv.Offset)
@@ -1141,9 +1182,16 @@ func (e *goFileEmitter) emitBrowserComponentDef(comp *ComponentInfo, parent *Cli
 		kb, _ := json.Marshal(sv.Name)
 		initParts = append(initParts, fmt.Sprintf("%s:%s", string(kb), initJS))
 	}
-	deriveJS, err := ctx.EmitDeriveFunc(ctx.usedDerived)
+	der := ctx.newDeriver()
+	der.build()
+	deriveJS, err := der.emit(final != nil)
 	if err != nil {
 		return "", err
+	}
+	if parent != nil {
+		for fqn, fn := range ctx.ServerCalls {
+			parent.ServerCalls[fqn] = fn
+		}
 	}
 	def := fmt.Sprintf("{name:%s,render:(__s,__p)=>(%s)}", string(nameJSON), renderJS)
 	if len(comp.States) > 0 {
@@ -1153,25 +1201,6 @@ func (e *goFileEmitter) emitBrowserComponentDef(comp *ComponentInfo, parent *Cli
 		return def, nil
 	}
 	return "(()=>{" + deriveDecl(deriveJS) + "return " + def + ";})()", nil
-}
-
-// findNestedReturn returns the position of the first return statement inside stmt (ignoring function literals).
-func findNestedReturn(stmt ast.Stmt) token.Pos {
-	pos := token.NoPos
-	ast.Inspect(stmt, func(n ast.Node) bool {
-		if pos.IsValid() {
-			return false
-		}
-		switch x := n.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt:
-			pos = x.Pos()
-			return false
-		}
-		return true
-	})
-	return pos
 }
 
 // browserUseError wraps an error raised while compiling code that must also run in the browser
@@ -1411,245 +1440,14 @@ var (
 	reLynPageCall    = regexp.MustCompile(`\blyn\.(PageTitle|PageHead|PageStatus|PageRedirect|PageNotFound|PageURL|PagePath|PageContext|PageCookie|Query|QueryInt|QueryBool)\(`)
 )
 
-func rewriteComponentBody(body string, comp *ComponentInfo, st *compEmitState) string {
+func rewriteComponentBody(body string) string {
 	// 1. Rewrite state declarations: `x := lyn.State(init)` -> `x := lyn.RenderState(__lyn, "x", init)`
 	out := reStateAssign.ReplaceAllString(body, `$1 := lyn.RenderState(__lyn, "$1", `)
 	// 2. Rewrite context declarations: `x := lyn.Context(key, init)` -> `x := lyn.RenderContextVar(__lyn, "x", key, init)`
 	out = reContextAssign.ReplaceAllString(out, `$1 := lyn.RenderContextVar(__lyn, "$1", `)
 	// 3. Rewrite lyn.Page*, lyn.Query*, and isAllowed/is_allowed/lyn.IsAllowed calls to __lyn.*
 	out = reLynPageCall.ReplaceAllString(out, `__lyn.$1(`)
-	out = rewritePermCalls(out)
-
-	// 4. Mark all state variables, call triggers, & local handlers as used (`_ = x`) so Go never errors on browser-only vars
-	var prefixLines strings.Builder
-	var suffixGuard strings.Builder
-	for _, sv := range comp.States {
-		suffixGuard.WriteString(fmt.Sprintf("\t_ = %s\n", sv.Name))
-	}
-	if len(comp.CallTriggers) > 0 {
-		triggers := make([]string, 0, len(comp.CallTriggers))
-		for tr := range comp.CallTriggers {
-			triggers = append(triggers, tr)
-		}
-		sort.Strings(triggers)
-		for _, tr := range triggers {
-			suffixGuard.WriteString(fmt.Sprintf("\t_ = %s\n", tr))
-		}
-	}
-	if len(comp.LocalHandlers) > 0 {
-		lhs := make([]string, 0, len(comp.LocalHandlers))
-		for lh := range comp.LocalHandlers {
-			lhs = append(lhs, lh)
-		}
-		sort.Strings(lhs)
-		for _, lh := range lhs {
-			suffixGuard.WriteString(fmt.Sprintf("\t_ = %s\n", lh))
-		}
-	}
-	// Derived locals the browser recomputes may be read only by handlers (DC-15): Go must not call them unused
-	for _, d := range comp.DerivedOrder {
-		if d != "_" && comp.StateMap[d] == nil && comp.LocalHandlers[d] == "" {
-			suffixGuard.WriteString(fmt.Sprintf("\t_ = %s\n", d))
-		}
-	}
-
-	// 5. Capture locals and wrap return expressions when component is an island
-	if st.isIsland {
-		var capLines strings.Builder
-		if len(st.client.CapturedLocals) > 0 {
-			keys := make([]string, 0, len(st.client.CapturedLocals))
-			for k := range st.client.CapturedLocals {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			pairs := make([]string, len(keys))
-			for i, k := range keys {
-				pairs[i] = fmt.Sprintf("%q: %s", k, k)
-			}
-			capLines.WriteString(fmt.Sprintf("\t__lyn.Capture(map[string]any{%s})\n", strings.Join(pairs, ", ")))
-		}
-		out = wrapTopLevelReturns(out, suffixGuard.String()+capLines.String())
-	} else if suffixGuard.Len() > 0 {
-		out = wrapTopLevelReturnsNoIsland(out, suffixGuard.String())
-	}
-
-	return prefixLines.String() + out
-}
-
-// wrapTopLevelReturns wraps every top-level `return <expr>` inside a component body
-// with capture statements and `__lyn.FinishIsland(<expr>)`.
-func wrapTopLevelReturns(body, beforeReturn string) string {
-	var out strings.Builder
-	i := 0
-	n := len(body)
-	braceDepth := 0
-	parenDepth := 0
-
-	for i < n {
-		ch := body[i]
-		// Skip comments and strings
-		if ch == '/' && i+1 < n && body[i+1] == '/' {
-			nl := strings.IndexByte(body[i:], '\n')
-			if nl < 0 {
-				out.WriteString(body[i:])
-				break
-			}
-			out.WriteString(body[i : i+nl+1])
-			i += nl + 1
-			continue
-		}
-		if ch == '"' || ch == '\'' || ch == '`' {
-			j := i + 1
-			for j < n && body[j] != ch {
-				if ch != '`' && body[j] == '\\' && j+1 < n {
-					j += 2
-					continue
-				}
-				j++
-			}
-			if j < n {
-				j++
-			}
-			out.WriteString(body[i:j])
-			i = j
-			continue
-		}
-		if ch == '{' {
-			braceDepth++
-		} else if ch == '}' {
-			braceDepth--
-		} else if ch == '(' {
-			parenDepth++
-		} else if ch == ')' {
-			parenDepth--
-		}
-
-		// Match `return` at function body level (not inside nested `func() { return ... }`)
-		if parenDepth == 0 && strings.HasPrefix(body[i:], "return") &&
-			(i == 0 || !isIdentPart(body[i-1])) &&
-			(i+6 >= n || !isIdentPart(body[i+6])) &&
-			!insideNestedFuncLit(body[:i]) {
-			// Scan return expression until end of statement (newline or `;` at matching depth)
-			exprStart := i + 6
-			j := exprStart
-			dP, dB, dK := 0, 0, 0
-			for j < n {
-				c := body[j]
-				if c == '"' || c == '\'' || c == '`' {
-					q := c
-					j++
-					for j < n && body[j] != q {
-						if q != '`' && body[j] == '\\' && j+1 < n {
-							j += 2
-							continue
-						}
-						j++
-					}
-					if j < n {
-						j++
-					}
-					continue
-				}
-				switch c {
-				case '(':
-					dP++
-				case ')':
-					dP--
-				case '{':
-					dB++
-				case '}':
-					if dB == 0 && dP == 0 && dK == 0 {
-						goto endRet
-					}
-					dB--
-				case '[':
-					dK++
-				case ']':
-					dK--
-				case '\n', ';':
-					if dP == 0 && dB == 0 && dK == 0 {
-						// Check if next non-space token starts with `(` (multi-line return)
-						if strings.TrimSpace(body[exprStart:j]) != "" {
-							goto endRet
-						}
-					}
-				}
-				j++
-			}
-		endRet:
-			retExpr := strings.TrimSpace(body[exprStart:j])
-			prefix, mark := moveTrailingLineMarker(out.String())
-			out.Reset()
-			out.WriteString(prefix)
-			out.WriteString(beforeReturn)
-			out.WriteString(mark)
-			if retExpr == "" || retExpr == "nil" {
-				out.WriteString("return __lyn.FinishIsland(nil)")
-			} else {
-				out.WriteString("return __lyn.FinishIsland(" + retExpr + ")")
-			}
-			i = j
-			continue
-		}
-
-		out.WriteByte(ch)
-		i++
-	}
-	return out.String()
-}
-
-func wrapTopLevelReturnsNoIsland(body, beforeReturn string) string {
-	idx := strings.Index(body, "return")
-	if idx < 0 {
-		return body + "\n" + beforeReturn
-	}
-	prefix, mark := moveTrailingLineMarker(body[:idx])
-	return prefix + beforeReturn + mark + body[idx:]
-}
-
-func insideNestedFuncLit(prefix string) bool {
-	// Count unmatched `func` blocks in prefix
-	funcOpens := 0
-	braceStack := []bool{} // true if this `{` opened a func literal
-	i := 0
-	n := len(prefix)
-	sawFunc := false
-	for i < n {
-		ch := prefix[i]
-		if ch == '"' || ch == '\'' || ch == '`' {
-			q := ch
-			i++
-			for i < n && prefix[i] != q {
-				if q != '`' && prefix[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				i++
-			}
-			i++
-			continue
-		}
-		if strings.HasPrefix(prefix[i:], "func") && (i == 0 || !isIdentPart(prefix[i-1])) && (i+4 >= n || !isIdentPart(prefix[i+4])) {
-			sawFunc = true
-			i += 4
-			continue
-		}
-		if ch == '{' {
-			braceStack = append(braceStack, sawFunc)
-			if sawFunc {
-				funcOpens++
-				sawFunc = false
-			}
-		} else if ch == '}' && len(braceStack) > 0 {
-			wasFunc := braceStack[len(braceStack)-1]
-			braceStack = braceStack[:len(braceStack)-1]
-			if wasFunc {
-				funcOpens--
-			}
-		}
-		i++
-	}
-	return funcOpens > 0
+	return rewritePermCalls(out)
 }
 
 func isHandlerParam(comp *ComponentInfo, expr string) bool {

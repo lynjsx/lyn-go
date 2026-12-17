@@ -84,7 +84,7 @@ func Parent(onFwd lyn.Handler) lyn.Node {
 	}
 	_ = note
 	_ = inner
-	if count < 0 { return nil }
+	if onFwd.IsZero() { return nil }
 	return (
 		<section data-flag={count > 0 ? <span>y</span> : <span>n</span>}>
 			<></>
@@ -409,8 +409,8 @@ func BadExpr() lyn.Node {
 	if _, err := eDef.emitBrowserComponentDef(defComp("Empty"), nil); err == nil || !strings.Contains(err.Error(), "no return") {
 		t.Fatalf("expected error for Empty, got %v", err)
 	}
-	if _, err := eDef.emitBrowserComponentDef(defComp("Early"), nil); err == nil || !strings.Contains(err.Error(), "early return") {
-		t.Fatalf("expected early return error, got %v", err)
+	if s, err := eDef.emitBrowserComponentDef(defComp("Early"), nil); err != nil || !strings.Contains(s, "render:(__s,__p)=>(__D(__s,__p).$r())") {
+		t.Fatalf("expected an early return to render in the browser, got %q %v", s, err)
 	}
 	if s, err := eDef.emitBrowserComponentDef(defComp("BadReturn"), nil); err != nil || !strings.Contains(s, "__D(__s,__p).d") || !strings.Contains(s, `d = __pe.go.i64("+",__s.x,2)`) {
 		t.Fatalf("expected derive function for reassigned local, got %q %v", s, err)
@@ -419,27 +419,6 @@ func BadExpr() lyn.Node {
 	defComp("BadStateInit").States[0].InitSrc = "@bad"
 	if _, err := eDef.emitBrowserComponentDef(defComp("BadStateInit"), nil); err == nil {
 		t.Fatalf("expected error for bad state init")
-	}
-
-	// wrapTopLevelReturnsNoIsland with and without `return`
-	if got := wrapTopLevelReturnsNoIsland("x := 1", "\t_ = x\n"); !strings.Contains(got, "_ = x") {
-		t.Fatalf("unexpected wrapTopLevelReturnsNoIsland without return: %q", got)
-	}
-	if got := wrapTopLevelReturnsNoIsland("return nil", "\t_ = x\n"); got != "\t_ = x\nreturn nil" {
-		t.Fatalf("unexpected wrapTopLevelReturnsNoIsland with return: %q", got)
-	}
-
-	// wrapTopLevelReturns with trailing comment without newline and escaped quote inside return expr
-	body := `return "a\"b" // trailing comment no newline`
-	wrapped := wrapTopLevelReturns(body, "")
-	if !strings.Contains(wrapped, `__lyn.FinishIsland("a\"b"`) {
-		t.Fatalf("unexpected wrapped return: %q", wrapped)
-	}
-	// wrapTopLevelReturns with line comment at EOF without newline
-	body2 := "return nil\n// eof comment"
-	wrapped2 := wrapTopLevelReturns(body2, "")
-	if !strings.Contains(wrapped2, "// eof comment") {
-		t.Fatalf("expected eof comment preserved: %q", wrapped2)
 	}
 
 	// Duplicate import path in addImp via user importing "context" explicitly alongside component

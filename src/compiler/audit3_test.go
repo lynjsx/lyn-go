@@ -414,8 +414,8 @@ func Demo() lyn.Node {
 		t.Errorf("expected browser component for Badge:\n%s", js)
 	}
 
-	// a browser-rendered component that can't run in the browser is a compile error
-	a3MustErr(t, `func Early(n int) lyn.Node {
+	// a browser-rendered component may return early
+	a3MustJS(t, `func Early(n int) lyn.Node {
 	if n > 1 {
 		return <b>big</b>
 	}
@@ -426,7 +426,7 @@ func Demo() lyn.Node {
 	n := lyn.State(1)
 	return <div>{n > 0 ? <Early n={n} /> : nil}</div>
 }
-`, "re-rendered in the browser", "early return")
+`, "window.__pe.fn.demo_Early=", "if(__pe.go.bool((__pe.go.i64cmp(__p.n,1)>0))){return{$r:")
 
 	// server-rendered markup can't be captured by island browser code
 	a3MustErr(t, `func Demo(children lyn.Node) lyn.Node {
@@ -993,12 +993,12 @@ func TestAudit3DeriveEdgeCases(t *testing.T) {
 	n := lyn.State(1)
 	x := 0
 	if n > 1 {
-		go func() {}()
-		x = 1
+		ch := make(chan int, 1)
+		x = <-ch
 	}
 	return <p>{x}</p>
 }
-`, "computes a value from state for the browser")
+`, "computes a value from state for the browser", "a3.lyng:")
 
 	// tuple / inc-dec / var forms, labelled side effects and closures in derived code
 	a3MustJS(t, `func Pair(n int) (int, int) { return n, n }

@@ -539,7 +539,7 @@ func (c *ClientCompileContext) isPackageName(name string) bool {
 
 // identType resolves the type of an identifier in the current scope.
 func (c *ClientCompileContext) identType(name string) string {
-	if c.localVars[name] {
+	if c.localVars[name] || c.blockLocals[name] != "" {
 		return c.localTypes[name]
 	}
 	if jsBrowserGlobals[name] {

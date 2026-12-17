@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -90,20 +91,25 @@ type CallDecl struct {
 	StmtEnd        int
 }
 
-// PageEffectTree models a leaf expression or conditional branch tree for reactive Page effects.
-type PageEffectTree struct {
-	Expr   string
-	Offset int
-	Cond   string
-	Then   *PageEffectTree
-	Else   *PageEffectTree
-}
-
-// PageEffect describes a reactive lyn.PageTitle, lyn.PageHead, or lyn.PageRedirect effect.
+// PageEffect is a lyn.PageTitle, lyn.PageHead, or lyn.PageRedirect call the browser repeats when state changes.
 type PageEffect struct {
 	Kind   string // "title", "head", "redirect"
-	Tree   *PageEffectTree
-	Offset int
+	Expr   string // its argument
+	Offset int    // of the argument, in GoSource
+	Stmt   ast.Stmt
+	// Plain says the call always runs: a top-level statement, before any return, that no other call of its kind
+	// overrides. The others run in the derive function (derive.go), where the statements around them decide.
+	Plain bool
+	Var   string // the derive function's variable holding its value ("" when Plain)
+}
+
+// flowReturn is a return statement of a component's body.
+type flowReturn struct {
+	Stmt   *ast.ReturnStmt
+	Offset int // in GoSource
+	Index  int
+	// Reactive: state decides whether it is reached, or what it returns, so the browser renders it.
+	Reactive bool
 }
 
 // ComponentInfo holds the analyzed structure of a single `.lyn` component function.
@@ -132,12 +138,17 @@ type ComponentInfo struct {
 	Derived        map[string]string // varName -> expr source
 	DerivedOrder   []string
 	Dependents     map[string]bool
-	LocalHandlers  map[string]string // varName -> func literal source
-	Locals         map[string]bool   // non-state local vars & params
-	LocalMapZero   map[string]string // map value zero JS for local/param vars
+	LocalHandlers  map[string]string     // varName -> func literal source
+	LocalFuncs     map[string]*localFunc // the same functions, for the code that calls them while rendering
+	pointers       map[string]string     // p -> x for `p := &x`
+	Locals         map[string]bool       // non-state local vars & params
+	LocalMapZero   map[string]string     // map value zero JS for local/param vars
 	LocalDecls     map[string]*LocalDecl
-	ReactiveParams map[string]int // params reassigned depending on state -> offset (not usable in browser code)
-	DeriveStmts    []ast.Stmt     // top-level statements that compute reactive (derived) locals, in source order
+	ReactiveParams map[string]int  // params reassigned depending on state -> offset (not usable in browser code)
+	ReactiveNames  map[string]bool // every name the browser computes from state: Derived and those of inner blocks
+	BodyStmts      []ast.Stmt      // the top-level statements of the body, without the lyn.State, lyn.Live and lyn.Call ones
+	Returns        []*flowReturn   // the returns of the body (not of its func literals), in source order
+	RootReactive   bool            // state decides what it returns: the browser renders its root as one block
 	FuncDecl       *ast.FuncDecl
 }
 
@@ -589,10 +600,10 @@ func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
 	}
 
 	u.checkLocalHandlerReassign(comp, handlerDecls, handlerSets)
+	comp.BodyStmts = bodyStmts
+	u.findLocalFuncs(comp, bodyStmts)
 	u.classifyReactiveLocals(comp, bodyStmts, paramSet)
-
-	// Pass 3: collect reactive lyn.PageTitle / lyn.PageHead / lyn.PageRedirect effects
-	comp.PageEffects = collectPageEffects(comp, goSrc, fset)
+	u.checkStatesBeforeReturns(comp)
 }
 
 // inlineMapLocals moves `rows := lyn.Map(xs, func(x T) lyn.Node { ... })` (also MapIndexed and
@@ -901,18 +912,22 @@ func (u *SourceUnit) checkStateMutations(comp *ComponentInfo, stmt ast.Stmt) {
 	})
 }
 
-// classifyReactiveLocals finds the component's reactive ("derived") locals: locals whose value depends on
-// state, either through the values assigned to them or because they are assigned under control flow (if,
-// for, range, switch) that depends on state. It iterates to a fixpoint since reactivity propagates.
-// comp.DeriveStmts receives the top-level statements that assign them, which the browser re-runs (see
-// derive.go) whenever state changes.
+// classifyReactiveLocals finds the component's reactive ("derived") locals and returns: those whose value depends on
+// state, through what is assigned or returned, or because state decides whether the statement runs: it is under an if,
+// for, range or switch that depends on state, or after a return (or a break or continue) that does. It iterates to a
+// fixpoint since reactivity propagates. The browser re-runs the statements that compute them (derive.go).
 func (u *SourceUnit) classifyReactiveLocals(comp *ComponentInfo, stmts []ast.Stmt, paramSet map[string]bool) {
 	goSrc := u.Extracted.GoSource
 	fset := u.Fset
 	firstSrc := make(map[string]string)
-	var order []string
 	reactive := make(map[string]bool)
 	reactiveParams := make(map[string]int)
+	returns := make(map[*ast.ReturnStmt]bool) // -> reactive
+	pageCalls := make(map[ast.Stmt]bool)      // lyn.PageTitle(...), ... -> reactive
+	reactiveLoops := make(map[ast.Stmt]bool)  // loops state can leave early: all of their body depends on it
+	inner := []map[string]bool{}              // the names declared in the blocks around the statement
+	var loops []ast.Stmt                      // the loops around the statement
+	nested := make(map[ast.Stmt]bool)         // page calls under an if, loop, switch or block
 
 	mark := func(id *ast.Ident, rhs ast.Expr) bool {
 		name := id.Name
@@ -941,18 +956,68 @@ func (u *SourceUnit) classifyReactiveLocals(comp *ComponentInfo, stmts []ast.Stm
 		}
 		return true
 	}
-	reads := func(n ast.Node) bool { return n != nil && exprReadsReactive(n, comp) }
+	innerReactive := func(name string) bool {
+		if !reactive[name] {
+			return false
+		}
+		for _, names := range inner {
+			if names[name] {
+				return true
+			}
+		}
+		return false
+	}
+	// Markup re-renders its own state, but not a name of an inner block: what holds such markup is reactive
+	reads := func(n ast.Node) bool {
+		return n != nil && (exprReadsReactive(n, comp) || len(inner) > 0 && u.markupMentions(n, innerReactive))
+	}
+	declare := func(id *ast.Ident) {
+		if len(inner) > 0 && id != nil {
+			inner[len(inner)-1][id.Name] = true
+		}
+	}
 
-	var walk func(stmts []ast.Stmt, ctrl bool) bool
-	var walkStmt func(st ast.Stmt, ctrl bool) bool
-	walkStmt = func(st ast.Stmt, ctrl bool) bool {
-		changed := false
+	changed := false
+	// walk and walkStmt return whether state can make the statements after them not run: exit for a return, jump
+	// for a break or continue of the loop or switch around them.
+	var walk func(stmts []ast.Stmt, ctrl bool) (exit, jump bool)
+	var walkStmt func(st ast.Stmt, ctrl bool) (exit, jump bool)
+	block := func(stmts []ast.Stmt, ctrl bool) (bool, bool) {
+		inner = append(inner, map[string]bool{})
+		exit, jump := walk(stmts, ctrl)
+		inner = inner[:len(inner)-1]
+		return exit, jump
+	}
+	loop := func(st ast.Stmt, stmts []ast.Stmt, ctrl bool) bool {
+		loops = append(loops, st)
+		exit, _ := block(stmts, ctrl || reactiveLoops[st])
+		loops = loops[:len(loops)-1]
+		if exit && !reactiveLoops[st] {
+			reactiveLoops[st], changed = true, true
+		}
+		return exit
+	}
+	scoped := func(f func() (bool, bool)) (bool, bool) {
+		inner = append(inner, map[string]bool{})
+		exit, jump := f()
+		inner = inner[:len(inner)-1]
+		return exit, jump
+	}
+	walkStmt = func(st ast.Stmt, ctrl bool) (exit, jump bool) {
+		if names, stateful := comp.hiddenWrites(st); len(names) > 0 && (ctrl || stateful || reads(st)) {
+			for _, name := range names {
+				changed = mark(&ast.Ident{NamePos: st.Pos(), Name: name}, nil) || changed
+			}
+		}
 		switch s := st.(type) {
 		case *ast.AssignStmt:
 			for i, lhs := range s.Lhs {
 				id := rootIdent(lhs)
 				if id == nil {
 					continue
+				}
+				if s.Tok == token.DEFINE {
+					declare(id)
 				}
 				var rhs ast.Expr
 				if len(s.Rhs) == len(s.Lhs) {
@@ -964,15 +1029,14 @@ func (u *SourceUnit) classifyReactiveLocals(comp *ComponentInfo, stmts []ast.Stm
 					continue
 				}
 				// A compound assignment (`x += v`, `m[k] = v`) also depends on the target's old value
-				if ctrl || reads(rhs) || (s.Tok != token.DEFINE && s.Tok != token.ASSIGN && reads(lhs)) {
-					if mark(id, rhs) {
-						changed = true
-					}
+				if ctrl || reads(rhs) || (s.Tok != token.DEFINE && s.Tok != token.ASSIGN && reads(lhs)) ||
+					(comp.RootReactive && rhs != nil && strings.Contains(sliceNode(goSrc, fset, rhs), "__lyn_jsx(")) {
+					changed = mark(id, rhs) || changed
 				}
 			}
 		case *ast.IncDecStmt:
-			if id := rootIdent(s.X); id != nil && ctrl && mark(id, nil) {
-				changed = true
+			if id := rootIdent(s.X); id != nil && ctrl {
+				changed = mark(id, nil) || changed
 			}
 		case *ast.DeclStmt:
 			if gd, ok := s.Decl.(*ast.GenDecl); ok {
@@ -982,14 +1046,16 @@ func (u *SourceUnit) classifyReactiveLocals(comp *ComponentInfo, stmts []ast.Stm
 						continue
 					}
 					for i, n := range vs.Names {
+						declare(n)
 						var rhs ast.Expr
 						if i < len(vs.Values) {
 							rhs = vs.Values[i]
 						} else if len(vs.Values) == 1 {
 							rhs = vs.Values[0]
 						}
-						if (ctrl || reads(rhs)) && mark(n, rhs) {
-							changed = true
+						if ctrl || reads(rhs) ||
+							(comp.RootReactive && rhs != nil && strings.Contains(sliceNode(goSrc, fset, rhs), "__lyn_jsx(")) {
+							changed = mark(n, rhs) || changed
 						}
 					}
 				}
@@ -997,71 +1063,140 @@ func (u *SourceUnit) classifyReactiveLocals(comp *ComponentInfo, stmts []ast.Stm
 		case *ast.ExprStmt:
 			// delete(m, k) / slices.Sort(x) mutate their first argument
 			if call, ok := s.X.(*ast.CallExpr); ok && len(call.Args) > 0 && isMutatingCall(call) {
-				if id := rootIdent(call.Args[0]); id != nil && (ctrl || reads(call)) && mark(id, nil) {
-					changed = true
+				if id := rootIdent(call.Args[0]); id != nil && (ctrl || reads(call)) {
+					changed = mark(id, nil) || changed
 				}
 			}
+			if _, arg, ok := matchLynPageEffectStmt(s); ok {
+				pageCalls[s] = ctrl || reads(arg)
+				nested[s] = len(inner) > 0
+			}
+		case *ast.ReturnStmt:
+			r := ctrl
+			for _, res := range s.Results {
+				r = r || reads(res)
+			}
+			returns[s] = r
+			return r, false
+		case *ast.BranchStmt:
+			if !ctrl {
+				return false, false
+			}
+			if len(loops) > 0 && s.Tok != token.FALLTHROUGH {
+				for i, l := range loops {
+					if (s.Label != nil || i == len(loops)-1) && !reactiveLoops[l] {
+						reactiveLoops[l], changed = true, true
+					}
+				}
+			}
+			return false, true
+		case *ast.LabeledStmt:
+			return walkStmt(s.Stmt, ctrl)
 		case *ast.BlockStmt:
-			changed = walk(s.List, ctrl) || changed
+			return block(s.List, ctrl)
 		case *ast.IfStmt:
-			if s.Init != nil {
-				changed = walkStmt(s.Init, ctrl) || changed
-			}
-			c := ctrl || reads(s.Cond) || (s.Init != nil && stmtAssignsReactive(s.Init, reactive))
-			changed = walk(s.Body.List, c) || changed
-			if s.Else != nil {
-				changed = walkStmt(s.Else, c) || changed
-			}
+			return scoped(func() (bool, bool) {
+				if s.Init != nil {
+					walkStmt(s.Init, ctrl)
+				}
+				c := ctrl || reads(s.Cond) || (s.Init != nil && stmtAssignsReactive(s.Init, reactive))
+				exit, jump := block(s.Body.List, c)
+				if s.Else != nil {
+					e, j := walkStmt(s.Else, c)
+					exit, jump = exit || e, jump || j
+				}
+				return exit, jump
+			})
 		case *ast.ForStmt:
-			if s.Init != nil {
-				changed = walkStmt(s.Init, ctrl) || changed
-			}
-			c := ctrl || reads(s.Cond) || (s.Post != nil && reads(s.Post)) || (s.Init != nil && reads(s.Init))
-			if s.Post != nil {
-				changed = walkStmt(s.Post, c) || changed
-			}
-			changed = walk(s.Body.List, c) || changed
+			return scoped(func() (bool, bool) {
+				if s.Init != nil {
+					walkStmt(s.Init, ctrl)
+				}
+				c := ctrl || reactiveLoops[s] || reads(s.Cond) || (s.Post != nil && reads(s.Post)) || (s.Init != nil && reads(s.Init))
+				if s.Post != nil {
+					walkStmt(s.Post, c)
+				}
+				return loop(s, s.Body.List, c), false
+			})
 		case *ast.RangeStmt:
-			c := ctrl || reads(s.X)
-			if c {
+			return scoped(func() (bool, bool) {
+				c := ctrl || reactiveLoops[s] || reads(s.X)
 				for _, kv := range []ast.Expr{s.Key, s.Value} {
-					if id, ok := kv.(*ast.Ident); ok && s.Tok == token.DEFINE && mark(id, nil) {
-						changed = true
+					if id, ok := kv.(*ast.Ident); ok && s.Tok == token.DEFINE {
+						declare(id)
+						if c {
+							changed = mark(id, nil) || changed
+						}
 					}
 				}
-			}
-			changed = walk(s.Body.List, c) || changed
-		case *ast.SwitchStmt:
-			if s.Init != nil {
-				changed = walkStmt(s.Init, ctrl) || changed
-			}
-			c := ctrl || reads(s.Tag) || (s.Init != nil && stmtAssignsReactive(s.Init, reactive))
+				return loop(s, s.Body.List, c), false
+			})
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt:
+			return scoped(func() (bool, bool) {
+				var init, assign ast.Stmt
+				var tag ast.Expr
+				var body *ast.BlockStmt
+				if sw, ok := s.(*ast.SwitchStmt); ok {
+					init, tag, body = sw.Init, sw.Tag, sw.Body
+				} else if sw, ok := s.(*ast.TypeSwitchStmt); ok {
+					init, assign, body = sw.Init, sw.Assign, sw.Body
+				}
+				if init != nil {
+					walkStmt(init, ctrl)
+				}
+				c := ctrl || (tag != nil && reads(tag)) || (assign != nil && reads(assign)) ||
+					(init != nil && stmtAssignsReactive(init, reactive))
+				for _, cl := range body.List {
+					cc, ok := cl.(*ast.CaseClause)
+					if !ok {
+						continue
+					}
+					for _, e := range cc.List {
+						c = c || reads(e) // the cases after this one depend on it too
+					}
+				}
+				exit := false
+				for _, cl := range body.List {
+					if cc, ok := cl.(*ast.CaseClause); ok {
+						e, _ := block(cc.Body, c)
+						exit = exit || e
+					}
+				}
+				return exit, false
+			})
+		case *ast.SelectStmt:
 			for _, cl := range s.Body.List {
-				cc := cl.(*ast.CaseClause) // an expression switch body holds only CaseClauses
-				cc2 := c
-				for _, e := range cc.List {
-					if reads(e) {
-						cc2 = true
-					}
+				if cc, ok := cl.(*ast.CommClause); ok {
+					e, _ := block(cc.Body, ctrl)
+					exit = exit || e
 				}
-				changed = walk(cc.Body, cc2) || changed
 			}
+			return exit, false
 		}
-		return changed
+		return false, false
 	}
-	walk = func(stmts []ast.Stmt, ctrl bool) bool {
-		changed := false
+	walk = func(stmts []ast.Stmt, ctrl bool) (exit, jump bool) {
 		for _, st := range stmts {
-			if walkStmt(st, ctrl) {
-				changed = true
+			e, j := walkStmt(st, ctrl)
+			exit, jump = exit || e, jump || j
+			ctrl = ctrl || e || j
+		}
+		return exit, jump
+	}
+	for again := true; again; again = changed {
+		changed = comp.growLocalFuncs()
+		walk(stmts, false)
+		if !comp.RootReactive {
+			for _, r := range returns {
+				if r {
+					comp.RootReactive, changed = true, true // markup kept in a local is now part of what the browser renders
+				}
 			}
 		}
-		return changed
-	}
-	for walk(stmts, false) {
 	}
 
-	// Keep only top-level locals (block-scoped names stay internal to the derive statements)
+	// Keep only top-level locals (block-scoped names stay internal to the derive function)
+	comp.ReactiveNames = reactive
 	for name := range reactive {
 		if !comp.Locals[name] {
 			delete(comp.Derived, name)
@@ -1069,30 +1204,11 @@ func (u *SourceUnit) classifyReactiveLocals(comp *ComponentInfo, stmts []ast.Stm
 		}
 		comp.Derived[name] = firstSrc[name]
 	}
+	var order []string
 	for _, st := range stmts {
-		if stmtAssignsReactive(st, reactive) {
-			comp.DeriveStmts = append(comp.DeriveStmts, st)
-		}
-		switch s := st.(type) {
-		case *ast.AssignStmt:
-			for _, lhs := range s.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && reactive[id.Name] && comp.Locals[id.Name] {
-					if !containsStr(order, id.Name) {
-						order = append(order, id.Name)
-					}
-				}
-			}
-		case *ast.DeclStmt:
-			if gd, ok := s.Decl.(*ast.GenDecl); ok {
-				for _, spec := range gd.Specs {
-					if vs, ok := spec.(*ast.ValueSpec); ok {
-						for _, n := range vs.Names {
-							if reactive[n.Name] && comp.Locals[n.Name] && !containsStr(order, n.Name) {
-								order = append(order, n.Name)
-							}
-						}
-					}
-				}
+		for _, id := range declaredIdents(st) {
+			if reactive[id.Name] && comp.Locals[id.Name] && !containsStr(order, id.Name) {
+				order = append(order, id.Name)
 			}
 		}
 	}
@@ -1100,6 +1216,213 @@ func (u *SourceUnit) classifyReactiveLocals(comp *ComponentInfo, stmts []ast.Stm
 	if len(reactiveParams) > 0 {
 		comp.ReactiveParams = reactiveParams
 	}
+
+	for st := range returns {
+		comp.Returns = append(comp.Returns, &flowReturn{Stmt: st, Offset: fset.Position(st.Pos()).Offset, Reactive: returns[st]})
+	}
+	sort.Slice(comp.Returns, func(i, j int) bool { return comp.Returns[i].Offset < comp.Returns[j].Offset })
+	for i, r := range comp.Returns {
+		r.Index = i
+	}
+	comp.PageEffects = u.pageEffects(comp, pageCalls, nested)
+}
+
+// inBrowser is the component as the browser computes it when it is part of markup the browser renders: there is no
+// server half, so every local, and every parameter the body changes, is computed there.
+func (comp *ComponentInfo) inBrowser() *ComponentInfo {
+	out := *comp
+	out.ReactiveParams = nil
+	out.PageEffects = nil
+	out.RootReactive = true
+	out.Derived = make(map[string]string, len(comp.Locals))
+	out.ReactiveNames = make(map[string]bool, len(comp.ReactiveNames))
+	for name := range comp.ReactiveNames {
+		out.ReactiveNames[name] = true
+	}
+	derive := func(name string) {
+		_, isHandler := comp.LocalHandlers[name]
+		_, isTrigger := comp.CallTriggers[name]
+		if name != "_" && comp.StateMap[name] == nil && !isHandler && !isTrigger {
+			out.Derived[name] = ""
+			out.ReactiveNames[name] = true
+		}
+	}
+	for name := range comp.Locals {
+		derive(name)
+	}
+	params := make(map[string]bool, len(comp.Params))
+	for _, p := range comp.Params {
+		params[p.Name] = true
+		if !comp.Locals[p.Name] || comp.LocalDecls[p.Name] != nil {
+			continue
+		}
+		delete(out.Derived, p.Name)
+		delete(out.ReactiveNames, p.Name)
+	}
+	for _, st := range comp.BodyStmts {
+		for _, name := range assignedNames(st, nil) {
+			if params[name] {
+				derive(name)
+			}
+		}
+	}
+	out.Returns = make([]*flowReturn, len(comp.Returns))
+	for i, r := range comp.Returns {
+		in := *r
+		in.Reactive = true
+		out.Returns[i] = &in
+	}
+	return &out
+}
+
+// pageEffects returns the lyn.Page* calls of the component the browser repeats: every PageTitle when one of them
+// depends on state (the last one that runs wins), and the PageHead and PageRedirect calls that do.
+func (u *SourceUnit) pageEffects(comp *ComponentInfo, calls, nested map[ast.Stmt]bool) []PageEffect {
+	offset := func(n ast.Node) int { return u.Fset.Position(n.Pos()).Offset }
+	stmts := make([]ast.Stmt, 0, len(calls))
+	titles, reactiveTitle := 0, false
+	for st, reactive := range calls {
+		stmts = append(stmts, st)
+		if kind, _, _ := matchLynPageEffectStmt(st); kind == "title" {
+			titles++
+			reactiveTitle = reactiveTitle || reactive
+		}
+	}
+	sort.Slice(stmts, func(i, j int) bool { return offset(stmts[i]) < offset(stmts[j]) })
+	var out []PageEffect
+	for _, st := range stmts {
+		kind, arg, _ := matchLynPageEffectStmt(st)
+		if kind == "title" && !reactiveTitle || kind != "title" && !calls[st] {
+			continue
+		}
+		eff := PageEffect{Kind: kind, Expr: sliceNode(u.Extracted.GoSource, u.Fset, arg), Offset: offset(arg), Stmt: st}
+		eff.Plain = !nested[st] && (kind != "title" || titles == 1) &&
+			(len(comp.Returns) == 0 || offset(st) < comp.Returns[0].Offset)
+		if !eff.Plain {
+			eff.Var = "$title"
+			if kind != "title" {
+				eff.Var = fmt.Sprintf("$%s%d", kind, len(out))
+			}
+		}
+		out = append(out, eff)
+	}
+	return out
+}
+
+// checkStatesBeforeReturns reports a lyn.State, lyn.Live, lyn.Context or lyn.Call after a return: a component always
+// has all of its state.
+func (u *SourceUnit) checkStatesBeforeReturns(comp *ComponentInfo) {
+	if len(comp.Returns) == 0 {
+		return
+	}
+	first := comp.Returns[0].Offset
+	seen := map[int]bool{}
+	for _, sv := range comp.States {
+		if sv.StmtStart < first || seen[sv.StmtStart] {
+			continue
+		}
+		seen[sv.StmtStart] = true
+		call := "lyn.State"
+		switch {
+		case sv.IsCallSlot:
+			call = "lyn.Call"
+		case sv.IsLive:
+			call = "lyn.Live"
+		case sv.ContextKey != "":
+			call = "lyn.Context"
+		}
+		u.Errors = append(u.Errors, NewError(u.File, u.Extracted.GoSource, sv.StmtStart,
+			fmt.Sprintf("%s() is after a return of component <%s>, so the component would only sometimes have this state", call, comp.Name),
+			"Move it above the first return."))
+	}
+}
+
+// declaredIdents returns the identifiers a statement assigns or declares.
+func declaredIdents(st ast.Stmt) []*ast.Ident {
+	var out []*ast.Ident
+	switch s := st.(type) {
+	case *ast.AssignStmt:
+		for _, lhs := range s.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok {
+				out = append(out, id)
+			}
+		}
+	case *ast.DeclStmt:
+		if gd, ok := s.Decl.(*ast.GenDecl); ok {
+			for _, spec := range gd.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					out = append(out, vs.Names...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// markupMentions reports whether markup placed by n (outside func literals) uses a name that is has.
+func (u *SourceUnit) markupMentions(n ast.Node, has func(name string) bool) bool {
+	found := false
+	ast.Inspect(n, func(n ast.Node) bool {
+		if _, isFn := n.(*ast.FuncLit); isFn || found {
+			return false
+		}
+		if id, ok := jsxPlaceholderID(n); ok {
+			found = u.treeMentions(u.Extracted.Trees[id], has, map[int]bool{id: true})
+		}
+		return true
+	})
+	return found
+}
+
+// jsxPlaceholderID is the number of the markup n stands for, when it is a __lyn_jsx(N) call.
+func jsxPlaceholderID(n ast.Node) (int, bool) {
+	call, ok := n.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return 0, false
+	}
+	fn, ok := call.Fun.(*ast.Ident)
+	lit, isLit := call.Args[0].(*ast.BasicLit)
+	if !ok || !isLit || fn.Name != "__lyn_jsx" {
+		return 0, false
+	}
+	id, err := strconv.Atoi(lit.Value)
+	return id, err == nil
+}
+
+func (u *SourceUnit) treeMentions(el *JsxElementNode, has func(string) bool, seen map[int]bool) bool {
+	if el == nil {
+		return false
+	}
+	src := func(expr string) bool {
+		if toks, err := lexClient(expr, 0); err == nil {
+			for i, t := range toks {
+				if t.Kind == tkIdent && (i == 0 || toks[i-1].Val != ".") && has(t.Val) {
+					return true
+				}
+			}
+		}
+		for _, m := range jsxPlaceholderRE.FindAllStringSubmatch(expr, -1) {
+			id, _ := strconv.Atoi(m[1])
+			if !seen[id] {
+				seen[id] = true
+				if u.treeMentions(u.Extracted.Trees[id], has, seen) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, a := range el.Attrs {
+		if a.Kind == JsxAttrExpr && src(a.Value) {
+			return true
+		}
+	}
+	for _, ch := range el.Children {
+		if ch.Kind == JsxChildExpr && src(ch.Expr) || ch.Kind == JsxChildElement && u.treeMentions(ch.Element, has, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsStr(list []string, s string) bool {
@@ -1375,38 +1698,6 @@ func matchCallExpr(call *ast.CallExpr, src string, fset *token.FileSet) (bool, s
 	return false, ""
 }
 
-type pageBranch struct {
-	cond   ast.Expr // nil for else
-	body   []ast.Stmt
-	offset int
-}
-
-func flattenIfChain(ifStmt *ast.IfStmt, fset *token.FileSet) []pageBranch {
-	var branches []pageBranch
-	cur := ifStmt
-	for cur != nil {
-		var body []ast.Stmt
-		if cur.Body != nil {
-			body = cur.Body.List
-		}
-		branches = append(branches, pageBranch{
-			cond:   cur.Cond,
-			body:   body,
-			offset: fset.Position(cur.Cond.Pos()).Offset,
-		})
-		switch els := cur.Else.(type) {
-		case *ast.IfStmt:
-			cur = els
-		case *ast.BlockStmt:
-			branches = append(branches, pageBranch{body: els.List, offset: fset.Position(els.Pos()).Offset})
-			cur = nil
-		default:
-			cur = nil
-		}
-	}
-	return branches
-}
-
 func matchLynPageEffectStmt(stmt ast.Stmt) (kind string, arg ast.Expr, ok bool) {
 	es, ok := stmt.(*ast.ExprStmt)
 	if !ok {
@@ -1441,140 +1732,6 @@ func matchLynPageEffectStmt(stmt ast.Stmt) (kind string, arg ast.Expr, ok bool) 
 	return "", nil, false
 }
 
-// collectPageEffects is called by analyzeComponent, so comp.FuncDecl.Body is set.
-func collectPageEffects(comp *ComponentInfo, goSrc string, fset *token.FileSet) []PageEffect {
-	var effects []PageEffect
-
-	// 1. PageTitle: last-write-wins tree across top-level & if/else chains
-	nullLeaf := &PageEffectTree{Expr: "null", Offset: comp.BodyStart}
-	hasTitle := false
-	titleReactive := false
-	titleOff := comp.BodyStart
-
-	var walkTitle func(stmts []ast.Stmt, cur *PageEffectTree, condReactive bool) *PageEffectTree
-	walkTitle = func(stmts []ast.Stmt, cur *PageEffectTree, condReactive bool) *PageEffectTree {
-		for _, s := range stmts {
-			switch st := s.(type) {
-			case *ast.BlockStmt:
-				cur = walkTitle(st.List, cur, condReactive)
-			case *ast.IfStmt:
-				branches := flattenIfChain(st, fset)
-				vals := make([]*PageEffectTree, len(branches))
-				changed := false
-				brReactive := condReactive
-				for i, b := range branches {
-					if b.cond != nil && exprReadsReactive(b.cond, comp) {
-						brReactive = true
-					}
-					v := walkTitle(b.body, cur, brReactive)
-					vals[i] = v
-					if v != cur {
-						changed = true
-					}
-				}
-				if changed {
-					tree := cur
-					last := len(branches) - 1
-					if branches[last].cond == nil {
-						tree = vals[last]
-						last--
-					}
-					for i := last; i >= 0; i-- {
-						tree = &PageEffectTree{
-							Cond:   sliceNode(goSrc, fset, branches[i].cond),
-							Offset: branches[i].offset,
-							Then:   vals[i],
-							Else:   tree,
-						}
-					}
-					cur = tree
-				}
-			default:
-				if kind, arg, ok := matchLynPageEffectStmt(s); ok && kind == "title" {
-					hasTitle = true
-					titleOff = fset.Position(s.Pos()).Offset
-					if condReactive || exprReadsReactive(arg, comp) {
-						titleReactive = true
-					}
-					cur = &PageEffectTree{
-						Expr:   sliceNode(goSrc, fset, arg),
-						Offset: fset.Position(arg.Pos()).Offset,
-					}
-				}
-			}
-		}
-		return cur
-	}
-	titleTree := walkTitle(comp.FuncDecl.Body.List, nullLeaf, false)
-	if hasTitle && titleReactive {
-		effects = append(effects, PageEffect{Kind: "title", Tree: titleTree, Offset: titleOff})
-	}
-
-	// 2. PageHead and PageRedirect: each reactive call becomes its own guarded effect
-	type guardCond struct {
-		expr     string
-		neg      bool
-		reactive bool
-		offset   int
-	}
-	var collectGuarded func(stmts []ast.Stmt, conds []guardCond)
-	collectGuarded = func(stmts []ast.Stmt, conds []guardCond) {
-		for _, s := range stmts {
-			switch st := s.(type) {
-			case *ast.BlockStmt:
-				collectGuarded(st.List, conds)
-			case *ast.IfStmt:
-				branches := flattenIfChain(st, fset)
-				var prior []guardCond
-				for _, b := range branches {
-					brConds := make([]guardCond, 0, len(conds)+len(prior)+1)
-					brConds = append(brConds, conds...)
-					brConds = append(brConds, prior...)
-					if b.cond != nil {
-						cExpr := sliceNode(goSrc, fset, b.cond)
-						cReact := exprReadsReactive(b.cond, comp)
-						brConds = append(brConds, guardCond{expr: cExpr, neg: false, reactive: cReact, offset: b.offset})
-						prior = append(prior, guardCond{expr: cExpr, neg: true, reactive: cReact, offset: b.offset})
-					}
-					collectGuarded(b.body, brConds)
-				}
-			default:
-				kind, arg, ok := matchLynPageEffectStmt(s)
-				if !ok || (kind != "head" && kind != "redirect") {
-					continue
-				}
-				isReact := exprReadsReactive(arg, comp)
-				for _, c := range conds {
-					if c.reactive {
-						isReact = true
-						break
-					}
-				}
-				if !isReact {
-					continue
-				}
-				stmtOff := fset.Position(s.Pos()).Offset
-				tree := &PageEffectTree{
-					Expr:   sliceNode(goSrc, fset, arg),
-					Offset: fset.Position(arg.Pos()).Offset,
-				}
-				empty := &PageEffectTree{Expr: "null", Offset: stmtOff}
-				for i := len(conds) - 1; i >= 0; i-- {
-					if conds[i].neg {
-						tree = &PageEffectTree{Cond: conds[i].expr, Offset: conds[i].offset, Then: empty, Else: tree}
-					} else {
-						tree = &PageEffectTree{Cond: conds[i].expr, Offset: conds[i].offset, Then: tree, Else: empty}
-					}
-				}
-				effects = append(effects, PageEffect{Kind: kind, Tree: tree, Offset: stmtOff})
-			}
-		}
-	}
-	collectGuarded(comp.FuncDecl.Body.List, nil)
-
-	return effects
-}
-
 func exprReadsReactive(node ast.Node, comp *ComponentInfo) bool {
 	found := false
 	hasStates := len(comp.States) > 0
@@ -1601,7 +1758,7 @@ func exprReadsReactive(node ast.Node, comp *ComponentInfo) bool {
 				found = true
 				return false
 			}
-			if comp.Dependents[id.Name] {
+			if comp.Dependents[id.Name] || comp.callsReactive(id.Name) {
 				found = true
 				return false
 			}
