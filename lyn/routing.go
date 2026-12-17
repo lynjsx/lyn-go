@@ -9,12 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
 // LayoutFunc wraps a child Node inside a layout component.
@@ -43,7 +47,12 @@ type Response struct {
 
 // JSONResponse builds a JSON Response.
 func JSONResponse(status int, v any) *Response {
-	b, _ := json.Marshal(v)
+	b, err := jsonx.Marshal(v)
+	if err != nil {
+		log.Printf("lyn: can't encode the JSON response: %s", logText(err))
+		status = http.StatusInternalServerError
+		b, _ = jsonx.Marshal(map[string]any{"error": "Internal server error: the response can't be encoded as JSON"})
+	}
 	h := make(http.Header)
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	return &Response{Status: status, Headers: h, Body: b}
@@ -509,6 +518,10 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 			writeEndpointError(w, NewRpcError("Request body too large", http.StatusRequestEntityTooLarge), debug)
 			return
 		}
+		if !utf8.Valid(body) { // (see the same check in rpc.go)
+			writeEndpointError(w, NewRpcError("Invalid JSON body: not valid UTF-8", http.StatusBadRequest), debug)
+			return
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r = r.WithContext(WithHTTP(r.Context(), w, r))
 	} else if r.Method == http.MethodHead {
@@ -552,8 +565,20 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(res)
+	writeEndpointJSON(w, http.StatusOK, res)
+}
+
+// writeEndpointJSON writes an endpoint's JSON answer (jsonx: NaN and ±Inf as null). A value that can't be
+// encoded is a 500 with {"error": ...}, never a 200 with an empty body.
+func writeEndpointJSON(w http.ResponseWriter, status int, v any) {
+	b, err := jsonx.Marshal(v)
+	if err != nil {
+		log.Printf("lyn: can't encode the endpoint's response as JSON: %s", logText(err))
+		status = http.StatusInternalServerError
+		b, _ = jsonx.Marshal(map[string]any{"error": "Internal server error: the response can't be encoded as JSON"})
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(append(b, '\n'))
 }
 
 // InvalidBodyError converts a JSON decoding error for an endpoint body (or one of
@@ -617,16 +642,14 @@ func writeEndpointError(w http.ResponseWriter, err error, debug bool) {
 		if rpcErr.Data != nil {
 			payload["data"] = rpcErr.Data
 		}
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(payload)
+		writeEndpointJSON(w, status, payload)
 		return
 	}
 	msg := "Internal server error"
 	if debug {
 		msg = err.Error()
 	}
-	w.WriteHeader(http.StatusInternalServerError)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": msg})
+	writeEndpointJSON(w, http.StatusInternalServerError, map[string]any{"error": msg})
 }
 
 func normalizePattern(p string) string {

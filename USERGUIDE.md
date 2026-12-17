@@ -602,6 +602,24 @@ func Search() lyn.Node {
 }
 ```
 
+`lyn.Query`, `lyn.QueryInt`, `lyn.QueryBool`, `lyn.PageCookie`, `lyn.PagePath` and `lyn.PageContext` read the request of the page being rendered, so they work in a component's body only. Anywhere else (a `//lyn:route` endpoint, a server function, a helper) they are a compile error, since they could only return their default. In a GET endpoint, declare the query value as a parameter, or read all of them from the request:
+
+```go
+package api
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+//lyn:route GET /api/search
+func Search(ctx context.Context, q string, page int) map[string]any { // ?q=tea&page=2
+	tags := lyn.Request(ctx).URL.Query()["tag"] // ?tag=a&tag=b gives [a b]
+	return map[string]any{"q": q, "page": page, "tags": tags}
+}
+```
+
 ---
 
 ### 4.4 Reading & Writing Cookies

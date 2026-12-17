@@ -25,6 +25,7 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/broadcast"
 	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
 // ChannelGuard authorizes whether an HTTP request may subscribe to a matched channel.
@@ -332,7 +333,7 @@ func (m *Manager) recordCursor(id int64) {
 }
 
 func (m *Manager) notifyHub(ctx context.Context, client *http.Client, hubURL, secret string, ev Event) {
-	body, err := json.Marshal(ev)
+	body, err := jsonx.Marshal(ev)
 	if err != nil {
 		return
 	}
@@ -930,7 +931,7 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 }
 
 func writeSSEEvent(w io.Writer, ev Event) {
-	b, err := json.Marshal(ev)
+	b, err := jsonx.Marshal(ev) // (NaN and ±Inf in a payload as null: see jsonx)
 	if err != nil {
 		return
 	}
@@ -1219,5 +1220,9 @@ func computeETag(cursor int64, channels []string) string {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	b, err := jsonx.Marshal(v)
+	if err != nil {
+		b = []byte(`{"error":"the response can't be encoded as JSON"}`)
+	}
+	_, _ = w.Write(append(b, '\n'))
 }

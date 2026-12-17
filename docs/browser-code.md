@@ -56,7 +56,8 @@ Open `http://127.0.0.1:8080/hello` (or the port you passed with `--port`). The f
 | The component body (everything before `return`) | yes, once per request | only the lines that read state ([derived values](glossary.md#derived-value)) |
 | `{expr}` in markup | yes, for the first HTML | yes, again whenever `expr` reads state that changed |
 | Event handlers (`onClick={() => ...}`) | no | yes, on every event |
-| A Go function from a `.lyng` file that a handler calls (e.g. `Save(x)`) | yes, as an RPC | no: the browser sends a request to `POST /_lyn/rpc` and waits |
+| An **exported** Go function from a `.lyng` file that a handler calls (e.g. `Save(x)`) | yes, as an RPC | no: the browser sends a request to `POST /_lyn/rpc` and waits |
+| An **unexported** function (e.g. `slugify(x)`) | yes, where Go code calls it | yes, as a copy compiled to JavaScript; never as an RPC |
 
 A component that has state or handlers is an [island](glossary.md#island): its HTML carries its state, and the browser script takes over that part of the page ([hydration](glossary.md#hydration)). A component without state or handlers ships no JavaScript at all.
 
@@ -448,9 +449,21 @@ The handler `() => messages = 0` still belongs to `Inbox`, so it changes `Inbox`
 Cause: browser code reads a package-level variable (`var team = ...`). Package variables are not sent to the browser, and `lyn check` doesn't catch this yet.
 Fix: copy the value into a local in the component body (`people := team`, or `people := listTeam()`). Lyn sends the locals that browser code reads with the page.
 
-**The console shows `ReferenceError: slices is not defined` (or `strings`, `cap`, `copy`).**
-Cause: browser code calls a function that has no browser version, such as `slices.Delete`, `strings.Title`, `cap` or `copy`. These compile today but fail when they run.
+**`lyn check` says `slices.Delete() has no browser version, so it can't run in browser code`.**
+Cause: browser code calls a function that has no browser version, such as `slices.Delete`, `strings.Title`, `time.Now`, `cap` or `copy`.
 Fix: use a function from [the list below](#standard-library-and-lyn-helpers-in-the-browser) (for example `slices.Concat(items[:i], items[i+1:])` instead of `slices.Delete`), or move the work into a server function.
+
+**`lyn check` says `slugify() is unexported, so it is not a server function, and it can't run in the browser either`.**
+Cause: a handler calls an unexported function that uses something the browser doesn't have (the database, `os`, a package without a browser version). Only exported functions are server functions; an unexported one is a helper that runs where it is called.
+Fix: export it (`Slugify`) to make it a server function, and guard it (`//lyn:auth`, `//lyn:permission`) if it needs a signed-in user, since anyone can call a server function over HTTP. Or keep the helper to code the browser can run.
+
+**`lyn check` says `assignment mismatch: 2 variables but EchoFloat() returns 1 values`.**
+Cause: the two-value form `r, err := F(x)` needs `F` to return `(T, error)`, as in Go. The `err` is `F`'s own error result, which also carries a failed request.
+Fix: declare `func EchoFloat(x float64) (string, error)`, or use the one-value form `r := EchoFloat(x)` (which throws when the call fails).
+
+**`lyn check` says `parseTask() returns 2 values; multi-value calls are only supported in event handlers`.**
+Cause: the component body or markup calls a function with two results (`parsed, err := parseTask(draft)`). Derived values and markup are expressions the browser recomputes; only handlers (and the two-value `strconv` calls) take several results.
+Fix: return one value that carries the error, such as a struct with an `Err string` field, or call the function in a handler and keep the results in state.
 
 **I assign a variable in a handler but the page doesn't change.**
 Cause: the variable is a plain local (`label := "few"`), not state. Its value was written into the HTML once.
@@ -473,8 +486,12 @@ Cause: `onChange` on a text `<input>` fires on blur, as in plain HTML.
 Fix: use `onInput` for text boxes; keep `onChange` for `<select>` and checkboxes.
 
 **`lyn check` says `event handler syntax error: expected "]", got ":"`.**
-Cause: a three-index slice (`items[:i:i]`), which browser code doesn't support. `make(...)` gives a similar syntax error.
+Cause: a three-index slice (`items[:i:i]`), which browser code doesn't support. `make(...)` is a compile error too.
 Fix: use `slices.Concat`, `slices.Clone`, or a composite literal (`[]int{}`) with `append`.
+
+**`lyn check` says `slices.Reverse() has no result ..., so it can't be used as a value`.**
+Cause: `xs = slices.Reverse(xs)`. `slices.Reverse`, `slices.Sort`, `slices.SortFunc` and `delete` change their argument in place and return nothing, as in Go.
+Fix: call it as a statement: `slices.Reverse(xs)`, then use `xs`.
 
 **`lyn check` says `server function Check() can't be called inside the callback passed to lyn.Filter`.**
 Cause: a server call takes time, but the `lyn.Filter` callback must answer at once.
@@ -487,7 +504,7 @@ Fix: use the two-value form `x, err := Save(name)` and check `err`.
 ## FAQ
 
 **Can I call any Go function from a handler?**
-Functions defined in a `.lyng` file become server functions: the handler calls them over HTTP and waits for the answer. A function with a guard (`//lyn:auth`, `//lyn:permission`, `//lyn:ratelimit`, `//lyn:middleware`) always runs on the server, also when reactive markup such as `{Price(qty)}` uses it. Standard library functions only run in the browser if they are in [the list below](#standard-library-and-lyn-helpers-in-the-browser).
+**Exported** functions defined in a `.lyng` file (`Save`) are server functions: the handler calls them over HTTP and waits for the answer. A function with a guard (`//lyn:auth`, `//lyn:permission`, `//lyn:ratelimit`, `//lyn:middleware`) or a `//lyn:service` directive is one too, exported or not, and always runs on the server, also when reactive markup such as `{Price(qty)}` uses it. Any other **unexported** function (`slugify`) is never a server function, so nobody can call it over HTTP: handlers and markup run a browser copy of it (and of the unexported functions it calls), and if it can't run in the browser that is a compile error. Standard library functions only run in the browser if they are in [the list below](#standard-library-and-lyn-helpers-in-the-browser).
 
 **Can I use `time.Now()`, `math/rand` or goroutines in browser code?**
 No. They are not in the browser subset, and `go`, channels and `select` are compile errors. Get the time or a random value from a server function, or compute it in the component body on the server.
@@ -500,7 +517,7 @@ Open the browser's developer tools. Under `lyn serve` the scripts carry source m
 
 ## Reference
 
-Code outside the subset below is usually a **compile error** that points at the statement. The known gaps, which compile but fail in the browser, are listed under [Common mistakes](#common-mistakes): package-level variables, and calls to functions that are not in [the function list](#standard-library-and-lyn-helpers-in-the-browser).
+Code outside the subset below is a **compile error** that points at the file and line, including calls to functions that are not in [the function list](#standard-library-and-lyn-helpers-in-the-browser). The known gap, which compiles but fails in the browser, is listed under [Common mistakes](#common-mistakes): package-level variables.
 
 ### Statements
 
@@ -512,12 +529,14 @@ Code outside the subset below is usually a **compile error** that points at the 
 | `a, b := b, a` / `a, b = b, a` | parallel assignment, like Go |
 | `v, ok := m[k]` | comma-ok map lookup |
 | `n, err := strconv.Atoi(s)` (also `ParseInt`, `ParseFloat`, `ParseBool`) | two-value forms with Go-style errors |
-| `res, err := ServerFunc(...)` | the RPC is awaited; a failure sets `err` instead of throwing (see below) |
+| `res, err := ServerFunc(...)` | in handlers, for a function that returns `(T, error)`: the RPC is awaited; a failure sets `err` instead of throwing (see below) |
+| `a, b := f(...)` for your own function with several results | in handlers only; the component body and markup take one result per call (`strconv`'s two-value forms aside) |
 | `if init; cond {}`, `for`, `for range xs`, `for range 10`, `for i, v := range xs` | yes |
 | `switch`, `switch x := f(); x {}`, `case a, b:`, `default:` | yes (cases don't fall through, like Go) |
 | `break`, `continue`, `return` | yes; **labelled** `break L`/`continue L` are rejected |
 | `go`, `defer`, `select`, `goto`, `fallthrough`, channels, `type`, grouped `var ( ... )`, bare `{ }` blocks | compile error |
-| `make(...)`, three-index slices `s[a:b:c]` | compile error (reported as a syntax error); use a composite literal such as `[]int{}` with `append` |
+| `make(...)`, `cap`, `copy`, `new`, `close`, `recover`, `clear`, three-index slices `s[a:b:c]` | compile error; use a composite literal such as `[]int{}` with `append` |
+| `panic(v)` | throws; the island reports it as a `lyn:error` event |
 | `&x`, `*p` | `x` / `p` (JavaScript objects are already references) |
 
 Statements end at a newline or `;`, as in Go. `x := 1 y := 2` on one line is an error.
@@ -535,7 +554,8 @@ if err != nil {
 ```
 
 `err` is `nil` on success. On failure it is an object with `Error()`, `message`, `status` (HTTP status)
-and `data` (the server error payload). A single-result call `x := Save(name)` still throws on failure
+and `data` (the server error payload). The two-value form needs `Save` to return `(T, error)`, as in Go:
+for `func Save(s string) string` write `x := Save(name)`. A single-result call still throws on failure
 (the island reports it via `lyn:error`).
 
 A **variadic** server function works as in Go: `Sum(label, 1, 2, 3)`, `Sum(label, xs...)` and
@@ -598,19 +618,29 @@ in Go), and a new `h := ...` in an inner scope is a different variable.
 - Composite literals zero omitted fields: `Item{}` is `{"id":0,"title":""}` in the browser.
 - Integer `/` truncates (`7/2 == 3`), as do `/=`; `%` follows Go's sign rules.
 - Bitwise operators `&`, `|`, `^`, `&^`, `<<`, `>>` and unary `^x` use Go's precedence and the
-  integer width of the operand's type: `1 << 40` works, `^uint8(0)` is `255`, `int8` and `uint32`
-  values wrap, `>>` is arithmetic for signed types, and a negative shift count panics. `int64`/`uint64`
+  integer width of the operand's type: `1 << 40` works, `^uint8(0)` is `255`, `>>` is arithmetic for
+  signed types, and a negative shift count panics. Sized integers (`int8` ... `int32`, `uint8` ...
+  `uint32`, `byte`, `rune`) wrap as in Go, in conversions (`int8(200)` is `-56`) and in `+ - * /`,
+  `++`, `--` and `op=` on values of those types. `int64`/`uint64`
   results beyond ±2^53 are exact decimal strings, as with arithmetic.
 - **64-bit integers** (`int`, `int64`, `uint`, `uint64`, `uintptr`): integers beyond JavaScript's
   exact range (±2^53) arrive from the server as exact decimal strings (a one-time console warning
   names the component), and arithmetic, unary minus, ordering and `int(x)` conversions on these types
   use exact 64-bit math (with Go's wrap-around), returning a number while the result fits and a
   decimal string otherwise. Integer literals beyond ±2^53 are compiled to such strings too. Server
-  functions accept the strings for `int`/`int64`/`uint`/`uint64` parameters. Sized types (`int32`,
-  `uint8`, ...) can't exceed 2^53 and use plain JavaScript numbers.
-- Strings index and slice by **UTF-8 byte**, as in Go: `s[1]` is a byte, `s[1:3]` a byte range.
-  `for i, r := range s` yields byte offsets and runes. `<`, `>`, `slices.Sort` and `lyn.Keys` order
-  strings by their bytes, as Go does (JavaScript's own order differs past U+FFFF, e.g. for emoji).
+  functions accept the strings for `int`/`int64`/`uint`/`uint64` parameters. `strconv.Itoa`,
+  `FormatInt`, `Atoi`, `ParseInt` (with Go's range errors) and `fmt.Sprintf` verbs (`%d`, `%x`, `%v`)
+  keep all 64 bits too. Sized types (`int32`, `uint8`, ...) can't exceed 2^53 and use plain
+  JavaScript numbers.
+- Strings are **UTF-8 bytes**, as in Go: `len(s)` counts bytes, `s[1]` is a byte, `s[1:3]` a byte
+  range, and `strings.Index`/`LastIndex` return byte offsets. `for i, r := range s` yields byte offsets
+  and runes. `<`, `>`, `slices.Sort` and `lyn.Keys` order strings by their bytes, as Go does
+  (JavaScript's own order differs past U+FFFF, e.g. for emoji). A slice that cuts a character
+  (`"é"[:1]`) keeps the bytes: `len` is 1, joining the halves gives `"é"` back, `%x` and
+  `strconv.Quote` show the byte (`"\xc3"`), and the page shows it as `�` (U+FFFD), as a browser
+  shows invalid UTF-8. When such a string goes to the server (state, a server function argument),
+  each cut byte arrives as U+FFFD, because JSON can only carry whole characters. A string the server
+  can't decode as UTF-8 is a 400.
 - Maps are covered in [Maps and numbers](#maps-and-numbers) below.
 
 ### Maps and numbers
@@ -638,24 +668,69 @@ A Go map is a JavaScript object in the browser. What that changes, and what Lyn 
   where it matters: integer `/` truncates, `float64(7) / 2` is `3.5`, and arithmetic on number
   literals is done exactly, as Go does for constants (`0.1 + 0.2` is `0.3`). Arithmetic on named
   constants (`const k = 0.1`, then `k + 0.2`) is done in float64, so it can differ in the last digit.
-  Markup writes a float as the server does (`1e21` as `1000000000000000000000`), but `fmt.Sprint`
-  and `%v` write a float the JavaScript way (`1000000` where Go writes `1e+06`, `1e-7` for `1e-07`):
-  use `strconv.FormatFloat` or `fmt.Sprintf("%.2f", x)` for text that must match.
+  Markup writes a float as the server does (`1e21` as `1000000000000000000000`). `fmt.Sprintf`
+  (`%f`, `%.2f`, `%e`, `%g`, width and flags), `strconv.FormatFloat`, `math.Round` and
+  `lyn.FormatNumber` give Go's exact text, including half-way cases (`%.2f` of `2.675` is `2.67`,
+  `math.Round(-2.5)` is `-3`). One difference stays: a whole `float64` and an `int` are the same
+  value in the browser, so `fmt.Sprint(x)` and `%v` of a whole float below 1e21 write it as an
+  integer (`1000000` where Go writes `1e+06`); use `%g`, `strconv.FormatFloat` or `%.2f` for text
+  that must match.
 - **Big numbers from the server.** An integer beyond ±2^53 in the server's JSON arrives as its exact
-  decimal string; that also holds for a whole-number `float64` that large (`1e20`).
+  decimal string. A whole-number `float64` that large (`1e20`) stays a number: the server writes it
+  in exponent form (`1e+20`) so the browser doesn't take it for an integer.
+- **NaN and infinities.** JSON has no NaN or ±Inf, so the server writes them as `null` in state,
+  server function results, endpoint results and live events (as `JSON.stringify` does); they arrive
+  as `0` in a `float64`. Compute them in the browser (`math.Inf(1)`, `math.NaN()`) if you need them,
+  and test with `math.IsNaN`/`math.IsInf`. `lyn.FormatNumber` writes them as `NaN`, `+Inf`, `-Inf`.
+  A result that can't be encoded as JSON at all (a channel, a func) is a 500 with a JSON error.
 
 ### Standard library and Lyn helpers in the browser
 
 Only these calls have a browser version. Anything else can run only on the server.
 
-- **Builtins:** `len`, `append`, `min`, `max`, `delete`, and conversions such as `int(x)`, `float64(x)` and `string(x)`. `cap`, `copy` and `make` are not available.
-- **`fmt`:** `Sprintf`, `Sprint`.
+- **Builtins:** `len`, `append`, `min`, `max`, `delete`, `panic`, and conversions such as `int(x)`, `int8(x)`, `uint32(x)`, `float64(x)`, `string(r)` (a rune) and `string(b)` (a byte slice). `cap`, `copy`, `make`, `new` and `recover` are not available (compile errors).
+- **`fmt`:** `Sprintf` (verbs `%v %s %q %d %x %X %o %b %c %U %f %F %e %E %g %G %t %T %%`, with width, precision and flags), `Sprint`.
 - **`strings`:** `ToLower`, `ToUpper`, `TrimSpace`, `Trim`, `TrimLeft`, `TrimRight`, `TrimPrefix`, `TrimSuffix`, `Contains`, `HasPrefix`, `HasSuffix`, `Index`, `LastIndex`, `Count`, `ReplaceAll`, `Replace`, `Split`, `Join`, `Fields`, `Repeat`, `EqualFold`, `Compare`.
 - **`strconv`:** `Itoa`, `Atoi`, `FormatInt`, `FormatFloat`, `FormatBool`, `ParseFloat`, `ParseInt`, `ParseBool`, `Quote`.
-- **`math`:** `Abs`, `Ceil`, `Floor`, `Round`, `Trunc`, `Min`, `Max`, `Pow`, `Sqrt`, `Mod`, `Log`, `Log10`, `Sin`, `Cos`, `Tan`.
-- **`slices`:** `Contains`, `Index`, `Clone`, `Reverse`, `Sort`, `Sorted`, `Collect`, `Concat`. **`maps`:** `Keys`, `Values`, `Clone`.
+- **`math`:** `Abs`, `Ceil`, `Floor`, `Round`, `Trunc`, `Min`, `Max`, `Pow`, `Sqrt`, `Mod`, `Log`, `Log10`, `Sin`, `Cos`, `Tan`, `Inf`, `NaN`, `IsNaN`, `IsInf`.
+- **`slices`:** `Contains`, `Index`, `Clone`, `Reverse`, `Sort`, `SortFunc`, `SortStableFunc`, `Sorted`, `Collect`, `Concat`. **`maps`:** `Keys`, `Values`, `Clone`. **`cmp`:** `Compare`, `Less`.
 - **`net/url`:** `QueryEscape`, `QueryUnescape`, `PathEscape`. **`unicode/utf8`:** `RuneCountInString`.
 - **`lyn`:** `Map`, `MapIndexed`, `If`, `Filter`, `MapSlice`, `FindOr`, `Any`, `Count`, `Sum`, `SumSlice`, `SumBy`, `Keys`, `Values`, `FormatNumber`, `Float`, `Int`, `Str`, `Substr`, `Navigate`, `PagePath`, `PageTitle`, `PageHead`, `PageRedirect`, and the z-index helpers `ZIndex`, `ZIndexNext`, `ZIndexCurrent`, `ZIndexRelease` (see [ui.md](ui.md)).
+
+### Sorting a slice of structs
+
+`slices.SortFunc` and `slices.SortStableFunc` take a comparison function, as in Go, and run in the
+browser; `cmp.Compare` orders numbers and strings (strings by their bytes, as Go does):
+
+```go
+import (
+	"cmp"
+	"slices"
+)
+
+type Row struct {
+	Name  string  `json:"name"`
+	Price float64 `json:"price"`
+}
+
+func Table(rows []Row) lyn.Node {
+	list := lyn.State(rows)
+	byPrice := func() {
+		sorted := slices.Clone(list)
+		slices.SortStableFunc(sorted, func(a, b Row) int { return cmp.Compare(a.Price, b.Price) })
+		list = sorted // assign the state, so the page updates
+	}
+	return <div>
+		<button onClick={byPrice}>Sort by price</button>
+		<ul>{lyn.Map(list, func(r Row) lyn.Node { return <li key={r.Name}>{r.Name}: {r.Price}</li> })}</ul>
+	</div>
+}
+```
+
+Like `slices.Sort`, they sort in place and return nothing, so `list = slices.SortFunc(...)` is a
+compile error. Sort descending with `cmp.Compare(b.Price, a.Price)`. To sort by several fields,
+compare the next one when the first is equal:
+`if c := cmp.Compare(a.Name, b.Name); c != 0 { return c }`, then `return cmp.Compare(a.Price, b.Price)`.
 
 ### Markup
 
@@ -677,8 +752,11 @@ Only these calls have a browser version. Anything else can run only on the serve
 `href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping`, `srcset`,
 `longdesc`, `manifest`, `codebase`, `dynsrc`, `lowsrc` and `data` (`<object>`) refuse `javascript:`, `vbscript:` and `data:`
 URLs (ignoring embedded whitespace / control characters) both on the server and when the browser
-updates them; `src`, `poster` and `srcset` allow `data:image/*`. A refused URL becomes
-`about:invalid#lyn-unsafe-url`. Client-side navigation refuses such URLs too.
+updates them. `src`, `poster` and `srcset` allow `data:image/*` on the elements that show them as an
+image (`<img>`, `<picture>`, `<source>`, `<input>`, `<video>`); elsewhere (`<iframe>`, `<embed>`, ...)
+a `data:` URL is refused, because an SVG document there runs its script. In `srcset` and `ping`, each
+comma-separated candidate is checked as a whole too, so `" jav\tascript:x"` is refused. A refused
+URL becomes `about:invalid#lyn-unsafe-url`. Client-side navigation refuses such URLs too.
 
 `html={...}` sets `innerHTML` **without sanitising** — it is the explicit raw-HTML escape hatch; only
 pass trusted or sanitised HTML. Island markers (`data-pe-*`) inside it are ignored.

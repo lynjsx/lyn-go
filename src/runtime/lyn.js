@@ -308,8 +308,9 @@
       let off = 0;
       for (const ch of v) {
         const c = ch.codePointAt(0);
-        out.push([off, c]);
-        off += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        const stray = c >= 0xdc80 && c <= 0xdcff;
+        out.push([off, stray || (c >= 0xd800 && c <= 0xdfff) ? 0xfffd : c]); // an invalid byte is utf8.RuneError
+        off += c < 0x80 ? 1 : c < 0x800 ? 2 : stray ? 1 : c < 0x10000 ? 3 : 4;
       }
       return out;
     }
@@ -332,13 +333,80 @@
     return [];
   }
 
+  // Go strings are bytes, JS strings UTF-16. A byte that isn't part of a valid UTF-8 character (the half of a
+  // character that s[i:j] cut through) is held as the lone surrogate U+DC00+byte, a "stray byte", as Python's
+  // surrogateescape does: len counts it as 1, joining strings joins the bytes again, and it is written out as
+  // U+FFFD. Other lone surrogates (from the DOM) count as U+FFFD, as the server reads them.
+  function isStray(c) {
+    return c >= 0xdc80 && c <= 0xdcff;
+  }
+
   function utf8Length(s) {
     let n = 0;
     for (const ch of s) {
       const c = ch.codePointAt(0);
-      n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+      n += c < 0x80 ? 1 : c < 0x800 ? 2 : isStray(c) ? 1 : c < 0x10000 ? 3 : 4;
     }
     return n;
+  }
+
+  function utf8Bytes(s) {
+    const out = [];
+    for (const ch of String(s ?? '')) {
+      const c = ch.codePointAt(0);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (isStray(c)) out.push(c - 0xdc00);
+      else if (c >= 0xd800 && c <= 0xdfff) out.push(0xef, 0xbf, 0xbd);
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  }
+
+  /** Bytes as a string, as Go reads them: valid UTF-8 as characters, any other byte as a stray byte. */
+  function utf8Decode(b) {
+    let out = '';
+    for (let i = 0; i < b.length;) {
+      const c = b[i];
+      if (c < 0x80) {
+        out += String.fromCharCode(c);
+        i++;
+        continue;
+      }
+      const n = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+      let cp = n === 2 ? c & 31 : n === 3 ? c & 15 : c & 7;
+      let ok = n > 0 && i + n <= b.length;
+      for (let j = 1; ok && j < n; j++) {
+        if ((b[i + j] & 0xc0) !== 0x80) ok = false; else cp = (cp << 6) | (b[i + j] & 63);
+      }
+      if (ok && (cp < (n === 2 ? 0x80 : n === 3 ? 0x800 : 0x10000) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) ok = false;
+      if (!ok) {
+        out += String.fromCharCode(0xdc00 + c);
+        i++;
+        continue;
+      }
+      out += String.fromCodePoint(cp);
+      i += n;
+    }
+    return out;
+  }
+
+  const STRAY = /[\udc80-\udcff]/u;
+  /** s with stray bytes that together make a character joined again. */
+  function fixBytes(s) {
+    return STRAY.test(s) ? utf8Decode(utf8Bytes(s)) : s;
+  }
+
+  /** a + b for strings: stray bytes at the end of a and the start of b may make a character together. */
+  function joinStr(a, b) {
+    if (b === '' || !isStray(b.charCodeAt(0))) return a + b;
+    let i = a.length;
+    while (i > 0 && a.length - i < 3 && isStray(a.charCodeAt(i - 1)) && !(a.charCodeAt(i - 2) >= 0xd800 && a.charCodeAt(i - 2) <= 0xdbff)) i--;
+    if (i === a.length) return a + b;
+    let j = 1;
+    while (j < b.length && j < 3 && isStray(b.charCodeAt(j))) j++;
+    return a.slice(0, i) + utf8Decode(utf8Bytes(a.slice(i) + b.slice(0, j))) + b.slice(j);
   }
 
   const go = {
@@ -389,7 +457,7 @@
     },
     add(a, b) {
       if (typeof a === 'string' || typeof b === 'string') {
-        return (a === null || a === undefined ? '' : String(a)) + (b === null || b === undefined ? '' : String(b));
+        return joinStr(a === null || a === undefined ? '' : String(a), b === null || b === undefined ? '' : String(b));
       }
       return (a === null || a === undefined ? 0 : Number(a)) + (b === null || b === undefined ? 0 : Number(b));
     },
@@ -467,7 +535,7 @@
     json: toJson,
     parseJson: (text, where) => parseJSON(text, where),
     extend(factory) {
-      Object.assign(go, factory({ go, php: go, global, raw, isPlainObject, isArrayLike, valuesOf, entriesOf, keysOf, utf8Length, ownKeys, setKey: setOwn, delKey, orderedObject, toJson, parseJson: parseJSON, goKey, ORDER, hide }));
+      Object.assign(go, factory({ go, php: go, global, raw, isPlainObject, isArrayLike, valuesOf, entriesOf, keysOf, utf8Length, utf8Bytes, utf8Decode, fixBytes, ownKeys, setKey: setOwn, delKey, orderedObject, toJson, parseJson: parseJSON, goKey, ORDER, hide }));
     }
   };
 
@@ -510,6 +578,8 @@
     'longdesc', 'manifest', 'codebase', 'dynsrc', 'lowsrc', 'data'
   ]);
   const IMAGE_URL_ATTRS = new Set(['src', 'poster', 'srcset']);
+  // The elements that load those as an image: elsewhere (iframe, embed, object) an SVG document runs its script
+  const IMAGE_TAGS = new Set(['img', 'picture', 'source', 'input', 'video']);
 
   /** Whether u is free of script-capable schemes (javascript:, vbscript:, data: unless an image is allowed). */
   function urlIsSafe(u, allowImageData) {
@@ -535,14 +605,15 @@
     return true;
   }
 
-  /** The value to set for URL attribute lowerName: val, or UNSAFE_URL when it uses a blocked scheme. */
-  function sanitizeUrlAttr(lowerName, val) {
+  /** The value to set for URL attribute lowerName of element lowerTag: val, or UNSAFE_URL when it uses a blocked scheme. */
+  function sanitizeUrlAttr(lowerTag, lowerName, val) {
     if (!URL_ATTRS.has(lowerName)) return val;
-    const allowImage = IMAGE_URL_ATTRS.has(lowerName);
+    const allowImage = IMAGE_URL_ATTRS.has(lowerName) && IMAGE_TAGS.has(lowerTag);
     if (lowerName === 'srcset' || lowerName === 'ping') {
       for (const cand of val.split(',')) {
         const fields = cand.trim().split(/\s+/).filter((f) => f !== '');
-        if (fields.length > 0 && !urlIsSafe(fields[0], allowImage)) return UNSAFE_URL;
+        // (the whole candidate too, whitespace ignored as in one URL: " jav\tascript:...")
+        if (fields.length > 0 && (!urlIsSafe(fields[0], allowImage) || !urlIsSafe(cand, allowImage))) return UNSAFE_URL;
         if (lowerName === 'ping' && fields.some((f) => !urlIsSafe(f, false))) return UNSAFE_URL;
       }
       return val;
@@ -637,7 +708,7 @@
     } else if (val === true) {
       el.setAttribute(attrName, '');
     } else {
-      el.setAttribute(attrName, sanitizeUrlAttr(lower, go.strval(val)));
+      el.setAttribute(attrName, sanitizeUrlAttr(String(el.tagName || '').toLowerCase(), lower, go.strval(val)));
     }
   }
 

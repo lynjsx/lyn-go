@@ -61,6 +61,9 @@ class FakeNode {
     if (idx >= 0) {
       this.childNodes.splice(idx, 1);
       node.parentNode = null;
+      // As in a browser: taking the focused element out of the page (moving it too) blurs it
+      const doc = global.document;
+      if (doc && doc.activeElement && doc.activeElement !== doc.body && node.contains(doc.activeElement)) doc.activeElement = doc.body || null;
     }
     return node;
   }
@@ -139,6 +142,9 @@ class FakeElement extends FakeNode {
     return null;
   }
   focus() { global.document.activeElement = this; }
+  get selectionStart() { return this._selStart === undefined ? null : this._selStart; }
+  get selectionEnd() { return this._selEnd === undefined ? null : this._selEnd; }
+  setSelectionRange(start, end) { this._selStart = start; this._selEnd = end; }
   // An SVG element's className is an SVGAnimatedString, with a getter only: assigning it throws in strict code
   set className(v) {
     if (this.namespaceURI !== HTML_NS) throw new TypeError('Cannot set property className of SVGElement, which has only a getter');

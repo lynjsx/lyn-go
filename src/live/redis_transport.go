@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
 // RedisTransport is a zero-dependency pure-Go RESP2 Redis transport for live.Manager.
@@ -96,7 +98,7 @@ redis.call('PUBLISH', KEYS[3], member)
 return id`
 
 func (r *RedisTransport) Publish(ctx context.Context, channel, event string, payload any) (int64, error) {
-	raw, err := json.Marshal(struct {
+	raw, err := jsonx.Marshal(struct {
 		Channel   string `json:"channel"`
 		Event     string `json:"event"`
 		Payload   any    `json:"payload,omitempty"`

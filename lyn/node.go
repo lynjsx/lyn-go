@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"maps"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -32,8 +33,8 @@ type textNode string
 func (t textNode) renderLyn(b *strings.Builder) { b.WriteString(Escape(string(t))) }
 
 // Text converts any value into an escaped HTML text Node.
-// Matches browser runtime textOf semantics: nil and booleans render nothing;
-// slices render their items concatenated; other values format with fmt.Sprint.
+// Matches browser runtime textOf semantics: nil, nil pointers and booleans render nothing;
+// slices render their items concatenated, other pointers their value; other values format with fmt.Sprint.
 func Text(v any) Node {
 	s := formatText(v)
 	if s == "" {
@@ -100,6 +101,18 @@ func formatText(v any) string {
 				b.WriteString(formatText(rv.Index(i).Interface()))
 			}
 			return b.String()
+		}
+		if rv.Kind() == reflect.Pointer {
+			// As in the browser, which gets the value as JSON: a nil pointer renders nothing (as nil does), and
+			// any other its value, not its address (a String or Error method still decides, as for fmt.Sprint)
+			if rv.IsNil() {
+				return ""
+			}
+			switch v.(type) {
+			case fmt.Stringer, error:
+			default:
+				return formatText(rv.Elem().Interface())
+			}
 		}
 		return fmt.Sprint(v)
 	}
@@ -207,7 +220,7 @@ func (e elementNode) renderLyn(b *strings.Builder) {
 			selectVal = a.Value
 			continue
 		}
-		writeAttr(b, name, a.Value)
+		writeAttr(b, lowerTag, name, a.Value)
 	}
 	b.WriteByte('>')
 
@@ -320,10 +333,11 @@ func markSelectOptions(inner string, selected any) string {
 	return out.String()
 }
 
-// AttrHTML formats a single HTML attribute string (with leading space if emitted).
+// AttrHTML formats a single HTML attribute string (with leading space if emitted). It doesn't know the element,
+// so src, poster and srcset keep data:image/* URLs as on an <img>.
 func AttrHTML(name string, val any) string {
 	var b strings.Builder
-	writeAttr(&b, name, val)
+	writeAttr(&b, "", name, val)
 	return b.String()
 }
 
@@ -342,7 +356,7 @@ func validAttrName(name string) bool {
 	return true
 }
 
-func writeAttr(b *strings.Builder, name string, val any) {
+func writeAttr(b *strings.Builder, lowerTag, name string, val any) {
 	if !validAttrName(name) {
 		return
 	}
@@ -391,7 +405,7 @@ func writeAttr(b *strings.Builder, name string, val any) {
 	}
 	str := strVal(val)
 	if _, trusted := val.(TrustedURL); !trusted {
-		str = sanitizeURLAttr(lower, str)
+		str = sanitizeURLAttr(lowerTag, lower, str)
 	}
 	b.WriteByte(' ')
 	b.WriteString(name)
@@ -415,19 +429,25 @@ var urlAttrs = map[string]bool{
 }
 
 // imageURLAttrs may additionally carry data:image/* URLs (including SVG, which cannot
-// run script when loaded as an image).
+// run script when loaded as an image), on the elements that load them as images (imageTags).
 var imageURLAttrs = map[string]bool{"src": true, "poster": true, "srcset": true}
 
-func sanitizeURLAttr(lowerName, val string) string {
+// imageTags show what src, poster and srcset load as an image. Elsewhere (<iframe>, <embed>, <object>, ...) an
+// SVG document runs its script, so data: URLs are refused there.
+var imageTags = map[string]bool{"img": true, "picture": true, "source": true, "input": true, "video": true}
+
+// sanitizeURLAttr checks URL attribute lowerName of element lowerTag ("" when unknown: treated as an image).
+func sanitizeURLAttr(lowerTag, lowerName, val string) string {
 	if !urlAttrs[lowerName] {
 		return val
 	}
-	allowImage := imageURLAttrs[lowerName]
+	allowImage := imageURLAttrs[lowerName] && (lowerTag == "" || imageTags[lowerTag])
 	if lowerName == "srcset" || lowerName == "ping" {
-		// Space/comma separated URL lists: reject the whole value if any URL is unsafe.
+		// Space/comma separated URL lists: reject the whole value if any URL is unsafe. The whole candidate is
+		// checked too, whitespace ignored as for one URL (" jav\tascript:..."), not only its first word.
 		for _, cand := range strings.FieldsFunc(val, func(r rune) bool { return r == ',' }) {
 			fields := strings.Fields(cand)
-			if len(fields) > 0 && !urlIsSafe(fields[0], allowImage) {
+			if len(fields) > 0 && (!urlIsSafe(fields[0], allowImage) || !urlIsSafe(cand, allowImage)) {
 				return UnsafeURLReplacement
 			}
 			if lowerName == "ping" {
@@ -762,6 +782,9 @@ func Values[K comparable, V any](m map[K]V) []V {
 
 // FormatNumber formats a float with thousands commas and the given decimal places.
 func FormatNumber(val float64, decimals int) string {
+	if math.IsNaN(val) || math.IsInf(val, 0) {
+		return strconv.FormatFloat(val, 'f', -1, 64) // NaN, +Inf, -Inf (not "+,Inf")
+	}
 	if decimals < 0 {
 		decimals = 0
 	}

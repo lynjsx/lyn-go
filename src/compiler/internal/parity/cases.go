@@ -46,4 +46,11 @@ var Cases = []Case{
 	{"PFmtFloat", PFmtFloat, nil},
 	{"PNamedConstFloat", PNamedConstFloat, nil},
 	{"PAnyIntFloatEq", PAnyIntFloatEq, nil},
+	{"PStrProbe", PStrProbe, []any{[]string{"abc", "Zoë, naïve café", "  a  b\tc\n", "👩‍👩‍👧 é שלום", "42", "-0", "9007199254740993", "1e400", "0x1F", "true", "<b>&amp;\"'</b>", "ß ǅ ﬁ İ ſ", "\u0000\u0001\u007f", "a,b,,c,", "", "~-_.!*'();:@&=+$,/?#[] %"}}},
+	{"PByteSlices", PByteSlices, []any{[]string{"Zoë café", "−4", "😀x", "ascii"}}},
+	{"PNumProbe", PNumProbe, []any{[]float64{0.1 + 0.2, 0.125, 2.675, 1.005, -2.5, 2.5, 0.5, -0.5, 1.5, 0, 1e21, 1e-7, 123456789.125, 1.7976931348623157e308, 5e-324, 9007199254740993, 1.0 / 3.0, -1234.5678, 1e20, 100, 0.000123}}},
+	{"PNonFinite", PNonFinite, nil},
+	{"PBigFloats", PBigFloats, []any{[]float64{9007199254740993, -9007199254740995, 1e20, 123.5}}},
+	{"PSizedIntWrap", PSizedIntWrap, []any{-1}},
+	{"PIntProbe", PIntProbe, []any{[]int{-7, 7, 0, -1, 255, 9007199254740993, -9223372036854775807, 1 << 62, 300}}},
 }

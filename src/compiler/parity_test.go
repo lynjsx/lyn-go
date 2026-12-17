@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/lynjsx/lyn-go/src/compiler/internal/parity"
+	"github.com/lynjsx/lyn-go/src/jsonx"
 	lynrt "github.com/lynjsx/lyn-go/src/runtime"
 )
 
@@ -37,7 +38,7 @@ import (
 // change to either side shows up. docs/browser-code.md#maps-and-numbers documents them.
 var parityKnown = map[string]string{
 	// fmt's %v writes a float64 the JS way: the browser can't tell 1000000.0 from 1000000
-	"PFmtFloat": `[str:"1000000",str:"1e-7",str:"1000000",str:"1000000.0"]`,
+	"PFmtFloat": `[str:"1000000",str:"1e-07",str:"1000000",str:"1000000.0"]`,
 	// Go computes with untyped constants exactly; the browser folds number literals, not named constants
 	"PNamedConstFloat": `num:0.30000000000000004`,
 	// any(1) and any(1.0) are different in Go (int vs float64), the same number in JS
@@ -74,8 +75,12 @@ func parityDescribe(v reflect.Value) string {
 		}
 		return "num:" + strconv.FormatFloat(f, 'f', -1, 64)
 	case reflect.String:
-		b, _ := json.Marshal(v.String())
-		return "str:" + string(b)
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b) // as JSON.stringify writes it: no HTML escaping
+		enc.SetEscapeHTML(false)
+		// each invalid byte as U+FFFD, written as the character itself: Go 1.25 and older escape a replaced byte as \ufffd
+		_ = enc.Encode(string([]rune(v.String())))
+		return "str:" + strings.TrimSuffix(b.String(), "\n")
 	case reflect.Slice, reflect.Array:
 		if v.Kind() == reflect.Slice && v.IsNil() {
 			return "nil"
@@ -104,7 +109,8 @@ const describe = (v) => {
   if (v === null || v === undefined) return 'nil';
   if (typeof v === 'boolean') return 'bool:' + v;
   if (typeof v === 'number') return 'num:' + go.strval(v);
-  if (typeof v === 'string') return 'str:' + JSON.stringify(v); // (an integer beyond ±2^53 is its decimal string)
+  // (an integer beyond ±2^53 is its decimal string; a stray byte of a cut character is U+FFFD, as the server reads it)
+  if (typeof v === 'string') return 'str:' + JSON.stringify(v.replace(/[\udc80-\udcff]/gu, '\ufffd'));
   if (Array.isArray(v)) return '[' + v.map(describe).join(',') + ']';
   if (typeof v === 'object') return '{' + keysOf(v).map((k) => JSON.stringify(k) + ':' + describe(v[k])).join(',') + '}';
   return 'unsupported:' + typeof v;
@@ -208,7 +214,7 @@ func TestParityFixtures(t *testing.T) {
 			}
 		}
 		body := string(src[fset.Position(fd.Pos()).Offset:fset.Position(fd.End()).Offset])
-		file := "package demo\n\n" + imports + "\n\nvar _ = fmt.Sprint\nvar _ = maps.Keys[map[int]int]\nvar _ = slices.Sort[[]int]\nvar _ = strconv.Itoa\nvar _ = strings.Join\n\n" + types + body + "\n\n" +
+		file := "package demo\n\n" + imports + "\n\nvar _ = fmt.Sprint\nvar _ = maps.Keys[map[int]int]\nvar _ = slices.Sort[[]int]\nvar _ = strconv.Itoa\nvar _ = strings.Join\nvar _ = math.Abs\nvar _ = url.PathEscape\nvar _ = utf8.RuneCountInString\n\n" + types + body + "\n\n" +
 			"func Demo(" + strings.Join(params, ", ") + ") lyn.Node {\n\tn := lyn.State(0)\n\treturn <p onClick={() => n++}>{fmt.Sprint(n, " + c.Name + "(" + strings.Join(args, ", ") + "))}</p>\n}\n"
 		cf, err := CompileSingleFile("parity.lyng", "demo", file)
 		if err != nil || cf == nil {
@@ -223,7 +229,7 @@ func TestParityFixtures(t *testing.T) {
 		jsonArgs := make([]string, len(c.Args))
 		in := make([]reflect.Value, len(c.Args))
 		for i, a := range c.Args {
-			b, err := json.Marshal(a)
+			b, err := jsonx.Marshal(a) // as the server sends state, props and RPC results
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -238,7 +244,7 @@ func TestParityFixtures(t *testing.T) {
 	jsonWant := map[string]parityJSONWant{}
 	var jsonCases []string
 	for _, c := range parityJSONValues {
-		text, err := json.Marshal(c.v) // as lyn.RenderContext.FinishIsland and the RPC handler write it
+		text, err := jsonx.Marshal(c.v) // as lyn.RenderContext.FinishIsland and the RPC handler write it
 		if err != nil {
 			t.Fatal(err)
 		}

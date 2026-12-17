@@ -11,7 +11,7 @@ Every snippet below is a complete file. Put pages in `ui/pages/`, shared compone
 ## The rules
 
 - **A function that returns `lyn.Node` is a component.** Start its name with a capital letter. `func Badge(label string) lyn.Node` is used as `<Badge label="New" />` in the same package, or `<components.Badge label="New" />` from another one. Its parameters are the tag's attributes, called **props**.
-- **Any other function is plain Go.** `func pluralize(n int, word string) string` stays a normal function you can call anywhere.
+- **Any other function is plain Go.** `func pluralize(n int, word string) string` stays a normal function you can call anywhere. When browser code calls it, an **unexported** function like this one runs as a copy compiled to JavaScript; only **exported** functions (and ones with a guard such as `//lyn:auth`) are server functions, which the browser calls over HTTP.
 - **`lyn.State(...)` makes a value reactive.** `count := lyn.State(0)` renders `0` on the server. When an event handler changes `count`, every place on the page that shows it updates. See [reactive state](glossary.md#reactive-state).
 - **The component body runs on the server.** It runs once per request, so you can query the database, read files or call any Go package there to build the HTML and the first value of your state.
 - **Event handlers run in the browser.** `onClick={() => count++}` is compiled to JavaScript. If a handler calls one of your Go functions that needs the server (`status = SaveNote(text)`), Lyn sends the arguments to the server, runs the function there and waits for the answer. You don't write `async`, `await` or an API route. Such a function is a [server function (RPC)](glossary.md#server-function-rpc).
@@ -158,10 +158,11 @@ To send less, give browser code a smaller value: select only the columns you nee
 
 ## Go functions the browser can't run
 
-Markup that updates in the browser can call any function from your `.lyng` files. Lyn looks at the function's body:
+Markup that updates in the browser can call functions from your `.lyng` files. Lyn looks at the function:
 
 - If it only uses [Go the browser can run](browser-code.md#standard-library-and-lyn-helpers-in-the-browser) (like `pluralize` above), it is compiled to JavaScript and updates at once.
-- Otherwise (it reads the database, a file, a package-level variable, `time.Now()`, ...), it runs on the server. The browser asks the server for its value.
+- Otherwise (it reads the database, a file, a package-level variable, `time.Now()`, ...), it must be a server function: **exported** (`StockOf`), or guarded with `//lyn:auth` / `//lyn:permission`. It runs on the server, and the browser asks the server for its value.
+- An **unexported** function the browser can't run is a compile error (`stockOf() is unexported, so it is not a server function, and it can't run in the browser either`). Lyn never makes an unexported function callable over HTTP, so a helper you didn't mean to publish stays private. The same rule holds for functions event handlers call.
 
 `ui/pages/stock.lyng`:
 
@@ -179,8 +180,9 @@ var (
 	stock   = map[int]int{7: 3}
 )
 
-// stockOf reads shared server data, so the browser can't run it.
-func stockOf(productID int) int {
+// StockOf reads shared server data, so the browser can't run it: it is exported, which makes it a
+// server function the browser calls.
+func StockOf(productID int) int {
 	stockMu.Lock()
 	defer stockMu.Unlock()
 	return stock[productID]
@@ -193,7 +195,7 @@ func Stock() lyn.Node {
 	return (
 		<div>
 			<input type="number" value={qty} onInput={(e) => qty = lyn.Int(e.target.value)} />
-			<p>{stockOf(productID) >= qty ? "In stock" : "Only " + lyn.Str(stockOf(productID)) + " left"}</p>
+			<p>{StockOf(productID) >= qty ? "In stock" : "Only " + lyn.Str(StockOf(productID)) + " left"}</p>
 		</div>
 	)
 }
@@ -203,9 +205,23 @@ Open `/stock`: it says "In stock". Type 5 in the box: after a short moment it sa
 
 - The first HTML is computed on the server, so the page shows the right text straight away.
 - When state changes and the markup needs a value the browser doesn't have yet (a call with new arguments), the browser asks the server, and the text updates when the answer arrives. The calls of one update go out in one request.
-- A value is asked for once per set of arguments while the page is open: `stockOf(7)` is not asked for again, even if the stock changes on the server. To refresh it, keep it in state and set it from a handler.
+- A value is asked for once per set of arguments while the page is open: `StockOf(7)` is not asked for again, even if the stock changes on the server. To refresh it, keep it in state and set it from a handler.
 - A call that fails shows nothing and is reported in the browser console (a `lyn:error` event).
 - Like the functions handlers call, these functions can be called over HTTP by anyone who can load the page, with any arguments. Check permissions inside them (see [auth.md](auth.md)).
+
+## Text values
+
+`{expr}` between tags shows `expr` as text, escaped, the same on the server and in the browser:
+
+| Value | Shows |
+| --- | --- |
+| `nil`, a nil pointer, `true`, `false` | nothing (as in React): write `{lyn.Str(ok)}` or `{ok ? "yes" : "no"}` to show a boolean |
+| a string, an integer | its text |
+| a `float64` | Go's shortest text without an exponent: `0.1`, `1000000`, `1e21` as `1000000000000000000000` |
+| a pointer to a value | the value (`*int` pointing at 7 shows `7`), not an address |
+| a slice | its items one after another, each by these rules |
+| a `lyn.Node` (markup, a component) | that markup |
+| anything else | `fmt.Sprint`'s text |
 
 ## Conditions
 
@@ -372,7 +388,7 @@ An attribute's value is escaped, and the server and the browser render it the sa
 
 **`aria-*` and other "true"/"false" attributes.** `aria-expanded={open}` writes a bare `aria-expanded` when true and nothing when false, which screen readers don't read as "true"/"false". Pass the word: `aria-expanded={lyn.Str(open)}` gives `aria-expanded="true"` or `"false"`. The same goes for `spellcheck`, `draggable` and `contenteditable`.
 
-**URLs.** `href`, `src`, `action`, `formaction`, `poster`, `cite` and the other URL attributes refuse `javascript:`, `vbscript:` and `data:` URLs (`src`, `poster` and `srcset` allow `data:image/...`). A refused URL becomes `about:invalid#lyn-unsafe-url`, on the server and when the browser updates the attribute. So a profile's "website" field can't run script on your page. For a URL you wrote yourself and really want, wrap it: `href={lyn.TrustedURL("javascript:void(0)")}` (better: use a `<button>` for actions).
+**URLs.** `href`, `src`, `action`, `formaction`, `poster`, `cite` and the other URL attributes refuse `javascript:`, `vbscript:` and `data:` URLs (`src`, `poster` and `srcset` allow `data:image/...` on `<img>`, `<picture>`, `<source>`, `<input>` and `<video>`, never on an `<iframe>` or `<embed>`). A refused URL becomes `about:invalid#lyn-unsafe-url`, on the server and when the browser updates the attribute. So a profile's "website" field can't run script on your page. For a URL you wrote yourself and really want, wrap it: `href={lyn.TrustedURL("javascript:void(0)")}` (better: use a `<button>` for actions).
 
 ## Trusted HTML: `html={...}`
 

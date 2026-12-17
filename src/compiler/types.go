@@ -403,6 +403,8 @@ var stdlibResultTypes = map[string]string{
 	"math.Abs":          "float64", "math.Ceil": "float64", "math.Floor": "float64", "math.Round": "float64", "math.Trunc": "float64",
 	"math.Min": "float64", "math.Max": "float64", "math.Pow": "float64", "math.Sqrt": "float64", "math.Mod": "float64",
 	"math.Log": "float64", "math.Log10": "float64", "math.Sin": "float64", "math.Cos": "float64", "math.Tan": "float64",
+	"math.Inf": "float64", "math.NaN": "float64", "math.IsNaN": "bool", "math.IsInf": "bool",
+	"cmp.Compare": "int", "cmp.Less": "bool",
 	"url.QueryEscape": "string", "url.PathEscape": "string", "url.QueryUnescape": "string",
 	"utf8.RuneCountInString": "int",
 	"slices.Contains":        "bool", "slices.Index": "int",
@@ -529,7 +531,7 @@ func (c *ClientCompileContext) isPackageName(name string) bool {
 		}
 	}
 	switch name {
-	case "lyn", "strings", "strconv", "math", "fmt", "slices", "maps", "url", "utf8", "ui":
+	case "lyn", "strings", "strconv", "math", "fmt", "slices", "maps", "url", "utf8", "ui", "cmp":
 		return true
 	}
 	return false
@@ -756,13 +758,18 @@ func (c *ClientCompileContext) callType(x *cCall) string {
 		return valueResultType(fn)
 	}
 	q := qualName(x.Callee)
+	if mem, ok := x.Callee.(*cMember); ok {
+		if pkg, ok := mem.Obj.(*cIdent); ok {
+			q = c.canonPkg(pkg.Name) + "." + mem.Prop
+		}
+	}
 	if t, ok := stdlibResultTypes[q]; ok {
 		return t
 	}
 	switch q {
 	case "isAllowed", "is_allowed", "lyn.IsAllowed", "auth.IsAllowed":
 		return "bool"
-	case "lyn.Filter", "slices.Clone", "slices.Reverse", "slices.Concat", "slices.Sorted", "slices.Collect":
+	case "lyn.Filter", "slices.Clone", "slices.Concat", "slices.Sorted", "slices.Collect":
 		if len(x.Args) > 0 {
 			return c.typeOf(x.Args[0])
 		}

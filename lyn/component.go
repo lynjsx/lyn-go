@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
 // ComponentScript holds the compiled client JS for a single interactive component.
@@ -450,7 +452,7 @@ func (rc *RenderContext) FinishIsland(node Node) Node {
 
 	var liveJSON string
 	if len(rc.Live) > 0 {
-		if lb, err := json.Marshal(rc.Live); err == nil {
+		if lb, err := jsonx.Marshal(rc.Live); err == nil {
 			liveJSON = string(lb)
 		}
 	}
@@ -469,7 +471,12 @@ func (rc *RenderContext) FinishIsland(node Node) Node {
 		Calls:     rc.Calls,
 		Live:      rc.Live,
 	}
-	jsonBytes, _ := json.Marshal(payload)
+	// jsonx, not encoding/json: NaN and ±Inf in state are null (encoding/json failed, which left the island without
+	// state), and a whole float beyond 2^53 keeps its exponent, so the browser keeps it a number
+	jsonBytes, err := jsonx.Marshal(payload)
+	if err != nil {
+		panic(fmt.Errorf("lyn: the state of island %s can't be encoded as JSON: %w", rc.ComponentName, err))
+	}
 	// Prevent `</script>` breakout inside inline JSON script tag
 	safeJSON := strings.ReplaceAll(string(jsonBytes), "</", `<\/`)
 

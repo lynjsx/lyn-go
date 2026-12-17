@@ -3,6 +3,7 @@ package compiler
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,7 @@ type ClientCompileContext struct {
 	HelperFuncs     map[string]*FuncInfo // safeJSName -> FuncInfo compiled to __pe.fn.*
 	BrowserComps    map[string]*ComponentInfo
 	NeedAsync       bool
+	stmtCall        *cCall // the call being compiled as a statement (its result, if any, is unused)
 	UsesPagePath    bool
 	usesPagePathPtr *bool
 	EmitSourceMarks bool
@@ -123,6 +125,10 @@ var goStdlibMap = map[string]string{
 	"strconv.ParseBool":   "strconv_ParseBool",
 	"strconv.Quote":       "strconv_Quote",
 	// math
+	"math.Inf":   "math_Inf",
+	"math.NaN":   "math_NaN",
+	"math.IsNaN": "math_IsNaN",
+	"math.IsInf": "math_IsInf",
 	"math.Abs":   "math_Abs",
 	"math.Ceil":  "math_Ceil",
 	"math.Floor": "math_Floor",
@@ -139,17 +145,21 @@ var goStdlibMap = map[string]string{
 	"math.Cos":   "math_Cos",
 	"math.Tan":   "math_Tan",
 	// slices & maps
-	"slices.Contains": "slices_Contains",
-	"slices.Index":    "slices_Index",
-	"slices.Clone":    "slices_Clone",
-	"slices.Reverse":  "slices_Reverse",
-	"slices.Sort":     "slices_Sort",
-	"slices.Concat":   "slices_Concat",
-	"slices.Sorted":   "slices_Sorted",
-	"slices.Collect":  "slices_Collect",
-	"maps.Keys":       "maps_Keys",
-	"maps.Values":     "maps_Values",
-	"maps.Clone":      "maps_Clone",
+	"slices.Contains":       "slices_Contains",
+	"slices.Index":          "slices_Index",
+	"slices.Clone":          "slices_Clone",
+	"slices.Reverse":        "slices_Reverse",
+	"slices.Sort":           "slices_Sort",
+	"slices.Concat":         "slices_Concat",
+	"slices.Sorted":         "slices_Sorted",
+	"slices.Collect":        "slices_Collect",
+	"slices.SortFunc":       "slices_SortFunc",
+	"slices.SortStableFunc": "slices_SortStableFunc",
+	"cmp.Compare":           "cmp_Compare",
+	"cmp.Less":              "cmp_Less",
+	"maps.Keys":             "maps_Keys",
+	"maps.Values":           "maps_Values",
+	"maps.Clone":            "maps_Clone",
 	// net/url
 	"url.QueryEscape":   "url_QueryEscape",
 	"url.QueryUnescape": "url_QueryUnescape",
@@ -323,6 +333,7 @@ func (c *ClientCompileContext) EmitCallCallback(targetSrc string, baseOffset int
 	sub.handlerDeps = &localHandlerState{compiled: make(map[string]*compiledLocalHandler)}
 	var bodyJS string
 	if fn.Expr != nil {
+		sub.stmtCall, _ = fn.Expr.(*cCall)
 		exprJS, err := sub.emitNode(fn.Expr, false)
 		if err != nil {
 			return "", err
@@ -376,6 +387,7 @@ func (c *ClientCompileContext) EmitHandler(exprSrc string, baseOffset int) (stri
 
 	var innerJS string
 	if fn.Expr != nil {
+		sub.stmtCall, _ = fn.Expr.(*cCall)
 		exprJS, err := sub.emitNode(fn.Expr, false)
 		if err != nil {
 			return "", err
@@ -461,6 +473,7 @@ func (c *ClientCompileContext) resolveLocalHandler(name, lhSrc string, baseOffse
 	}
 	var bodyJS string
 	if fn.Expr != nil {
+		sub.stmtCall, _ = fn.Expr.(*cCall) // (its result is unused)
 		eJS, err := sub.emitNode(fn.Expr, false)
 		if err != nil {
 			return nil, err
@@ -656,7 +669,27 @@ func (c *ClientCompileContext) EmitHelperFunc(fn *FuncInfo) (string, error) {
 	return fmt.Sprintf("function(%s){%s}", strings.Join(jsParams, ","), bodyJS), nil
 }
 
+// voidStdlib are the functions of the browser subset that return nothing: using one as a value is a Go type error.
+var voidStdlib = map[string]string{
+	"slices.Reverse":        "it reverses the slice in place",
+	"slices.Sort":           "it sorts the slice in place",
+	"slices.SortFunc":       "it sorts the slice in place",
+	"slices.SortStableFunc": "it sorts the slice in place",
+	"delete":                "it removes the key from the map",
+}
+
 func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
+	asStmt := c.stmtCall == n
+	c.stmtCall = nil
+	if why, void := voidStdlib[qualName(n.Callee)]; void && !asStmt && !c.localVars[qualName(n.Callee)] {
+		return "", NewError(c.Unit.File, c.Unit.Original, n.Offset,
+			fmt.Sprintf("%s() has no result (%s), so it can't be used as a value", qualName(n.Callee), why),
+			"Call it as a statement of its own, then use the slice: `slices.Reverse(xs)`, not `ys = slices.Reverse(xs)`.")
+	}
+	if fn := c.resolveUserFunc(n); fn != nil && len(fn.ReturnTypes) == 0 && !asStmt {
+		return "", NewError(c.Unit.File, c.Unit.Original, n.Offset,
+			fmt.Sprintf("%s() has no result, so it can't be used as a value", fn.Name))
+	}
 	// 1. Bare identifier calls: builtins, Go type conversions, or same-package functions
 	if id, ok := n.Callee.(*cIdent); ok {
 		if id.Name == "navigate" {
@@ -679,16 +712,35 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 			if len(args) == 2 {
 				return fmt.Sprintf("__pe.go.del(%s,%s)", args[0], args[1]), nil
 			}
-		case "int", "int8", "int16", "int32", "int64", "uint", "uint64":
+		case "int", "int64":
 			return "__pe.go.intval(" + strings.Join(args, ",") + ")", nil
+		case "int8", "int16", "int32", "rune", "uint", "uint8", "byte", "uint16", "uint32", "uint64", "uintptr":
+			// Go wraps a conversion to a sized or unsigned integer type: int8(255) is -1, uint32(-1) 4294967295
+			if len(args) == 1 {
+				return fmt.Sprintf("__pe.go.conv(%s,%q)", args[0], id.Name), nil
+			}
 		case "float32", "float64":
 			return "__pe.go.floatval(" + strings.Join(args, ",") + ")", nil
 		case "string":
+			// string(r) of an integer is the character r, not its digits
+			if len(n.Args) == 1 && isIntType(c.typeOf(n.Args[0])) {
+				return "__pe.go.runeStr(" + args[0] + ")", nil
+			}
 			return "__pe.go.strval(" + strings.Join(args, ",") + ")", nil
 		case "bool":
 			return "__pe.go.bool(" + strings.Join(args, ",") + ")", nil
 		case "isAllowed", "is_allowed":
 			return "__pe.go.is_allowed(" + strings.Join(args, ",") + ")", nil
+		case "panic":
+			if !c.localVars[id.Name] && len(args) == 1 {
+				return "(()=>{throw new Error(__pe.go.strval(" + args[0] + "))})()", nil
+			}
+		case "cap", "copy", "make", "new", "close", "complex", "real", "imag", "recover", "clear", "print", "println":
+			if !c.localVars[id.Name] {
+				return "", NewError(c.Unit.File, c.Unit.Original, id.Offset,
+					fmt.Sprintf("the builtin %s() has no browser version, so it can't run in browser code (%s)", id.Name, c.browserCodeWhere()),
+					"Use a composite literal and append (`xs := []int{}`), or compute the value in the component body on the server.")
+			}
 		}
 		if c.localVars[id.Name] {
 			if c.localTypes[id.Name] == typeAsyncFunc {
@@ -761,7 +813,7 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 	// 2. Qualified calls: pkg.Func(...) or obj.method(...)
 	if mem, ok := n.Callee.(*cMember); ok {
 		if pkgIdent, ok := mem.Obj.(*cIdent); ok {
-			qual := pkgIdent.Name + "." + mem.Prop
+			qual := c.canonPkg(pkgIdent.Name) + "." + mem.Prop
 
 			// Special Lyn helpers
 			if qual == "lyn.If" && len(n.Args) == 3 {
@@ -866,6 +918,14 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 				if err != nil {
 					return "", err
 				}
+				// an int64 beyond 2^53 is held as its decimal string: fmt must format it as a number (%x, %d, spacing)
+				if goFn == "fmt_Sprintf" || goFn == "fmt_Sprint" {
+					for i, a := range n.Args {
+						if (goFn == "fmt_Sprint" || i > 0) && is64BitInt(c.typeOf(a)) {
+							args[i] = "__pe.go.intArg(" + args[i] + ")"
+						}
+					}
+				}
 				// the keys of a map[int]V (...) are numbers in Go, strings in a JS object
 				if (qual == "maps.Keys" || qual == "lyn.Keys") && len(n.Args) == 1 {
 					if kind := mapKeyKind(c.typeOf(n.Args[0])); kind != "" {
@@ -894,6 +954,14 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 					}
 				}
 			}
+		}
+
+		// A package function without a browser version would be a ReferenceError in the browser: say so now
+		if pkgIdent, ok := mem.Obj.(*cIdent); ok && c.isPackageName(pkgIdent.Name) && !jsBrowserGlobals[pkgIdent.Name] {
+			qual := pkgIdent.Name + "." + mem.Prop
+			return "", NewError(c.Unit.File, c.Unit.Original, n.Offset,
+				fmt.Sprintf("%s() has no browser version, so it can't run in browser code (%s)", qual, c.browserCodeWhere()),
+				"Compute it in the component body (on the server), call it in an exported server function, or use a function from the list in docs/browser-code.md#standard-library-and-lyn-helpers-in-the-browser.")
 		}
 
 		// Method call on browser object (e.g., e.preventDefault(), document.getElementById(...))
@@ -992,8 +1060,39 @@ func packVariadicArgs(fn *FuncInfo, args []string, spread bool) []string {
 	return append(packed, "["+strings.Join(args[fixed:], ",")+"]")
 }
 
+// IsServerFunc reports whether browser code may call fn over HTTP (POST /_lyn/rpc), so that it is registered as a
+// server function: an exported function, or one with a guard or a service directive. An unexported helper is
+// never one: it looks private to a Go developer, so it must not become a public endpoint (anyone can call those).
+func IsServerFunc(fn *FuncInfo) bool {
+	if fn == nil {
+		return false
+	}
+	if ast.IsExported(fn.Name) {
+		return true
+	}
+	d := fn.Directives
+	return d.guardsRequests() != "" || len(d.Permissions) > 0 || d.Service != "" || fn.Service != ""
+}
+
+// notServerFuncError explains why browser code can't call the unexported fn, which can't run in the browser either.
+func (c *ClientCompileContext) notServerFuncError(fn *FuncInfo, offset int) error {
+	exported := strings.ToUpper(fn.Name[:1]) + fn.Name[1:]
+	return NewError(c.Unit.File, c.Unit.Original, offset,
+		fmt.Sprintf("%s() is unexported, so it is not a server function, and it can't run in the browser either (%s calls it)", fn.Name, c.browserCodeWhere()),
+		fmt.Sprintf("Export it (%s) to make it a server function: anyone can call those over HTTP, so add //lyn:auth or //lyn:permission if it needs a signed-in user. Or keep it to code the browser can run (see docs/browser-code.md).", exported))
+}
+
 func (c *ClientCompileContext) emitUserFuncCall(fn *FuncInfo, args []string, spread bool, offset int) (string, error) {
 	args = packVariadicArgs(fn, args, spread)
+	// An unexported helper runs in the browser, in handlers as in markup: it is never a server function
+	if !IsServerFunc(fn) {
+		if c.CanCompileHelperToJS(fn) {
+			safe := SafeJSName(fn.FQN)
+			c.HelperFuncs[safe] = fn
+			return fmt.Sprintf("__pe.fn.%s(%s)", safe, strings.Join(args, ",")), nil
+		}
+		return "", c.notServerFuncError(fn, offset)
+	}
 	// In handler mode, calling a user Go function invokes it on the server via RPC!
 	if c.Mode == ModeHandler {
 		if c.nestedFunc != "" {
@@ -1020,6 +1119,32 @@ func (c *ClientCompileContext) emitUserFuncCall(fn *FuncInfo, args []string, spr
 	c.SiteCounter++
 	fqnJSON, _ := json.Marshal(fn.FQN)
 	return fmt.Sprintf("window.__lyn.serverValue(%s,[%s],%d)", string(fqnJSON), strings.Join(args, ","), site), nil
+}
+
+// canonPkg returns the package name a standard-library or lyn import is known by in the browser subset
+// (myfmt for "fmt" is fmt), or alias itself.
+func (c *ClientCompileContext) canonPkg(alias string) string {
+	if c.Unit == nil || c.localVars[alias] {
+		return alias
+	}
+	switch path := c.Unit.Imports[alias]; path {
+	case "fmt", "strings", "strconv", "math", "slices", "maps", "net/url", "unicode/utf8", "cmp":
+		return path[strings.LastIndex(path, "/")+1:]
+	case "github.com/lynjsx/lyn-go/lyn":
+		return "lyn"
+	}
+	return alias
+}
+
+// browserCodeWhere names the kind of browser code being compiled, for error messages.
+func (c *ClientCompileContext) browserCodeWhere() string {
+	switch c.Mode {
+	case ModeHandler:
+		return "an event handler"
+	case ModeHelper:
+		return "a function the browser runs"
+	}
+	return "markup that updates in the browser"
 }
 
 // CanCompileHelperToJS reports whether fn's body can be cleanly compiled to browser JS.
@@ -1243,6 +1368,7 @@ func (c *ClientCompileContext) emitBrowserAttrVal(a *JsxAttributeNode) (string, 
 			sub.handlerDeps = &localHandlerState{compiled: make(map[string]*compiledLocalHandler)}
 			var innerJS string
 			if fn.Expr != nil {
+				sub.stmtCall, _ = fn.Expr.(*cCall) // (its result is unused)
 				eJS, err := sub.emitNode(fn.Expr, false)
 				if err != nil {
 					return "", err

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
 const (
@@ -257,7 +258,7 @@ func (d *DatabaseTransport) Publish(ctx context.Context, channel, event string, 
 
 	var encoded any
 	if payload != nil {
-		b, err := json.Marshal(payload)
+		b, err := jsonx.Marshal(payload)
 		if err != nil {
 			return 0, err
 		}

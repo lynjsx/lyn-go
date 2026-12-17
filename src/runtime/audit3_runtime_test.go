@@ -53,11 +53,12 @@ eq(go.byteAt('héllo', 1), 195, 'byteAt multi-byte');
 eq(go.byteAt('abc', 2), 99, 'byteAt ascii');
 throws(() => go.byteAt('abc', 3), 'byteAt out of range');
 eq(go.strSlice('héllo', 0, 3), 'hé', 'strSlice utf8');
-eq(go.strSlice('héllo', 1, 2), '�', 'strSlice splits a rune');
+eq(go.strSlice('héllo', 1, 2), '\udcc3', 'strSlice splits a rune: the byte, held as a stray (shown as U+FFFD)');
 eq(go.strSlice('hello', 1), 'ello', 'strSlice ascii');
 eq(go.strSlice('h😀é', 1), '😀é', 'strSlice astral');
 eq(go.strSlice('aऄb', 1, 4), 'ऄ', 'strSlice 3-byte');
-eq(go.strSlice('é', 0, 1), '�', 'truncated');
+eq(go.strSlice('é', 0, 1), '\udcc3', 'truncated');
+eq(go.add(go.strSlice('é', 0, 1), go.strSlice('é', 1)), 'é', 'the two halves join back into the rune');
 eq(go.strSlice(null, 0, 0), '', 'nil string');
 
 // two-value strconv

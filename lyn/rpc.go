@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
 // MaxBatchCalls caps the number of calls in a single batched RPC request (matches runtime/server.js).
@@ -287,6 +290,12 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		writeRPCError(w, http.StatusRequestEntityTooLarge, "RPC payload too large", nil)
 		return
 	}
+	// Go would quietly turn invalid UTF-8 into U+FFFD: refuse it instead, as invalid JSON. (A browser never
+	// sends it: JSON.stringify writes a cut character as an escape, which arrives as U+FFFD.)
+	if !utf8.Valid(body) {
+		writeRPCError(w, http.StatusBadRequest, "Invalid JSON payload: not valid UTF-8", nil)
+		return
+	}
 
 	var env rpcEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -321,8 +330,7 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 				}
 			}
 		}
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "results": results})
+		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "results": results})
 		return
 	}
 
@@ -335,8 +343,21 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		writeRPCError(w, rpcErr.Status, rpcErr.Message, rpcErr.Data)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": res})
+	writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+}
+
+// writeRPCJSON writes v as the RPC answer (jsonx: NaN and ±Inf as null, as JSON.stringify writes them). A
+// result that can't be encoded at all (a channel, a cycle, a failing MarshalJSON) is a 500 with the error
+// shape, never a 200 with an empty body.
+func writeRPCJSON(w http.ResponseWriter, status int, v any) {
+	b, err := jsonx.Marshal(v)
+	if err != nil {
+		log.Printf("lyn: can't encode the server function's result as JSON: %s", logText(err))
+		status = http.StatusInternalServerError
+		b, _ = jsonx.Marshal(map[string]any{"ok": false, "error": "Internal server error: the result can't be encoded as JSON"})
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(append(b, '\n'))
 }
 
 func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer PolicyEnforcer, fnName string, rawArgs json.RawMessage) (any, *RpcError) {
@@ -506,6 +527,5 @@ func writeRPCError(w http.ResponseWriter, status int, msg string, data any) {
 	if data != nil {
 		payload["data"] = data
 	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	writeRPCJSON(w, status, payload)
 }
