@@ -848,7 +848,9 @@ Webhook URLs are often user-supplied, so deliveries only reach public addresses 
   at 5 and limited to `http`/`https`.
 - Blocked ranges: loopback, RFC 1918 and `fc00::/7` private, link-local (`169.254/16`, `fe80::/10`, incl. cloud
   metadata), unspecified, multicast, CGNAT `100.64/10`, `0/8`, `192.0.0/24`, `198.18/15`, `240/4`, documentation
-  and NAT64 addresses embedding a blocked IPv4. Errors wrap `ErrBlockedWebhookAddress`.
+  and NAT64 addresses embedding a blocked IPv4, and IPv6 ranges that tunnel to IPv4 (6to4, Teredo). Errors wrap
+  `ErrBlockedWebhookAddress`.
+- Errors never contain the webhook URL, because it usually holds the secret.
 - With a caller-supplied `HTTPClient`, the URL host and every redirect target are resolved and checked before the
   request (best effort; there is a DNS time-of-check gap). Prefer wrapping the safe client, e.g.
   `HTTPClient: trace.HTTPClient(notify.SafeHTTPClient(5*time.Second))`.

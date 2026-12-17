@@ -301,7 +301,19 @@ type redisReplyError struct {
 
 func (e *redisReplyError) Error() string { return "redis error: " + e.msg }
 
-func readRESP(br *bufio.Reader) (any, error) {
+// A reply can't be larger than Redis itself allows (512 MiB per string, as the default
+// proto-max-bulk-len), and none of the commands used here nests deeper than a few arrays.
+const (
+	maxRESPBulk  = 512 << 20
+	maxRESPDepth = 16
+)
+
+func readRESP(br *bufio.Reader) (any, error) { return readRESPDepth(br, 0) }
+
+func readRESPDepth(br *bufio.Reader, depth int) (any, error) {
+	if depth > maxRESPDepth {
+		return nil, errors.New("redis: reply is nested too deeply")
+	}
 	line, err := br.ReadString('\n')
 	if err != nil {
 		return nil, err
@@ -327,11 +339,15 @@ func readRESP(br *bufio.Reader) (any, error) {
 		if n < 0 {
 			return nil, nil
 		}
-		buf := make([]byte, n+2)
-		if _, err := io.ReadFull(br, buf); err != nil {
+		if n > maxRESPBulk {
+			return nil, fmt.Errorf("redis: reply of %d bytes is too large", n)
+		}
+		// Read through a growing buffer: memory follows the data, not the announced size.
+		var buf bytes.Buffer
+		if _, err := io.CopyN(&buf, br, int64(n)+2); err != nil {
 			return nil, err
 		}
-		return string(buf[:n]), nil
+		return string(buf.Bytes()[:n]), nil
 	case '*':
 		n, err := strconv.Atoi(body)
 		if err != nil {
@@ -340,13 +356,13 @@ func readRESP(br *bufio.Reader) (any, error) {
 		if n < 0 {
 			return nil, nil
 		}
-		arr := make([]any, n)
+		arr := make([]any, 0, min(n, 1024))
 		for i := 0; i < n; i++ {
-			item, err := readRESP(br)
+			item, err := readRESPDepth(br, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			arr[i] = item
+			arr = append(arr, item)
 		}
 		return arr, nil
 	default:

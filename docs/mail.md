@@ -889,7 +889,7 @@ const DefaultSMTPTimeout = 30 * time.Second
 ```go
 func Use(m Mailer)
 func Default() Mailer        // a MemoryMailer until Use is called
-func SentHistory() []Message // last 50 sent messages, newest first (Lyn Studio Mail Inspector)
+func SentHistory() []Message // last 50 sent messages, newest first (Lyn Studio Mail Inspector; empty in production)
 func BuildMIME(from string, msg Message) []byte              // best effort: strips line breaks, drops invalid headers
 func EncodeMIME(from string, msg Message) ([]byte, error)   // validates first (used by SMTPMailer)
 func ValidateMessage(from string, msg Message) error        // used by SMTPMailer and HTTPAPIMailer
@@ -940,7 +940,7 @@ func (m *Message) Queue(ctx context.Context, opts ...queue.DispatchOption) (stri
 
 The HTTP API drivers fail with `mail: missing API key for <provider>` when the key is empty, and with
 `mail: <provider> API failed (HTTP <status>): <body>` on a non-2xx answer. A driver built with
-`Client: nil` uses a client with a 30s timeout. Every successful send is recorded in `SentHistory()`.
+`Client: nil` uses a client with a 30s timeout. Every successful send is recorded in `SentHistory()` (not in production).
 
 ### Security & encoding
 
@@ -950,6 +950,9 @@ The HTTP API drivers fail with `mail: missing API key for <provider>` when the k
   a header the builder owns (`From`, `To`, `Cc`, `Bcc`, `Reply-To`, `Subject`, `MIME-Version`, `Content-Type`,
   `Content-Transfer-Encoding`); or when an attachment content type does not parse. `MemoryMailer`/`LogMailer` do not
   validate. `BuildMIME` never fails: it strips line breaks and drops invalid/reserved custom headers.
+- **One address per entry**: `"a@x.com, b@y.com"` in one To/Cc/Bcc/From/Reply-To value is `ErrInvalidHeader`, so a form field can't add
+  recipients. Pass several recipients as separate arguments: `AddTo("a@x.com", "b@y.com")`. Spaces, control characters and angle
+  brackets inside the address itself (`a@x.com> SIZE=1`) are `ErrInvalidHeader` too: SMTP would read them as parameters.
 - Non-ASCII Subject, display names and custom header values are RFC 2047 encoded; attachment filenames use RFC 2231.
 - Text and HTML parts are `quoted-printable` with CRLF line endings (no line exceeds 76 octets); multipart
   boundaries are random per message, so body content cannot forge MIME parts.
@@ -960,5 +963,5 @@ The HTTP API drivers fail with `mail: missing API key for <provider>` when the k
   doesn't, set them through `Headers`.
 - The constructors give HTTP API mailers a client with a 10s timeout; with `Client` set to `nil` a 30s
   client is used.
-- `SentHistory()` keeps the last 50 messages, bodies included, in memory for Lyn Studio. Studio only runs
-  in development, but keep in mind that reset links sit there too.
+- `SentHistory()` keeps the last 50 messages, bodies included, in memory for Lyn Studio. In production nothing
+  is recorded, and `MemoryMailer` keeps only its last 50 messages.

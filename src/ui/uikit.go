@@ -27,6 +27,9 @@ const BundleSchema = "lyn-ui/v1"
 // DefaultRemoteRepo is the default GitHub repository searched by ListRemote/InstallRemote.
 const DefaultRemoteRepo = "lynjsx/go-components"
 
+// maxComponentBytes bounds a downloaded registry or component file.
+const maxComponentBytes = 2 << 20
+
 // HTTPClient may be replaced in tests to mock remote GitHub registry fetches.
 var HTTPClient = &http.Client{Timeout: 10 * time.Second}
 
@@ -64,6 +67,7 @@ var (
 	reSafeCompName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 	reSafeRepo     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	reSafeBranch   = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	reSafeFile     = regexp.MustCompile(`^[A-Za-z0-9._ /-]+$`)
 )
 
 // Catalog returns all built-in shareable UI Kit components.
@@ -157,6 +161,14 @@ func validateAndWriteComponent(name, src, projectDir string, force bool) (string
 		return "", err
 	}
 	dest := filepath.Join(destDir, fileName)
+	if force {
+		// Write a regular file even if a symbolic link took its place.
+		if fi, err := os.Lstat(dest); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(dest); err != nil {
+				return "", err
+			}
+		}
+	}
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if force {
 		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
@@ -270,10 +282,10 @@ func InstallRemote(ctx context.Context, repo, branch, name, projectDir string, o
 	for _, it := range items {
 		if strings.ToLower(it.Name) == want {
 			clean := filepath.ToSlash(filepath.Clean(it.File))
-			if clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || strings.Contains(clean, "/..") {
+			if clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") || strings.Contains(clean, "/..") || !reSafeFile.MatchString(clean) {
 				return "", fmt.Errorf("ui: unsafe remote file path %q", it.File)
 			}
-			url := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", repo, branch, clean)
+			url := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", repo, branch, strings.ReplaceAll(clean, " ", "%20"))
 			srcBytes, err := fetchRemote(ctx, url)
 			if err != nil {
 				return "", err
@@ -308,7 +320,17 @@ func fetchRemote(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := HTTPClient.Do(req)
+	client := *HTTPClient
+	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if r.URL.Scheme != "https" || r.URL.Host != "raw.githubusercontent.com" {
+			return fmt.Errorf("ui: refusing a redirect to %s://%s", r.URL.Scheme, r.URL.Host)
+		}
+		if len(via) >= 5 {
+			return errors.New("ui: too many redirects")
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +338,14 @@ func fetchRemote(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("ui: remote fetch %s returned HTTP %d", url, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxComponentBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxComponentBytes {
+		return nil, fmt.Errorf("ui: %s is larger than %d MiB", url, maxComponentBytes>>20)
+	}
+	return body, nil
 }
 
 func toSnakeName(s string) string {

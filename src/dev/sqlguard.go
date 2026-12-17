@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/src/db"
 )
@@ -29,7 +31,14 @@ type sqlTok struct {
 	pos  int
 }
 
-func lexSQL(q string) ([]sqlTok, error) {
+// lexSQL splits q the way the server for dialect d does. Comments and quotes differ per database, and
+// a write is hidden wherever this lexer and the server disagree about where one ends, so spellings
+// that are ambiguous are refused instead of guessed.
+func lexSQL(d db.Dialect, q string) ([]sqlTok, error) {
+	if strings.IndexByte(q, 0) >= 0 {
+		return nil, errors.New("NUL bytes are not allowed")
+	}
+	brackets := d != db.DialectPostgres && d != db.DialectMySQL // [name] is a quoted identifier
 	var toks []sqlTok
 	i, n := 0, len(q)
 	for i < n {
@@ -38,19 +47,35 @@ func lexSQL(q string) ([]sqlTok, error) {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
 			i++
 		case c == '-' && i+1 < n && q[i+1] == '-':
+			if d == db.DialectMySQL && i+2 < n && !strings.ContainsRune(" \t\r\n", rune(q[i+2])) {
+				return nil, errors.New("a -- comment needs a space after the dashes (MySQL reads --1 as arithmetic)")
+			}
 			for i < n && q[i] != '\n' {
+				// PostgreSQL also ends the comment at a lone carriage return.
+				if q[i] == '\r' && i+1 < n && q[i+1] != '\n' {
+					return nil, errors.New("a carriage return inside a comment is not allowed")
+				}
 				i++
 			}
+		case c == '#' && d == db.DialectMySQL:
+			return nil, errors.New("# comments are not allowed; use -- instead")
+		case c == '$' && d == db.DialectPostgres && startsDollarQuote(q[i:]):
+			return nil, errors.New("dollar-quoted strings are not allowed")
+		case c == '`' && (d == db.DialectPostgres || d == db.DialectSQLServer):
+			return nil, errors.New("backticks do not quote names in this database")
 		case c == '/' && i+1 < n && q[i+1] == '*':
-			if i+2 < n && (q[i+2] == '!' || q[i+2] == '+') {
-				return nil, errors.New("executable/hint comments (/*! */, /*+ */) are not allowed")
+			if i+2 < n && (q[i+2] == '!' || q[i+2] == '+') || strings.HasPrefix(q[i+2:], "M!") {
+				return nil, errors.New("executable/hint comments (/*! */, /*M! */, /*+ */) are not allowed")
 			}
 			end := strings.Index(q[i+2:], "*/")
 			if end < 0 {
 				return nil, errors.New("unterminated comment")
 			}
+			if strings.Contains(q[i+2:i+2+end+1], "/*") { // PostgreSQL and SQL Server nest comments, others do not
+				return nil, errors.New("nested comments are not allowed")
+			}
 			i += 2 + end + 2
-		case c == '\'' || c == '"' || c == '`' || c == '[':
+		case c == '\'' || c == '"' || c == '`' || (c == '[' && brackets):
 			closer := c
 			if c == '[' {
 				closer = ']'
@@ -62,7 +87,7 @@ func lexSQL(q string) ([]sqlTok, error) {
 					return nil, errors.New("unterminated quoted literal")
 				}
 				j += k + 1
-				if closer != ']' && j < n && q[j] == closer { // doubled quote escape
+				if (closer != ']' || d == db.DialectSQLServer) && j < n && q[j] == closer { // doubled quote escape
 					j++
 					continue
 				}
@@ -72,11 +97,11 @@ func lexSQL(q string) ([]sqlTok, error) {
 			kind := tokIdent
 			if c == '\'' {
 				kind = tokString
-				if strings.ContainsRune(lit, '\\') {
-					// Backslash escapes differ per dialect (MySQL, Postgres E''), which could make
-					// this lexer and the database disagree on where the literal ends.
-					return nil, errors.New("backslashes inside string literals are not allowed")
-				}
+			}
+			if (c == '\'' || c == '"') && strings.ContainsRune(lit, '\\') {
+				// Backslash escapes differ per dialect (MySQL, also in "...", and Postgres E''), which
+				// could make this lexer and the database disagree on where the literal ends.
+				return nil, errors.New("backslashes inside string literals are not allowed")
 			}
 			toks = append(toks, sqlTok{kind: kind, text: lit, pos: i})
 			i = j
@@ -85,7 +110,14 @@ func lexSQL(q string) ([]sqlTok, error) {
 			for j < n && isWordPart(q[j]) {
 				j++
 			}
-			toks = append(toks, sqlTok{kind: tokWord, text: q[i:j], pos: i})
+			word := q[i:j]
+			if strings.ContainsFunc(word, func(r rune) bool { return r >= utf8.RuneSelf && unicode.IsSpace(r) }) {
+				return nil, errors.New("non-ASCII spaces are not allowed outside quotes")
+			}
+			if d == db.DialectPostgres && c >= '0' && c <= '9' && strings.Contains(word, "$") {
+				return nil, errors.New("dollar-quoted strings are not allowed")
+			}
+			toks = append(toks, sqlTok{kind: tokWord, text: word, pos: i})
 			i = j
 		default:
 			toks = append(toks, sqlTok{kind: tokPunct, text: string(c), pos: i})
@@ -93,6 +125,20 @@ func lexSQL(q string) ([]sqlTok, error) {
 		}
 	}
 	return toks, nil
+}
+
+// startsDollarQuote reports whether s, which begins with "$", opens a PostgreSQL $$ or $tag$ string.
+// $1 is a placeholder.
+func startsDollarQuote(s string) bool {
+	for i := 1; i < len(s); i++ {
+		if s[i] == '$' {
+			return true
+		}
+		if !isWordStart(s[i]) || (i == 1 && s[i] >= '0' && s[i] <= '9') {
+			return false
+		}
+	}
+	return false
 }
 
 func isWordStart(c byte) bool {
@@ -119,6 +165,60 @@ var deniedSQLWords = map[string]bool{
 	"PG_ROTATE_LOGFILE": true, "SET_CONFIG": true, "DBLINK": true, "DBLINK_EXEC": true,
 	"NEXTVAL": true, "SETVAL": true, "XP_CMDSHELL": true, "OPENROWSET": true,
 	"OPENQUERY": true, "OPENDATASOURCE": true, "SLEEP": true, "PG_SLEEP": true, "BENCHMARK": true,
+	"UESCAPE": true, // U&"..." UESCAPE '!' spells any name
+}
+
+// deniedSQLServerWords start another statement in SQL Server, which needs no ";" between statements.
+var deniedSQLServerWords = map[string]bool{
+	"SHUTDOWN": true, "KILL": true, "DBCC": true, "BACKUP": true, "RESTORE": true, "DENY": true,
+	"RECONFIGURE": true, "WAITFOR": true, "WRITETEXT": true, "UPDATETEXT": true, "BULK": true,
+}
+
+// deniedSQLFuncs and deniedSQLFuncPrefixes are refused when called, quoted or not: they read server
+// files, take locks that outlive the query, act outside the transaction or run SQL given as text.
+var (
+	deniedSQLFuncs = map[string]bool{
+		"LOWRITE": true, "LOREAD": true, "QUERY_TO_XML": true, "QUERY_TO_XMLSCHEMA": true,
+		"QUERY_TO_XML_AND_XMLSCHEMA": true, "PG_STAT_FILE": true, "PG_SWITCH_WAL": true, "PG_PROMOTE": true,
+		"PG_NOTIFY": true, "PG_START_BACKUP": true, "PG_STOP_BACKUP": true, "PG_EXPORT_SNAPSHOT": true,
+		"GET_LOCK": true, "RELEASE_LOCK": true, "RELEASE_ALL_LOCKS": true, "MASTER_POS_WAIT": true,
+		"MASTER_GTID_WAIT": true, "SYS_EXEC": true, "SYS_EVAL": true, "LASTVAL": true,
+	}
+	deniedSQLFuncPrefixes = []string{
+		"LO_", "DBLINK", "PG_READ_", "PG_LS_", "PG_FILE_", "PG_SLEEP", "PG_ADVISORY_", "PG_TRY_ADVISORY_",
+		"PG_LOGICAL_", "PG_REPLICATION_", "PG_CREATE_", "PG_DROP_", "PG_COPY_", "PG_BACKUP_", "PG_STAT_RESET",
+		"PG_WAL_REPLAY_", "PG_LOG_",
+	}
+)
+
+func deniedSQLCall(name string) bool {
+	if deniedSQLWords[name] || deniedSQLFuncs[name] {
+		return true
+	}
+	for _, p := range deniedSQLFuncPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// deniedSQLWord returns the refused keyword that word is, or ends with when it starts with a digit:
+// servers read 1.0INTO as 1.0 INTO.
+func deniedSQLWord(d db.Dialect, word string) string {
+	up := strings.ToUpper(word)
+	denied := func(w string) bool { return deniedSQLWords[w] || d == db.DialectSQLServer && deniedSQLServerWords[w] }
+	if denied(up) {
+		return up
+	}
+	if up[0] >= '0' && up[0] <= '9' {
+		for i := 1; i < len(up); i++ {
+			if denied(up[i:]) {
+				return up[i:]
+			}
+		}
+	}
+	return ""
 }
 
 // readOnlyPragmas may be queried without arguments; argPragmas additionally accept one
@@ -143,9 +243,9 @@ var (
 )
 
 // checkReadOnlySQL validates q and returns the single statement to execute (without a
-// trailing semicolon).
-func checkReadOnlySQL(q string) (string, error) {
-	toks, err := lexSQL(q)
+// trailing semicolon). d is the database that will run it.
+func checkReadOnlySQL(d db.Dialect, q string) (string, error) {
+	toks, err := lexSQL(d, q)
 	if err != nil {
 		return "", err
 	}
@@ -178,9 +278,20 @@ func checkReadOnlySQL(q string) (string, error) {
 	default:
 		return "", fmt.Errorf("%s statements are not allowed; only read-only SELECT / WITH / VALUES / PRAGMA", first)
 	}
-	for _, t := range toks[1:] {
-		if t.kind == tokWord && deniedSQLWords[strings.ToUpper(t.text)] {
-			return "", fmt.Errorf("keyword %s is not allowed in the read-only SQL runner", strings.ToUpper(t.text))
+	for i, t := range toks {
+		if t.kind == tokWord && i > 0 {
+			if w := deniedSQLWord(d, t.text); w != "" {
+				return "", fmt.Errorf("keyword %s is not allowed in the read-only SQL runner", w)
+			}
+		}
+		if (t.kind == tokWord || t.kind == tokIdent) && i+1 < len(toks) && toks[i+1].text == "(" {
+			name := t.text
+			if t.kind == tokIdent {
+				name = name[1 : len(name)-1]
+			}
+			if name = strings.ToUpper(strings.TrimSpace(name)); deniedSQLCall(name) {
+				return "", fmt.Errorf("function %s is not allowed in the read-only SQL runner", name)
+			}
 		}
 	}
 	return strings.TrimSpace(q[:end]), nil

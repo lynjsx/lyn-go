@@ -21,7 +21,9 @@ var (
 	// quoted multi-line value, without matching base64 bodies such as PEM lines ending in "=" or "==".
 	assignLine = regexp.MustCompile(`^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_.]*\s*=[^=]|[A-Z_][A-Z0-9_]*=\s*$)`)
 	// userinfoDSN matches "user:password@" credentials in non-URL DSNs (e.g. MySQL "u:p@tcp(h)/db").
-	userinfoDSN = regexp.MustCompile(`^([^:@/\s]+):([^@\s]+)@`)
+	userinfoDSN = regexp.MustCompile(`^([^:@/\s]+):(\S+)@`)
+	// userinfoURL finds the password in a URL that net/url can't parse, such as one with a raw "%" or space.
+	userinfoURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^:@/?#]*:(.+)@`)
 )
 
 // maskValue is shown instead of secrets in MaskedEnv.
@@ -260,6 +262,10 @@ func MaskCredentials(v string) string {
 				}
 				at := strings.LastIndex(authority, "@") // userinfo ends at the last '@' of the authority
 				return scheme + "://" + u.User.Username() + ":" + maskValue + rest[at:]
+			}
+		} else if err != nil {
+			if m := userinfoURL.FindStringSubmatchIndex(v); m != nil {
+				return v[:m[2]] + maskValue + v[m[3]:]
 			}
 		}
 		return v

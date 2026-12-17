@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"strconv"
 	"strings"
@@ -21,6 +22,38 @@ type Directives struct {
 	Middleware  []string
 	Optional    []string // component props that may be omitted (`//lyn:optional a b`); they get Go's zero value
 	Description string   // first non-directive doc comment summary line
+	// Problems says what could not be understood. They are compile errors: a guard that is silently
+	// left out because of a typing mistake leaves its target open.
+	Problems []string
+}
+
+func (d *Directives) problem(format string, args ...any) {
+	d.Problems = append(d.Problems, fmt.Sprintf(format, args...))
+}
+
+// guardsRequests reports whether d holds a directive that only takes effect on a target with its own
+// requests (a page, endpoint, RPC or admin function).
+func (d *Directives) guardsRequests() string {
+	switch {
+	case d.Auth != nil:
+		return "//lyn:auth"
+	case d.RateLimit != nil:
+		return "//lyn:ratelimit"
+	case len(d.Middleware) > 0:
+		return "//lyn:middleware"
+	}
+	return ""
+}
+
+// looksLikeDirective reports whether a comment line is meant as a //lyn: directive, so that text which
+// merely mentions one ("// lyn: the framework") is left alone.
+func looksLikeDirective(text string) bool {
+	rest, ok := strings.CutPrefix(text, "//")
+	if !ok || len(rest) < 5 || !strings.EqualFold(rest[:4], "lyn:") {
+		return false
+	}
+	c := rest[4]
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // ParseDirectives extracts `//lyn:route`, `//lyn:service`, `//lyn:auth`, `//lyn:permission`,
@@ -35,6 +68,14 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 		raw := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
 		if strings.HasPrefix(c.Text, "/*") {
 			raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(c.Text, "/*"), "*/"))
+		}
+		if looksLikeDirective(c.Text) && !strings.HasPrefix(raw, "lyn:") {
+			d.problem("directives are written in lower case: %q must start with //lyn:", c.Text)
+			continue
+		}
+		if strings.HasPrefix(c.Text, "/*") && strings.HasPrefix(raw, "lyn:") && strings.Contains(raw, "\n") {
+			d.problem("write each //lyn: directive on its own // line, not in a /* */ comment")
+			continue
 		}
 		if !strings.HasPrefix(raw, "lyn:") {
 			if d.Description == "" && raw != "" && !strings.HasPrefix(raw, "go:") {
@@ -52,7 +93,9 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 
 		switch cmd {
 		case "route":
-			if len(args) == 1 {
+			if len(args) == 0 {
+				d.problem("//lyn:route needs a path, such as //lyn:route /orders/{id}")
+			} else if len(args) == 1 {
 				d.Route = args[0]
 			} else if len(args) >= 2 {
 				upper := strings.ToUpper(args[0])
@@ -60,6 +103,7 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 				case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
 					d.Method = upper
 					d.Route = args[1]
+					args = args[1:]
 				default:
 					d.Route = args[0]
 				}
@@ -69,9 +113,14 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 						switch m {
 						case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
 							d.Method = m
+							continue
 						}
 					}
+					d.problem("//lyn:route %s: unexpected %q (write //lyn:route METHOD /path)", d.Route, tok)
 				}
+			}
+			if d.Route != "" && !strings.HasPrefix(d.Route, "/") {
+				d.problem("//lyn:route: path %q must start with / (write //lyn:route METHOD /path)", d.Route)
 			}
 		case "service":
 			if len(args) >= 1 {
@@ -82,34 +131,52 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 			for _, a := range args {
 				if strings.HasPrefix(a, "redirect=") {
 					meta.Redirect = strings.TrimPrefix(a, "redirect=")
-				} else if meta.Ability == "" {
+				} else if meta.Ability == "" && !strings.Contains(a, "=") {
 					meta.Ability = a
+				} else {
+					d.problem("//lyn:auth: unexpected %q (write //lyn:auth [ability] [redirect=/login]; one ability only)", a)
 				}
 			}
 			d.Auth = meta
 		case "permission":
-			meta := parsePermissionArgs(args)
+			meta, unknown := parsePermissionArgs(args)
+			for _, u := range unknown {
+				d.problem("//lyn:permission: unexpected %q (use one //lyn:permission line per key)", u)
+			}
 			if meta.Key != "" {
 				d.Permissions = append(d.Permissions, meta)
+			} else {
+				d.problem("//lyn:permission needs a key, such as //lyn:permission orders.edit")
 			}
 		case "admin":
 			if d.Admin == nil {
 				d.Admin = &lyn.AdminMeta{}
 			}
-			applyAdminArgs(d.Admin, args)
+			for _, u := range applyAdminArgs(d.Admin, args) {
+				d.problem("//lyn:admin: unknown option %q", u)
+			}
 		case "ratelimit":
 			rl := &lyn.RateLimitMeta{Max: 60, DecaySeconds: 60}
-			for idx, a := range args {
+			pos := 0
+			for _, a := range args {
 				if strings.HasPrefix(a, "key=") {
 					rl.Key = strings.TrimPrefix(a, "key=")
 					continue
 				}
-				if idx == 0 {
+				ok := false
+				switch pos {
+				case 0:
 					if n, err := strconv.Atoi(a); err == nil && n > 0 {
-						rl.Max = n
+						rl.Max, ok = n, true
 					}
-				} else if idx == 1 {
-					rl.DecaySeconds = parseDecaySeconds(a)
+				case 1:
+					if n, valid := parseDecay(a); valid {
+						rl.DecaySeconds, ok = n, true
+					}
+				}
+				pos++
+				if !ok {
+					d.problem("//lyn:ratelimit: can't read %q (write //lyn:ratelimit 5 60, or 5 10m, or 5 1h)", a)
 				}
 			}
 			d.RateLimit = rl
@@ -122,6 +189,7 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 				}
 			}
 		case "middleware":
+			before := len(d.Middleware)
 			for _, a := range args {
 				for _, part := range strings.Split(a, ",") {
 					p := strings.TrimSpace(part)
@@ -130,18 +198,29 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 					}
 				}
 			}
+			if len(d.Middleware) == before {
+				d.problem("//lyn:middleware needs the name of a middleware")
+			}
+		default:
+			if looksLikeDirective(c.Text) {
+				d.problem("unknown directive //lyn:%s (there are route, auth, permission, ratelimit, middleware, admin, service and optional)", fields[0])
+			}
 		}
 	}
 	return d
 }
 
-func parsePermissionArgs(args []string) lyn.PermissionMeta {
+// parsePermissionArgs also returns the arguments it does not know.
+func parsePermissionArgs(args []string) (lyn.PermissionMeta, []string) {
+	var unknown []string
 	meta := lyn.PermissionMeta{Enforce: true}
 	for _, tok := range args {
 		k, v, hasEq := strings.Cut(tok, "=")
 		if !hasEq {
 			if meta.Key == "" {
 				meta.Key = lyn.NormalizePermissionKey(tok)
+			} else {
+				unknown = append(unknown, tok)
 			}
 			continue
 		}
@@ -159,12 +238,16 @@ func parsePermissionArgs(args []string) lyn.PermissionMeta {
 		case "enforce":
 			low := strings.ToLower(strings.TrimSpace(v))
 			meta.Enforce = low != "false" && low != "0" && low != "no"
+		default:
+			unknown = append(unknown, k)
 		}
 	}
-	return meta
+	return meta, unknown
 }
 
-func applyAdminArgs(m *lyn.AdminMeta, args []string) {
+// applyAdminArgs returns the options it does not know.
+func applyAdminArgs(m *lyn.AdminMeta, args []string) []string {
+	var unknown []string
 	for _, tok := range args {
 		k, v, hasEq := strings.Cut(tok, "=")
 		if !hasEq {
@@ -229,8 +312,11 @@ func applyAdminArgs(m *lyn.AdminMeta, args []string) {
 			m.Hidden = parseBoolDirective(v)
 		case "fields":
 			parseAdminFieldsJSON(m, v)
+		default:
+			unknown = append(unknown, k)
 		}
 	}
+	return unknown
 }
 
 func parseAdminFieldsJSON(m *lyn.AdminMeta, raw string) {
@@ -350,20 +436,28 @@ func splitDirectiveTokens(s string) []string {
 }
 
 func parseDecaySeconds(s string) int {
+	if n, ok := parseDecay(s); ok {
+		return n
+	}
+	return 60
+}
+
+// parseDecay reads a window: seconds ("60", "60s"), minutes ("5m") or hours ("1h").
+func parseDecay(s string) (int, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if strings.HasSuffix(s, "m") {
 		if n, err := strconv.Atoi(strings.TrimSuffix(s, "m")); err == nil && n > 0 {
-			return n * 60
+			return n * 60, true
 		}
 	}
 	if strings.HasSuffix(s, "h") {
 		if n, err := strconv.Atoi(strings.TrimSuffix(s, "h")); err == nil && n > 0 {
-			return n * 3600
+			return n * 3600, true
 		}
 	}
 	s = strings.TrimSuffix(s, "s")
 	if n, err := strconv.Atoi(s); err == nil && n > 0 {
-		return n
+		return n, true
 	}
-	return 60
+	return 0, false
 }

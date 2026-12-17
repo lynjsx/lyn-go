@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/broadcast"
 )
 
 type rlWindow struct {
@@ -209,4 +210,10 @@ func ClientIP(r *http.Request) string {
 		host = hops[i]
 	}
 	return host
+}
+
+// ClientNetwork returns the key to limit a client by: its ClientIP, or for IPv6 the /64 network it is
+// in. A single IPv6 customer owns at least a /64, so limiting single addresses would limit nothing.
+func ClientNetwork(r *http.Request) string {
+	return broadcast.NetworkOf(ClientIP(r))
 }

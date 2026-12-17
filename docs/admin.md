@@ -219,6 +219,12 @@ Manage Roles, User Groups, discovered/custom Permission Objects, and live effect
 ## Security, Built-In Login & Production Mode
 
 - **Fail-closed in production**: When `APP_ENV=production`, `dev.NewAdmin()` returns an error unless at least one of `Ability`, `Authenticate`, `Guard`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured.
-- **Built-in Login (`/_lyn/admin/login`)**: Rate-limited (`10 attempts / 60s` per IP), constant-time password verification, and session ID rotation.
+- **No auth configured** (no `Ability`, `Guard`, `Authenticate` or `LYN_ADMIN_PASSWORD*`): The console then only answers clients on the same machine, whatever `Host` they send, and only administrators can sign in: accounts with the role `admin`, `super`, `superadmin`, `super_admin` or `owner`, or the permission `*`.
+- **Built-in Login (`/_lyn/admin/login`)**: Rate-limited (`10 attempts / 60s` per IP or IPv6 /64, and `30 attempts / 10 min` per account from any address), constant-time password verification, and session ID rotation.
+- **Sessions follow the account**: The console re-reads the signed-in account on every request. A deleted account, a lost role or ability, a changed password and `RevokeUserTokens` take effect at once. Logins through `LYN_ADMIN_PASSWORD` or `Authenticate` have no account to re-read and last until the session ends.
+- **Function guards**: `//lyn:auth`, `//lyn:ratelimit` and `//lyn:middleware` on an admin function also apply when it is called from the console, even if `app.Enforcer` is not set.
+- **Managing access**: The Access Control tab and its API need an administrator (as above) or the `admin.rbac` permission. With `admin.rbac` somebody can only create, change, assign or remove roles and groups whose permissions they hold themselves. Others get `403` there. A console behind a `Guard` function with no signed-in account has full access.
+- **Request size**: Sign-in and Access Control requests are limited to 1 MiB, function calls (imports included) to 32 MiB.
+- **CSV export**: Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, tab or return) is prefixed with `'`. Plain numbers are not changed.
 - **Localhost Dev Quick Admin Sign-In**: In local development outside production, admin-role accounts appear as one-click sign-in buttons on `/_lyn/admin/login` (`POST /_lyn/admin/api/dev-login`). Strictly disabled in production and for non-admin roles.
 - **CSRF & Origin Isolation**: Every `/_lyn/admin/api/*` endpoint requires `X-Lyn-Admin: 1`, same-origin `Origin`/`Sec-Fetch-Site`, an allow-listed `Host` (`AllowedHosts` / `LYN_ADMIN_HOSTS`), strips CORS headers, and sets `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, and `Cache-Control: no-store`.

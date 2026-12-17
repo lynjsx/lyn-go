@@ -487,7 +487,7 @@ Fix: use the two-value form `x, err := Save(name)` and check `err`.
 ## FAQ
 
 **Can I call any Go function from a handler?**
-Functions defined in a `.lyng` file become server functions: the handler calls them over HTTP and waits for the answer. Standard library functions only run in the browser if they are in [the list below](#standard-library-and-lyn-helpers-in-the-browser).
+Functions defined in a `.lyng` file become server functions: the handler calls them over HTTP and waits for the answer. A function with a guard (`//lyn:auth`, `//lyn:permission`, `//lyn:ratelimit`, `//lyn:middleware`) always runs on the server, also when reactive markup such as `{Price(qty)}` uses it. Standard library functions only run in the browser if they are in [the list below](#standard-library-and-lyn-helpers-in-the-browser).
 
 **Can I use `time.Now()`, `math/rand` or goroutines in browser code?**
 No. They are not in the browser subset, and `go`, channels and `select` are compile errors. Get the time or a random value from a server function, or compute it in the component body on the server.
@@ -675,10 +675,13 @@ Only these calls have a browser version. Anything else can run only on the serve
 ### URL attributes and raw HTML
 
 `href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping`, `srcset`,
-`longdesc`, `manifest`, `codebase`, `dynsrc` and `lowsrc` refuse `javascript:`, `vbscript:` and `data:`
+`longdesc`, `manifest`, `codebase`, `dynsrc`, `lowsrc` and `data` (`<object>`) refuse `javascript:`, `vbscript:` and `data:`
 URLs (ignoring embedded whitespace / control characters) both on the server and when the browser
 updates them; `src`, `poster` and `srcset` allow `data:image/*`. A refused URL becomes
 `about:invalid#lyn-unsafe-url`. Client-side navigation refuses such URLs too.
 
 `html={...}` sets `innerHTML` **without sanitising** — it is the explicit raw-HTML escape hatch; only
-pass trusted or sanitised HTML.
+pass trusted or sanitised HTML. Island markers (`data-pe-*`) inside it are ignored.
+
+SPA navigation swaps in pages only. A response with `Content-Disposition: attachment` or a CSP `sandbox` directive is
+left to the browser, and when the new page's CSP header has nonces, only its scripts with one of them run.

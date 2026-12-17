@@ -4,7 +4,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
@@ -67,11 +66,7 @@ func main() {
 		addr = "127.0.0.1:8080"
 	}
 	log.Printf("Meridian Core Bank listening on http://%s", addr)
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := lyn.HardenServer(&http.Server{Addr: addr, Handler: handler})
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}

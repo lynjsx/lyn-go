@@ -2,7 +2,9 @@ package dev
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +36,11 @@ const (
 	EnvAdminHosts = "LYN_ADMIN_HOSTS"
 
 	adminSessionKey = "_lyn_admin_auth"
+
+	adminBodyLimit       = 1 << 20  // sign-in and RBAC requests
+	adminInvokeBodyLimit = 32 << 20 // action arguments, which may hold a pasted CSV file
+	adminAccountAttempts = 30       // sign-in attempts per account ...
+	adminAccountWindow   = 600      // ... in this many seconds, from all addresses together
 )
 
 // AdminOptions configures NewAdmin.
@@ -252,11 +259,13 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": errMsg})
 		return
 	}
-	if a.AllowLoopbackDev && a.Guard == nil && a.Ability == "" && a.Authenticate == nil && !HasAdminEnvCredentials() {
+	if !a.configured() {
+		// Nothing says who is an administrator, so any account the app knows could sign in. The Host
+		// header is the client's own claim: only the peer address shows that this is a local request.
 		if !isLocalClient(r) {
 			writeAdminJSON(w, http.StatusForbidden, map[string]any{
 				"ok":    false,
-				"error": "Lyn Admin is restricted to localhost in dev mode unless an Ability, Authenticate, or Guard is configured",
+				"error": "Lyn Admin is restricted to localhost unless an Ability, Authenticate, or Guard is configured",
 			})
 			return
 		}
@@ -330,7 +339,7 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *Admin) hostError(r *http.Request) string {
 	allowed := a.allowedHostNames()
-	hasExplicitAuth := a.Guard != nil || a.Ability != "" || a.Authenticate != nil || HasAdminEnvCredentials()
+	hasExplicitAuth := a.configured()
 	if hasExplicitAuth && len(allowed) == 0 {
 		return ""
 	}
@@ -425,24 +434,115 @@ func (a *Admin) hasDBUsersTable() bool {
 	return false
 }
 
-func (a *Admin) adminSessionUser(r *http.Request) *auth.User {
+// adminSessionUser returns the account signed in to the console. ended is true when r's session had
+// signed in to the console but that no longer counts (the account is gone, its password changed or its
+// sessions were revoked): the app sign-in in the same session then must not let it in either.
+func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	if a.Auth == nil || a.Auth.Sessions == nil {
-		return nil
+		return nil, false
 	}
 	sess := a.Auth.Sessions.Lookup(r)
 	if sess == nil {
-		return nil
+		return nil, false
 	}
 	v, ok := sess.GetValue(adminSessionKey)
 	if !ok {
+		return nil, false
+	}
+	s, ok := v.(adminSession)
+	if !ok || s.User == nil || a.Auth.Revoked(s.User.ID, s.At) {
+		return nil, true
+	}
+	u = a.currentAdminUser(r.Context(), s)
+	if u == nil || u.PasswordHash != s.PasswordHash {
+		return nil, true
+	}
+	return u, false
+}
+
+// adminSession is what signing in to the console stores in the session.
+type adminSession struct {
+	User   *auth.User
+	At     time.Time
+	Source adminUserSource
+	// PasswordHash is the account's at sign-in, as currentAdminUser read it.
+	PasswordHash string
+}
+
+// adminUserSource says where a console account came from, and so where to look it up again.
+type adminUserSource int
+
+const (
+	adminFromLogin    adminUserSource = iota // LYN_ADMIN_* or Authenticate: nothing to look up
+	adminFromProvider                        // Auth.Provider
+	adminFromDB                              // the users table
+)
+
+// currentAdminUser re-reads a console account from where it signed in from, so that a deletion or a
+// demotion takes effect on the next request instead of when the session ends.
+func (a *Admin) currentAdminUser(ctx context.Context, s adminSession) *auth.User {
+	switch s.Source {
+	case adminFromProvider:
+		if a.Auth.Provider == nil {
+			return nil
+		}
+		u, err := a.Auth.Provider.FindByID(s.User.ID)
+		if err != nil {
+			return nil
+		}
+		return u
+	case adminFromDB:
+		conn := a.activeDB()
+		if conn == nil {
+			return nil
+		}
+		// The id column may be a number or text, and some drivers refuse to compare the two.
+		ids := []any{s.User.ID}
+		if n, err := strconv.ParseInt(s.User.ID, 10, 64); err == nil {
+			ids = []any{n, s.User.ID}
+		}
+		for _, id := range ids {
+			if row, err := conn.Table("users").WhereEq("id", id).First(ctx); err == nil && row != nil {
+				return userFromRow(row)
+			}
+		}
 		return nil
 	}
-	u, _ := v.(*auth.User)
-	return u
+	return s.User
+}
+
+func rowPasswordHash(row map[string]any) string {
+	for _, col := range []string{"password_hash", "password"} {
+		if s, ok := row[col].(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+func userFromRow(row map[string]any) *auth.User {
+	return &auth.User{
+		ID:           fmt.Sprint(row["id"]),
+		Name:         fmt.Sprint(row["name"]),
+		Email:        fmt.Sprint(row["email"]),
+		Role:         fmt.Sprint(row["role"]),
+		PasswordHash: rowPasswordHash(row),
+	}
+}
+
+// enforcer is the App's policy enforcer or, when it has none, the console's own auth manager.
+func (a *Admin) enforcer() lyn.PolicyEnforcer {
+	if a.App != nil && a.App.Enforcer != nil {
+		return a.App.Enforcer
+	}
+	if a.Auth != nil {
+		return a.Auth
+	}
+	return nil
 }
 
 func (a *Admin) activeAdminUser(r *http.Request) *auth.User {
-	if u := a.adminSessionUser(r); u != nil {
+	if u, ended := a.adminSessionUser(r); u != nil || ended {
 		return u
 	}
 	if a.Auth != nil {
@@ -467,9 +567,9 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 	}
 
 	needsLogin := a.shouldRequireLogin()
-	adminSess := a.adminSessionUser(r)
+	adminSess, ended := a.adminSessionUser(r)
 	var authUser *auth.User
-	if a.Auth != nil {
+	if a.Auth != nil && !ended {
 		authUser = a.Auth.User(r)
 	}
 
@@ -500,6 +600,16 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 			a.writeUnauthenticated(w, r, isAPI)
 			return true
 		}
+		if msg := a.notAdministrator(adminSess); msg != "" {
+			if isAPI {
+				writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": msg})
+			} else {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(a.renderForbiddenHTML(msg)))
+			}
+			return true
+		}
 		return false
 	}
 
@@ -516,6 +626,18 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 
 	writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden"})
 	return true
+}
+
+// notAdministrator returns why u may not enter a console that has no Ability, Guard, Authenticate or
+// LYN_ADMIN_PASSWORD, or "". Every customer has an account and a password too.
+func (a *Admin) notAdministrator(u *auth.User) string {
+	if a.configured() {
+		return ""
+	}
+	if _, full := a.heldBy(u); full {
+		return ""
+	}
+	return "Only administrators may enter: accounts with the role admin or the permission *. Set Ability in dev.NewAdmin() to let others in."
 }
 
 func (a *Admin) writeUnauthenticated(w http.ResponseWriter, r *http.Request, isAPI bool) {
@@ -543,7 +665,7 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bucket := "lyn_admin_login:" + auth.ClientIP(r)
+	bucket := "lyn_admin_login:" + auth.ClientNetwork(r)
 	if a.loginLimiter != nil {
 		if err := a.loginLimiter.Hit(w, bucket, 10, 60); err != nil {
 			writeAdminJSON(w, http.StatusTooManyRequests, map[string]any{
@@ -559,7 +681,7 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&payload)
+	_ = decodeAdminBody(w, r, adminBodyLimit, &payload)
 	identity := strings.TrimSpace(payload.Email)
 	if identity == "" {
 		identity = strings.TrimSpace(payload.Username)
@@ -573,7 +695,20 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The address limit above doesn't stop guesses at one account spread over many addresses.
+	if a.loginLimiter != nil {
+		account := sha256.Sum256([]byte(strings.ToLower(identity)))
+		if err := a.loginLimiter.Hit(w, "lyn_admin_account:"+hex.EncodeToString(account[:]), adminAccountAttempts, adminAccountWindow); err != nil {
+			writeAdminJSON(w, http.StatusTooManyRequests, map[string]any{
+				"ok":    false,
+				"error": "Too many login attempts for this account. Please wait and try again.",
+			})
+			return
+		}
+	}
+
 	var user *auth.User
+	source := adminFromLogin
 	if a.Authenticate != nil {
 		if u, ok := a.Authenticate(identity, password, r); ok {
 			if u != nil {
@@ -597,7 +732,9 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		if envHash != "" {
 			passOk = auth.VerifyPassword(password, envHash)
 		} else if envPass != "" {
-			passOk = subtle.ConstantTimeCompare([]byte(envPass), []byte(password)) == 1
+			// Compare digests: ConstantTimeCompare returns at once for different lengths.
+			want, got := sha256.Sum256([]byte(envPass)), sha256.Sum256([]byte(password))
+			passOk = subtle.ConstantTimeCompare(want[:], got[:]) == 1
 		}
 		if userOk && passOk {
 			user = &auth.User{ID: "env-admin", Name: envUser, Email: envUser, Role: "admin"}
@@ -607,7 +744,7 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		if err != nil || found == nil || found.PasswordHash == "" {
 			_ = auth.VerifyPassword(password, a.getDummyHash())
 		} else if auth.VerifyPassword(password, found.PasswordHash) {
-			user = found
+			user, source = found, adminFromProvider
 		}
 	} else if a.hasDBUsersTable() {
 		conn := a.activeDB()
@@ -617,21 +754,12 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		hash := ""
 		if row != nil {
-			if s, ok := row["password_hash"].(string); ok {
-				hash = s
-			} else if s, ok := row["password"].(string); ok {
-				hash = s
-			}
+			hash = rowPasswordHash(row)
 		}
 		if row == nil || hash == "" {
 			_ = auth.VerifyPassword(password, a.getDummyHash())
 		} else if auth.VerifyPassword(password, hash) {
-			user = &auth.User{
-				ID:    fmt.Sprint(row["id"]),
-				Name:  fmt.Sprint(row["name"]),
-				Email: fmt.Sprint(row["email"]),
-				Role:  fmt.Sprint(row["role"]),
-			}
+			user, source = userFromRow(row), adminFromDB
 		}
 	} else {
 		writeAdminJSON(w, http.StatusBadRequest, map[string]any{
@@ -653,7 +781,12 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.establishAdminSession(w, r, user)
+	if msg := a.notAdministrator(user); msg != "" {
+		writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": msg})
+		return
+	}
+
+	a.establishAdminSession(w, r, user, source)
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "user": normalizeUserMap(user)})
 }
 
@@ -673,7 +806,7 @@ func (a *Admin) apiDevLogin(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		ID any `json:"id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&payload)
+	_ = decodeAdminBody(w, r, adminBodyLimit, &payload)
 	targetID := ""
 	if payload.ID != nil {
 		targetID = strings.TrimSpace(fmt.Sprint(payload.ID))
@@ -698,7 +831,13 @@ func (a *Admin) apiDevLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.establishAdminSession(w, r, picked)
+	source := adminFromDB
+	if a.Auth != nil && a.Auth.Provider != nil {
+		if u, err := a.Auth.Provider.FindByID(picked.ID); err == nil && u != nil {
+			source = adminFromProvider
+		}
+	}
+	a.establishAdminSession(w, r, picked, source)
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "user": normalizeUserMap(picked)})
 }
 
@@ -719,7 +858,7 @@ func (a *Admin) apiLogout(w http.ResponseWriter, r *http.Request) {
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u *auth.User) {
+func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u *auth.User, source adminUserSource) {
 	if a.Auth == nil || a.Auth.Sessions == nil {
 		return
 	}
@@ -733,7 +872,11 @@ func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u 
 		req2.Header.Del("Cookie")
 		req2.AddCookie(&http.Cookie{Name: a.Auth.Sessions.CookieName, Value: sid})
 		if sess := a.Auth.Sessions.Lookup(req2); sess != nil {
-			sess.Set(adminSessionKey, u)
+			s := adminSession{User: u, At: time.Now(), Source: source}
+			if cur := a.currentAdminUser(r.Context(), s); cur != nil {
+				s.PasswordHash = cur.PasswordHash
+			}
+			sess.Set(adminSessionKey, s)
 		}
 	}
 }
@@ -767,8 +910,7 @@ func (a *Admin) devAdminAccounts(r *http.Request) []*auth.User {
 	all := a.allUsers(r.Context())
 	var admins []*auth.User
 	for _, u := range all {
-		switch strings.ToLower(strings.TrimSpace(u.Role)) {
-		case "admin", "super", "superadmin", "super_admin", "owner":
+		if isAdminRoleName(u.Role) {
 			cp := *u
 			cp.PasswordHash = ""
 			admins = append(admins, &cp)
@@ -789,12 +931,7 @@ func (a *Admin) allUsers(ctx context.Context) []*auth.User {
 		if err == nil {
 			out := make([]*auth.User, 0, len(rows))
 			for _, row := range rows {
-				out = append(out, &auth.User{
-					ID:    fmt.Sprint(row["id"]),
-					Name:  fmt.Sprint(row["name"]),
-					Email: fmt.Sprint(row["email"]),
-					Role:  fmt.Sprint(row["role"]),
-				})
+				out = append(out, userFromRow(row))
 			}
 			return out
 		}
@@ -806,6 +943,13 @@ func (a *Admin) allUsers(ctx context.Context) []*auth.User {
 // API Router (schema, invoke, rbac*)
 
 func (a *Admin) handleAPI(w http.ResponseWriter, r *http.Request, action string) {
+	if (action == "rbac" || strings.HasPrefix(action, "rbac/")) && !a.mayManageRbac(r) {
+		writeAdminJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": fmt.Sprintf("Managing access control needs an admin role or the %q permission.", adminRbacAbility),
+		})
+		return
+	}
 	switch action {
 	case "schema":
 		a.apiSchema(w, r)
@@ -900,7 +1044,13 @@ func (a *Admin) apiInvoke(w http.ResponseWriter, r *http.Request) {
 		ID   string         `json:"id"`
 		Args map[string]any `json:"args"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || strings.TrimSpace(payload.ID) == "" {
+	err := decodeAdminBody(w, r, adminInvokeBodyLimit, &payload)
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		writeAdminJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "Request body is too large"})
+		return
+	}
+	if err != nil || strings.TrimSpace(payload.ID) == "" {
 		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Specify an admin item id"})
 		return
 	}
@@ -1044,8 +1194,12 @@ func (a *Admin) apiRbacPermissions(w http.ResponseWriter, r *http.Request) {
 			Category    string `json:"category"`
 			Description string `json:"description"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeAdminBody(w, r, adminBodyLimit, &body); err != nil {
 			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON payload required"})
+			return
+		}
+		if denied := a.rbacActor(r).lacks([]string{body.Key}); denied != "" {
+			writeRbacDenied(w, denied)
 			return
 		}
 		saved, err := pm.SaveCustomPermission(r.Context(), body.Key, body.Label, body.Category, body.Description)
@@ -1059,9 +1213,13 @@ func (a *Admin) apiRbacPermissions(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Key string `json:"key"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = decodeAdminBody(w, r, adminBodyLimit, &body)
 		if body.Key == "" {
 			body.Key = r.URL.Query().Get("key")
+		}
+		if denied := a.rbacActor(r).lacks([]string{body.Key}); denied != "" {
+			writeRbacDenied(w, denied)
+			return
 		}
 		deleted, err := pm.DeleteCustomPermission(r.Context(), body.Key)
 		if err != nil {
@@ -1087,12 +1245,21 @@ func (a *Admin) apiRbacRoles(w http.ResponseWriter, r *http.Request) {
 			Description string   `json:"description"`
 			Permissions []string `json:"permissions"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeAdminBody(w, r, adminBodyLimit, &body); err != nil {
 			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON payload required"})
 			return
 		}
 		if body.Permissions == nil {
 			body.Permissions = []string{}
+		}
+		actor := a.rbacActor(r)
+		denied := actor.lacks(body.Permissions)
+		if denied == "" && body.ID > 0 {
+			denied = actor.lacksRoles(r.Context(), pm, []int64{body.ID})
+		}
+		if denied != "" {
+			writeRbacDenied(w, denied)
+			return
 		}
 		var role *auth.Role
 		var err error
@@ -1111,12 +1278,16 @@ func (a *Admin) apiRbacRoles(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			ID int64 `json:"id"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = decodeAdminBody(w, r, adminBodyLimit, &body)
 		if body.ID <= 0 {
 			body.ID, _ = strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 		}
 		if body.ID <= 0 {
 			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Role id is required"})
+			return
+		}
+		if denied := a.rbacActor(r).lacksRoles(r.Context(), pm, []int64{body.ID}); denied != "" {
+			writeRbacDenied(w, denied)
 			return
 		}
 		deleted, err := pm.DeleteRole(r.Context(), body.ID)
@@ -1144,7 +1315,7 @@ func (a *Admin) apiRbacGroups(w http.ResponseWriter, r *http.Request) {
 			RoleIDs     []int64  `json:"roleIds"`
 			MemberIDs   []string `json:"memberIds"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := decodeAdminBody(w, r, adminBodyLimit, &body); err != nil {
 			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON payload required"})
 			return
 		}
@@ -1153,6 +1324,15 @@ func (a *Admin) apiRbacGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.MemberIDs == nil {
 			body.MemberIDs = []string{}
+		}
+		actor := a.rbacActor(r)
+		denied := actor.lacksRoles(r.Context(), pm, body.RoleIDs)
+		if denied == "" && body.ID > 0 {
+			denied = actor.lacksGroup(r.Context(), pm, body.ID)
+		}
+		if denied != "" {
+			writeRbacDenied(w, denied)
+			return
 		}
 		var group *auth.UserGroup
 		var err error
@@ -1171,12 +1351,16 @@ func (a *Admin) apiRbacGroups(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			ID int64 `json:"id"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = decodeAdminBody(w, r, adminBodyLimit, &body)
 		if body.ID <= 0 {
 			body.ID, _ = strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 		}
 		if body.ID <= 0 {
 			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "User group id is required"})
+			return
+		}
+		if denied := a.rbacActor(r).lacksGroup(r.Context(), pm, body.ID); denied != "" {
+			writeRbacDenied(w, denied)
 			return
 		}
 		deleted, err := pm.DeleteUserGroup(r.Context(), body.ID)
@@ -1356,10 +1540,8 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 		handlers[item.ID] = adminHandlerEntry{
 			Item: item,
 			Invoke: func(ctx context.Context, w http.ResponseWriter, req *http.Request, args map[string]any) (any, error) {
-				if a.App != nil && a.App.Enforcer != nil {
-					if err := a.App.Enforcer.Enforce(w, req, fnCopy.Name, fnCopy.Auth, fnCopy.RateLimit, fnCopy.Middleware); err != nil {
-						return nil, err
-					}
+				if err := lyn.EnforcePolicy(a.enforcer(), w, req, fnCopy.Name, fnCopy.Auth, fnCopy.RateLimit, fnCopy.Middleware); err != nil {
+					return nil, err
 				}
 				if len(fnCopy.Permissions) > 0 {
 					if err := lyn.EnforcePermissions(w, req, fnCopy.Name, fnCopy.Permissions); err != nil {

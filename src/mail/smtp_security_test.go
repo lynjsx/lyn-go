@@ -343,3 +343,44 @@ func TestSMTPProtocolErrors(t *testing.T) {
 		t.Fatalf("expected DATA rejection, got %v", err)
 	}
 }
+
+// H-38: an address goes into MAIL FROM:<...> and RCPT TO:<...>, so one that holds ">" or a space could
+// add its own SMTP parameters ("a@x.com> SIZE=1").
+func TestH38AddressesCannotAddSMTPParameters(t *testing.T) {
+	ctx := context.Background()
+	for _, bad := range []string{
+		"a@x.com> SIZE=1", "a@x.com SIZE=1", "<a@x.com> SIZE=1", "N <a@x.com> SIZE=1", "a@x.com>\tSIZE=1",
+		`"a> SIZE=1 <b"@x.com`, `<"x@evil.example> NOTIFY=SUCCESS"@x.com>`, "a@[1.2.3.4> SIZE=1]", "a b@x.com", "not an address", " ",
+	} {
+		srv := startSMTP(t, smtpOpts{})
+		for field, send := range map[string]func() error{
+			"From": func() error {
+				return mail.NewSMTPMailer(mail.SMTPConfig{Host: "127.0.0.1", Port: srv.port, DefaultFrom: bad}).Send(ctx, okMsg())
+			},
+			"To": func() error {
+				msg := okMsg()
+				msg.BCC = []string{bad}
+				return mail.NewSMTPMailer(mail.SMTPConfig{Host: "127.0.0.1", Port: srv.port, DefaultFrom: "a@b.c"}).Send(ctx, msg)
+			},
+		} {
+			if err := send(); !errors.Is(err, mail.ErrInvalidHeader) {
+				srv.mu.Lock()
+				t.Errorf("%s %q: %v; the server got %q %q", field, bad, err, srv.mailFrom, srv.rcpts)
+				srv.mu.Unlock()
+			}
+		}
+	}
+	srv := startSMTP(t, smtpOpts{})
+	m := mail.NewSMTPMailer(mail.SMTPConfig{Host: "127.0.0.1", Port: srv.port, DefaultFrom: `"Shop, Inc." <shop@x.com>`})
+	good := mail.Message{To: []string{"me@x.com", "Me <me@x.com>", `"Last, First" <me@x.com>`, "Zoë <me@x.com>", "root@localhost", "me+tag@x.com", "o'neil@x.com", " me@x.com "}, Subject: "s", Text: "t"}
+	if err := m.Send(ctx, good); err != nil {
+		t.Fatal(err)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	for _, line := range append([]string{srv.mailFrom}, srv.rcpts...) {
+		if addr := line[strings.Index(line, ":")+1:]; !strings.HasPrefix(addr, "<") || strings.Count(addr, ">") != 1 || strings.Contains(strings.TrimSuffix(addr, " BODY=8BITMIME"), " ") {
+			t.Errorf("unexpected envelope line %q", line)
+		}
+	}
+}

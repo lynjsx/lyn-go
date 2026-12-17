@@ -1027,6 +1027,11 @@ func (c *ClientCompileContext) CanCompileHelperToJS(fn *FuncInfo) bool {
 	if fn == nil || fn.BodySrc == "" {
 		return false
 	}
+	// So are functions with a guard, or assigned to a service: in the browser the guard would not run and
+	// everybody could read the body.
+	if d := fn.Directives; d.guardsRequests() != "" || len(d.Permissions) > 0 || d.Admin != nil || d.Service != "" || d.Route != "" {
+		return false
+	}
 	// Functions taking context.Context or returning error are server-only
 	for _, p := range fn.Params {
 		if p.IsContext {

@@ -33,6 +33,10 @@ var blockedNets = func() []*net.IPNet {
 		"64:ff9b:1::/48", // local-use NAT64
 		"2001:db8::/32",  // documentation
 		"100::/64",       // discard-only
+		"2001::/32",      // Teredo: carries an IPv4 destination
+		"2002::/16",      // 6to4: carries an IPv4 destination
+		"::/96",          // IPv4-compatible (deprecated)
+		"fec0::/10",      // site-local (deprecated)
 	} {
 		_, n, _ := net.ParseCIDR(cidr)
 		out = append(out, n)
@@ -124,6 +128,16 @@ func checkRedirect(preflight bool) func(req *http.Request, via []*http.Request) 
 		}
 		return nil
 	}
+}
+
+// withoutURL drops the URL that net/http puts in its errors: a webhook URL usually contains its secret,
+// and these errors reach logs and failed-job records.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 func checkScheme(u *url.URL) error {

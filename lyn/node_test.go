@@ -93,15 +93,15 @@ func TestElementAndAttrs(t *testing.T) {
 
 	// html attribute (raw inner HTML) with string, nil, false
 	rawDiv := lyn.Element("div", []lyn.Attr{{Name: "html", Value: "<span>raw</span>"}}, lyn.Text("ignored"))
-	if got := lyn.Render(rawDiv); got != `<div><span>raw</span></div>` {
+	if got := lyn.Render(rawDiv); got != `<div data-pe-html=""><span>raw</span></div>` {
 		t.Errorf("html attr = %q", got)
 	}
 	nilHTMLDiv := lyn.Element("div", []lyn.Attr{{Name: "html", Value: nil}}, lyn.Text("ignored"))
-	if got := lyn.Render(nilHTMLDiv); got != `<div></div>` {
+	if got := lyn.Render(nilHTMLDiv); got != `<div data-pe-html=""></div>` {
 		t.Errorf("nil html attr = %q", got)
 	}
 	falseHTMLDiv := lyn.Element("div", []lyn.Attr{{Name: "html", Value: false}})
-	if got := lyn.Render(falseHTMLDiv); got != `<div></div>` {
+	if got := lyn.Render(falseHTMLDiv); got != `<div data-pe-html=""></div>` {
 		t.Errorf("false html attr = %q", got)
 	}
 

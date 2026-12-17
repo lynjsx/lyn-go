@@ -583,12 +583,28 @@ func UninstrumentAll() {
 
 func extractTraceparent(ctx context.Context, hdr string) context.Context {
 	parts := strings.Split(strings.TrimSpace(hdr), "-")
-	if len(parts) != 4 || len(parts[1]) != 32 || len(parts[2]) != 16 {
+	if len(parts) != 4 || !validTraceID(parts[1], 32) || !validTraceID(parts[2], 16) {
 		return ctx
 	}
 	return context.WithValue(ctx, spanCtxKey{}, &Span{
 		data: SpanData{TraceID: parts[1], SpanID: parts[2]},
 	})
+}
+
+// validTraceID reports whether id is n lower-case hex digits, not all zero (W3C Trace Context).
+func validTraceID(id string, n int) bool {
+	if len(id) != n {
+		return false
+	}
+	nonZero := false
+	for i := 0; i < n; i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+		nonZero = nonZero || c != '0'
+	}
+	return nonZero
 }
 
 func randHex(nBytes int) string {

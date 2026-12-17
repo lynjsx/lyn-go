@@ -374,11 +374,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	srv := &http.Server{
-		Addr:              config.Env("LYN_ADDR", "127.0.0.1:3000"),
-		Handler:           app,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := lyn.HardenServer(&http.Server{ // the limits app.MustRun uses
+		Addr:    config.Env("LYN_ADDR", "127.0.0.1:3000"),
+		Handler: app,
+	})
 	go func() {
 		log.Printf("listening on http://%s", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

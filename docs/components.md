@@ -365,7 +365,7 @@ An attribute's value is escaped, and the server and the browser render it the sa
 | `true` / `false` on `disabled`, `checked`, `selected`, `readonly`, `required`, `multiple`, `hidden`, `open`, `autofocus`, `novalidate` | the attribute alone / no attribute |
 | a `[]string` on `class` | the non-empty strings, separated by spaces: `class={[]string{"row", lyn.If(on, "on", "")}}` |
 | a `map[string]bool` on `class` | the keys whose value is `true`: `class={map[string]bool{"row": true, "on": on}}` gives `class="row on"` when `on` is true |
-| a `map[string]string` on `style` | declarations: `style={map[string]string{"color": color}}` gives `style="color:red"` |
+| a `map[string]string` on `style` | declarations: `style={map[string]string{"color": color}}` gives `style="color:red"`. A `;`, `{` or `}` in a value is escaped, so it can't add another declaration; a style given as one string is written as it is |
 | anything else | its text, as `fmt.Sprint` would write it |
 
 `className` and `htmlFor` are accepted as `class` and `for`. On `<select>`, `value={role}` marks the matching `<option>` as selected in the server's HTML. On `<textarea>`, `value={text}` becomes its content.
@@ -419,7 +419,9 @@ The article shows "Hello **world**" with "world" in bold. Type `<i>x</i> **bold`
 
 `html=` also works on list rows: `<li key={p.ID} html={p.HTML}></li>` inside `lyn.Map`. The element can't also have children.
 
-**Common mistake:** passing unchecked user input to `html=`. The string becomes the element's content as it is, so a `<script>` or `onerror=` in it runs. Lyn also doesn't yet shield the HTML from its own attributes: a `data-pe-e="0"` inside it gets the island's first event handler. Escape or sanitize user input, and strip `data-pe-*` attributes from it. Search your code for `html={` to find every place a page outputs raw HTML.
+**Common mistake:** passing unchecked user input to `html=`. The string becomes the element's content as it is, so a `<script>` or `onerror=` in it runs. Escape or sanitize user input. Search your code for `html={` to find every place a page outputs raw HTML.
+
+Lyn's own `data-pe-*` attributes and comments inside the HTML do nothing: Lyn marks the element with `data-pe-html`, and the browser leaves everything in it alone. So a component rendered to a string and shown with `html=` is not interactive; write `<Counter />` in the markup instead. `lyn.RawHTML(s)` has no element to mark and no such protection: use it only for HTML your own code made, never for HTML from users.
 
 ## When an element appears: `onMount`
 
@@ -1436,7 +1438,6 @@ The PHP version of Lyn has a few things the Go version doesn't (yet). Until it d
 - **Sending only the fields browser code reads.** Go sends the whole value; exclude fields with `json:"-"` or pass a smaller struct ([What reaches the browser](#what-reaches-the-browser)).
 - **`key` on a component in a browser-rendered list.** The key is ignored for the component's own state, which then follows the row's position. Keep row data in the parent's list ([Components inside re-rendered markup](#components-inside-re-rendered-markup)).
 - **`lyn.Handler` props on components inside a browser-rendered list** can run twice per click. Write the handlers on the row's elements in the parent.
-- **Shielding `html={...}` content from Lyn's own `data-pe-*` attributes.** Strip them from user HTML yourself ([Trusted HTML](#trusted-html-html)).
 - **Automatic `"true"`/`"false"` on `aria-*`, `spellcheck`, `draggable` and `contenteditable`.** Pass `lyn.Str(open)` ([Attribute values](#attribute-values)).
 - **Using the event in a local handler function**, browser globals in one, or calling a server function that takes `ctx` from one. Use an inline arrow handler ([Local handler functions](#local-handler-functions)).
 - **Clear errors for some mistakes.** A lowercase `onclick={...}` or a `? :` inside a Go literal is reported as "generated Go code syntax error" followed by generated code; look at the line of your `.lyng` file it names.

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -168,6 +169,13 @@ func (a *App) devPages() bool {
 
 // ServeHTTP dispatches all Lyn HTTP routes through the middleware pipeline.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "" {
+		// "GET http://host" asks for "/"; middleware that compares paths must see that.
+		r2, u := *r, *r.URL
+		u.Path = "/"
+		r2.URL = &u
+		r = &r2
+	}
 	var handler http.Handler = http.HandlerFunc(a.dispatch)
 	for i := len(a.middlewares) - 1; i >= 0; i-- {
 		handler = a.middlewares[i](handler)
@@ -249,7 +257,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			// Details stay server-side: the client only gets a generic 500.
-			log.Printf("lyn: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, rec, runtimedebug.Stack())
+			log.Printf("lyn: panic serving %s %s: %s\n%s", logText(r.Method), logText(r.URL.Path), logText(rec), runtimedebug.Stack())
 			writeGenericServerError(sr, r)
 			return
 		}
@@ -333,11 +341,13 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. Trailing slash canonicalization (308). The target is built from the
+	// 6. Trailing and repeated leading slash canonicalization (308). Routes ignore extra slashes but
+	// middleware that compares r.URL.Path does not, so "//admin" is redirected, never served as
+	// "/admin". The target is built from the
 	// escaped path and always starts with exactly one "/" so it can never become
 	// a scheme-relative ("//evil.com") or backslash ("/\evil.com") open redirect.
 	esc := r.URL.EscapedPath()
-	if len(esc) > 1 && strings.HasSuffix(esc, "/") {
+	if len(esc) > 1 && (strings.HasSuffix(esc, "/") || strings.HasPrefix(esc, "//")) {
 		target := canonicalRedirectPath(esc)
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
@@ -421,7 +431,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot && !IsProduction(), debug, nonce)
 	if redirURL != "" {
 		if !SafeRedirectTarget(redirURL, r.Host, a.AllowedRedirectHosts) {
-			log.Printf("lyn: refused redirect from %s to %q (add the host to App.AllowedRedirectHosts)", r.URL.Path, redirURL)
+			log.Printf("lyn: refused redirect from %s to %q (add the host to App.AllowedRedirectHosts)", logText(r.URL.Path), redirURL)
 			if acceptsHTML(r.Header.Get("Accept")) {
 				writeHTMLError(sr, http.StatusBadRequest, errUnsafeRedirect)
 				return
@@ -434,7 +444,8 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sr.Header().Set("Content-Type", "text/html; charset=utf-8")
-	sr.Header().Set("Vary", "X-Lyn-Navigate")
+	sr.Header().Add("Vary", "X-Lyn-Navigate") // middleware may have added Origin
+	markPersonal(sr.Header(), r, matched && (route.Auth != nil || len(route.Permissions) > 0))
 	if a.devPages() {
 		durMs := float64(time.Since(renderStart).Microseconds()) / 1000.0
 		sr.Header().Set("Server-Timing", fmt.Sprintf("lyn-render;dur=%.2f", durMs))
@@ -588,6 +599,14 @@ func (a *App) servePublicFile(w http.ResponseWriter, r *http.Request) bool {
 	if !withinRealRoot(pub, full) {
 		return false
 	}
+	// One path per file: middleware that guards "/private/" saw what was asked for ("//private/x"),
+	// not the cleaned path that is served.
+	if plain := "/" + strings.TrimLeft(filepath.ToSlash(cleaned), "/"); r.URL.Path != plain {
+		target := (&url.URL{Path: plain, RawQuery: r.URL.RawQuery}).String()
+		w.Header().Set("Location", target)
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return true
+	}
 	http.ServeFile(w, r, full)
 	return true
 }
@@ -633,7 +652,8 @@ func withinRealRoot(root, full string) bool {
 	return strings.HasPrefix(realFull, realRoot+string(filepath.Separator))
 }
 
-// ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or ":8080").
+// ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or "127.0.0.1:8080") with the
+// limits HardenServer describes.
 func (a *App) ListenAndServe(addr string) error {
 	if addr == "" {
 		addr = os.Getenv("LYN_ADDR")
@@ -641,12 +661,7 @@ func (a *App) ListenAndServe(addr string) error {
 	if addr == "" {
 		addr = "127.0.0.1:8080"
 	}
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           a,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	return srv.ListenAndServe()
+	return HardenServer(&http.Server{Addr: addr, Handler: a}).ListenAndServe()
 }
 
 // MustRun starts ListenAndServe and exits fatally on error.

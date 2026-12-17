@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/cache"
 )
 
@@ -59,6 +60,19 @@ type ProgressInfo struct {
 	Result    any       `json:"result,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// publicJobError replaces ProgressInfo.Error in production JSON.
+const publicJobError = "The job failed"
+
+// MarshalJSON writes the progress as the browser gets it. In production Error becomes a general message:
+// the real one can name hosts, files or SQL. Go code and Failed jobs still have the full text.
+func (p ProgressInfo) MarshalJSON() ([]byte, error) {
+	type plain ProgressInfo
+	if p.Error != "" && lyn.IsProduction() {
+		p.Error = publicJobError
+	}
+	return json.Marshal(plain(p))
 }
 
 // QueueStats summarizes current queue depth, delayed jobs, dead-lettered jobs, and tracked progress count.

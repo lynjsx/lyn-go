@@ -25,7 +25,9 @@ func TestClassStyleMapParity(t *testing.T) {
 		{"class", map[string]bool{"b": true, "10": true, "2": true, "a": true, "off": false}},
 		{"class", map[string]any{"z": 1, "9": "yes", "y": 0, "x": nil, "é": true, "😀": true, "�": true}},
 		{"style", map[string]string{"z-index": "2", "color": "red", "empty": "", "10": "x"}},
-		{"style", map[string]any{"width": 10, "margin": "0", "hidden": false, "gone": nil}},
+		{"style", map[string]any{"width": 10, "margin": "0", "hidden": false, "gone": nil, "blank": ""}},
+		{"style", map[string]string{"color": "red; position: fixed", "a;b": "c", "c": `x\; y`, "d": `x\\; y`, "e": `end\`, "f": "}*{top:0", "g": `\é;`, "h": `\😀;`}},
+		{"style", map[string]any{"color": "red; position: fixed", "background": `url("a;b.png")`}},
 	}
 	var checks strings.Builder
 	for i, c := range cases {

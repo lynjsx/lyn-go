@@ -23,7 +23,8 @@ type rawHTMLNode string
 
 func (r rawHTMLNode) renderLyn(b *strings.Builder) { b.WriteString(string(r)) }
 
-// RawHTML wraps trusted pre-escaped HTML as a Node.
+// RawHTML wraps trusted pre-escaped HTML as a Node. It may hold rendered components, so the browser acts on
+// data-pe-* attributes in it: show HTML that came from users, sanitized or not, with html={...} instead.
 func RawHTML(s string) Node { return rawHTMLNode(s) }
 
 type textNode string
@@ -144,11 +145,27 @@ type elementNode struct {
 }
 
 // Element creates an HTML element Node with proper escaping, boolean/class/style/html/value handling.
+// A tag that isn't a valid element name is rendered as <span>.
 func Element(tag string, attrs []Attr, children ...Node) Node {
 	return elementNode{tag: tag, attrs: attrs, children: children}
 }
 
+// validTagName reports whether tag can be written after "<" without opening other markup.
+func validTagName(tag string) bool {
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !letter && (i == 0 || !(c >= '0' && c <= '9' || c == '-' || c == ':' || c == '.' || c == '_' || c >= 0x80)) {
+			return false
+		}
+	}
+	return tag != ""
+}
+
 func (e elementNode) renderLyn(b *strings.Builder) {
+	if !validTagName(e.tag) {
+		e.tag = "span"
+	}
 	lowerTag := strings.ToLower(e.tag)
 	b.WriteByte('<')
 	b.WriteString(e.tag)
@@ -168,6 +185,10 @@ func (e elementNode) renderLyn(b *strings.Builder) {
 			name = "for"
 		}
 		if name == "html" {
+			if !hasTrustedHTML {
+				// So that the browser never takes island markers inside the HTML for the page's own (inHtml in lyn.js)
+				b.WriteString(` data-pe-html=""`)
+			}
 			hasTrustedHTML = true
 			if a.Value != nil && a.Value != false {
 				trustedHTML = strVal(a.Value)
@@ -390,7 +411,7 @@ type TrustedURL string
 var urlAttrs = map[string]bool{
 	"href": true, "src": true, "action": true, "formaction": true, "xlink:href": true,
 	"poster": true, "cite": true, "background": true, "ping": true, "srcset": true,
-	"longdesc": true, "manifest": true, "codebase": true, "dynsrc": true, "lowsrc": true,
+	"longdesc": true, "manifest": true, "codebase": true, "dynsrc": true, "lowsrc": true, "data": true,
 }
 
 // imageURLAttrs may additionally carry data:image/* URLs (including SVG, which cannot
@@ -544,6 +565,30 @@ func formatClass(val any) string {
 	}
 }
 
+// cssEscape keeps a style map's property or value inside its own declaration: "red; position: fixed" must not
+// add a second one. A ";", "{" or "}" gets a backslash unless it has one, and so does a backslash at the end
+// (cssEscape in runtime/lyn.js writes the same).
+func cssEscape(css string) string {
+	if !strings.ContainsAny(css, `;{}\`) {
+		return css
+	}
+	var b strings.Builder
+	for i := 0; i < len(css); i++ {
+		switch c := css[i]; {
+		case c == '\\' && i+1 < len(css):
+			b.WriteByte(c)
+			i++
+			b.WriteByte(css[i])
+		case c == '\\' || c == ';' || c == '{' || c == '}':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 func formatStyle(val any) string {
 	if val == nil || val == false {
 		return ""
@@ -560,7 +605,7 @@ func formatStyle(val any) string {
 		parts := make([]string, 0, len(keys))
 		for _, k := range keys {
 			if x[k] != "" {
-				parts = append(parts, k+":"+x[k])
+				parts = append(parts, cssEscape(k)+":"+cssEscape(x[k]))
 			}
 		}
 		return strings.Join(parts, ";")
@@ -572,9 +617,8 @@ func formatStyle(val any) string {
 		sort.Strings(keys)
 		parts := make([]string, 0, len(keys))
 		for _, k := range keys {
-			v := x[k]
-			if v != nil && v != false {
-				parts = append(parts, k+":"+strVal(v))
+			if v := x[k]; v != nil && v != false && v != "" {
+				parts = append(parts, cssEscape(k)+":"+cssEscape(strVal(v)))
 			}
 		}
 		return strings.Join(parts, ";")

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -163,7 +164,32 @@ func readScanReply(rd *bufio.Reader) (string, []string, error) {
 
 // readRESPValue reads one RESP2 value: []byte for simple/bulk strings and integers,
 // nil for null bulk strings, []any for arrays.
-func readRESPValue(rd *bufio.Reader) (any, error) {
+func readRESPValue(rd *bufio.Reader) (any, error) { return readRESPValueDepth(rd, 0) }
+
+// A reply can't be larger than Redis itself allows (512 MiB per string, as the default
+// proto-max-bulk-len), and none of the commands used here nests deeper than a few arrays.
+const (
+	maxRESPBulk  = 512 << 20
+	maxRESPDepth = 16
+)
+
+// readBulk reads an n-byte bulk string and its line end. It reads through a growing buffer, so that
+// memory follows the data received, not the announced size.
+func readBulk(rd *bufio.Reader, n int) ([]byte, error) {
+	if n > maxRESPBulk {
+		return nil, fmt.Errorf("redis: reply of %d bytes is too large", n)
+	}
+	var buf bytes.Buffer
+	if _, err := io.CopyN(&buf, rd, int64(n)+2); err != nil {
+		return nil, err
+	}
+	return buf.Bytes()[:n], nil
+}
+
+func readRESPValueDepth(rd *bufio.Reader, depth int) (any, error) {
+	if depth > maxRESPDepth {
+		return nil, errors.New("redis: reply is nested too deeply")
+	}
 	line, err := rd.ReadString('\n')
 	if err != nil {
 		return nil, err
@@ -185,11 +211,7 @@ func readRESPValue(rd *bufio.Reader) (any, error) {
 		if n < 0 {
 			return nil, nil
 		}
-		buf := make([]byte, n+2)
-		if _, err := io.ReadFull(rd, buf); err != nil {
-			return nil, err
-		}
-		return buf[:n], nil
+		return readBulk(rd, n)
 	case '*':
 		n, err := strconv.Atoi(line[1:])
 		if err != nil {
@@ -198,9 +220,9 @@ func readRESPValue(rd *bufio.Reader) (any, error) {
 		if n < 0 {
 			return nil, nil
 		}
-		out := make([]any, 0, n)
+		out := make([]any, 0, min(n, 1024))
 		for i := 0; i < n; i++ {
-			v, err := readRESPValue(rd)
+			v, err := readRESPValueDepth(rd, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -292,11 +314,8 @@ func readRESPReply(rd *bufio.Reader) ([]byte, bool, error) {
 		if n < 0 {
 			return nil, true, nil
 		}
-		buf := make([]byte, n+2)
-		if _, err := io.ReadFull(rd, buf); err != nil {
-			return nil, false, err
-		}
-		return buf[:n], false, nil
+		buf, err := readBulk(rd, n)
+		return buf, false, err
 	default:
 		return []byte(line), false, nil
 	}

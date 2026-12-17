@@ -164,7 +164,7 @@ func (d *Dispatcher) postWebhook(ctx context.Context, rawURL string, body []byte
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("notify webhook: invalid URL: %w", withoutURL(err))
 	}
 	if err := checkScheme(req.URL); err != nil {
 		return err
@@ -198,7 +198,7 @@ func (d *Dispatcher) postWebhook(ctx context.Context, rawURL string, body []byte
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("notify webhook: %w", err)
+		return fmt.Errorf("notify webhook: %w", withoutURL(err))
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {

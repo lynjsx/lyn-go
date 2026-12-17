@@ -94,10 +94,7 @@ func StartFraudService(secret string, dualLimit func() float64) (*FraudServiceHo
 	if err != nil {
 		return nil, fmt.Errorf("fraud service listen: %w", err)
 	}
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	srv := lyn.HardenServer(&http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second})
 	go func() {
 		_ = srv.Serve(ln)
 	}()

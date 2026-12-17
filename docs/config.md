@@ -281,6 +281,15 @@ if port := config.EnvInt("PORT", 0); port > 0 {
 app.MustRun()
 ```
 
+Both give every connection the same limits: 10 seconds and 64 KiB for the request headers, 120 seconds for an idle
+connection, and at least 8 KiB/s for a request body after its first 30 seconds. Responses have no time limit. If you
+start your own `http.Server`, wrap it: `lyn.HardenServer(&http.Server{Addr: addr, Handler: app})`. Limits you set
+yourself are kept.
+
+Pages and endpoints that are guarded, or requested with a cookie or an `Authorization` header, are sent with
+`Cache-Control: private, no-cache`, so a CDN or proxy never shows one user's page to another. Set your own
+`Cache-Control` in the handler to change that.
+
 ### Keep secrets out of git
 
 Use this layout in every project.

@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -36,6 +38,7 @@ const (
 	DefaultMaxConnections      = 10000
 	DefaultMaxConnectionsPerIP = 100
 	DefaultWriteTimeout        = 10 * time.Second
+	DefaultReauthorizeEvery    = time.Minute
 )
 
 // Hub manages real-time pub/sub channels over zero-dependency RFC 6455 WebSockets (/_lyn/ws)
@@ -53,8 +56,12 @@ type Hub struct {
 	MaxConnections int
 	// MaxConnectionsPerIP caps concurrent connections per client IP (0 = default, <0 = unlimited).
 	MaxConnectionsPerIP int
-	// WriteTimeout bounds every WebSocket frame write (0 = DefaultWriteTimeout).
+	// WriteTimeout bounds every WebSocket frame and SSE event write (0 = DefaultWriteTimeout).
 	WriteTimeout time.Duration
+	// ReauthorizeEvery is how often Auth is asked again whether an open private or presence
+	// subscription is still allowed (0 = DefaultReauthorizeEvery, <0 = only when subscribing, which
+	// Auth functions that accept a single-use ticket need).
+	ReauthorizeEvery time.Duration
 
 	limiter ConnLimiter
 }
@@ -192,9 +199,32 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.serveSSE(w, r, channel)
 }
 
+func (h *Hub) writeTimeout() time.Duration {
+	if h.WriteTimeout > 0 {
+		return h.WriteTimeout
+	}
+	return DefaultWriteTimeout
+}
+
+// reauthorizer returns a func that says whether r may stay subscribed to channel. It asks Auth at
+// most once per ReauthorizeEvery, so that a sign-out or a lost permission ends an open stream.
+func (h *Hub) reauthorizer(r *http.Request, channel string) func() bool {
+	last := time.Now()
+	return func() bool {
+		every := h.ReauthorizeEvery
+		if every == 0 {
+			every = DefaultReauthorizeEvery
+		}
+		if every < 0 || time.Since(last) < every {
+			return true
+		}
+		last = time.Now()
+		return h.canSubscribe(r, channel)
+	}
+}
+
 func (h *Hub) serveSSE(w http.ResponseWriter, r *http.Request, channel string) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
@@ -206,8 +236,12 @@ func (h *Hub) serveSSE(w http.ResponseWriter, r *http.Request, channel string) {
 	sub := h.subscribe(channel)
 	defer h.unsubscribe(channel, sub)
 
-	_, _ = fmt.Fprint(w, ": connected\n\n")
-	flusher.Flush()
+	out := NewStreamWriter(w, h.writeTimeout())
+	allowed := h.reauthorizer(r, channel)
+	_, _ = fmt.Fprint(out, ": connected\n\n")
+	if out.Flush() != nil {
+		return
+	}
 
 	ping := time.NewTicker(ssePingInterval)
 	defer ping.Stop()
@@ -217,13 +251,57 @@ func (h *Hub) serveSSE(w http.ResponseWriter, r *http.Request, channel string) {
 		case <-r.Context().Done():
 			return
 		case msg := <-sub.send:
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
+			_, _ = fmt.Fprintf(out, "data: %s\n\n", msg)
 		case <-ping.C:
-			_, _ = fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
+			if !allowed() {
+				return
+			}
+			_, _ = fmt.Fprint(out, ": ping\n\n")
+		}
+		if out.Flush() != nil {
+			return
 		}
 	}
+}
+
+// StreamWriter writes a long-lived streaming response (SSE). Every write must reach the client within
+// a timeout, so that one which stops reading can't hold its goroutine and connection forever.
+type StreamWriter struct {
+	w       http.ResponseWriter
+	rc      *http.ResponseController
+	timeout time.Duration
+	err     error
+}
+
+// NewStreamWriter wraps w. Each Write and Flush gets timeout to complete (0 = DefaultWriteTimeout).
+func NewStreamWriter(w http.ResponseWriter, timeout time.Duration) *StreamWriter {
+	if timeout <= 0 {
+		timeout = DefaultWriteTimeout
+	}
+	return &StreamWriter{w: w, rc: http.NewResponseController(w), timeout: timeout}
+}
+
+// Write sends p, or returns the error an earlier write ended with.
+func (s *StreamWriter) Write(p []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	_ = s.rc.SetWriteDeadline(time.Now().Add(s.timeout)) // not every ResponseWriter supports it
+	n, err := s.w.Write(p)
+	s.err = err
+	return n, err
+}
+
+// Flush sends buffered data. It returns the first error since the stream began: the client is gone.
+func (s *StreamWriter) Flush() error {
+	if s.err != nil {
+		return s.err
+	}
+	_ = s.rc.SetWriteDeadline(time.Now().Add(s.timeout))
+	if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.err = err
+	}
+	return s.err
 }
 
 // -----------------------------------------------------------------------------
@@ -302,6 +380,21 @@ func ClientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// NetworkOf returns the /64 network of an IPv6 address, and any other string unchanged. A single IPv6
+// customer has at least a /64, so a limit per address would be no limit.
+func NetworkOf(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return a.String()
+	}
+	p, _ := a.Prefix(64)
+	return p.String()
+}
+
 // ConnLimiter enforces total and per-IP caps on long-lived connections. The zero value is ready to use.
 type ConnLimiter struct {
 	mu    sync.Mutex
@@ -309,7 +402,7 @@ type ConnLimiter struct {
 	perIP map[string]int
 }
 
-// Acquire reserves a connection slot for ip. maxTotal / maxPerIP of 0 select the package
+// Acquire reserves a connection slot for ip (IPv6 addresses count per /64 network). maxTotal / maxPerIP of 0 select the package
 // defaults and negative values disable the cap. It returns a release func and status 0,
 // or a nil release and 503 (total cap) / 429 (per-IP cap).
 func (l *ConnLimiter) Acquire(ip string, maxTotal, maxPerIP int) (func(), int) {
@@ -319,6 +412,7 @@ func (l *ConnLimiter) Acquire(ip string, maxTotal, maxPerIP int) (func(), int) {
 	if maxPerIP == 0 {
 		maxPerIP = DefaultMaxConnectionsPerIP
 	}
+	ip = NetworkOf(ip)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.perIP == nil {
@@ -359,9 +453,10 @@ const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // WebSocket close status codes (RFC 6455 §7.4.1).
 const (
-	wsCloseNormal        = 1000
-	wsCloseProtocolError = 1002
-	wsCloseTooBig        = 1009
+	wsCloseNormal          = 1000
+	wsCloseProtocolError   = 1002
+	wsClosePolicyViolation = 1008
+	wsCloseTooBig          = 1009
 )
 
 func validateWSHandshake(r *http.Request) (int, string) {
@@ -422,10 +517,8 @@ func (h *Hub) serveWebSocket(w http.ResponseWriter, r *http.Request, channel str
 	}
 	defer conn.Close()
 
-	timeout := h.WriteTimeout
-	if timeout <= 0 {
-		timeout = DefaultWriteTimeout
-	}
+	timeout := h.writeTimeout()
+	allowed := h.reauthorizer(r, channel)
 	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 
 	// Complete RFC 6455 opening handshake
@@ -461,6 +554,10 @@ func (h *Hub) serveWebSocket(w http.ResponseWriter, r *http.Request, channel str
 				return
 			}
 		case <-ping.C:
+			if !allowed() {
+				_ = wc.writeClose(wsClosePolicyViolation)
+				return
+			}
 			if err := wc.writeFrame(0x9, nil); err != nil {
 				return
 			}
@@ -554,7 +651,18 @@ func readClientWSFrames(wc *wsConn, rd *bufio.Reader) {
 		if _, err := io.ReadFull(rd, maskKey[:]); err != nil {
 			return
 		}
-		payload := make([]byte, length)
+		if !isControl {
+			// Client->server data messages are ignored by the hub; only framing is tracked.
+			if _, err := io.CopyN(io.Discard, rd, int64(length)); err != nil {
+				return
+			}
+			inFragment = !fin
+			if fin {
+				msgLen = 0
+			}
+			continue
+		}
+		payload := make([]byte, length) // a control frame: at most 125 bytes
 		if length > 0 {
 			if _, err := io.ReadFull(rd, payload); err != nil {
 				return
@@ -564,14 +672,6 @@ func readClientWSFrames(wc *wsConn, rd *bufio.Reader) {
 			}
 		}
 
-		if !isControl {
-			// Client->server data messages are ignored by the hub; only framing is tracked.
-			inFragment = !fin
-			if fin {
-				msgLen = 0
-			}
-			continue
-		}
 		switch opcode {
 		case 0x8: // Close: echo the status code (if any) and stop.
 			code := uint16(wsCloseNormal)

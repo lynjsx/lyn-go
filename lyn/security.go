@@ -145,6 +145,14 @@ func needsPolicy(authMeta *AuthMeta, rl *RateLimitMeta, mw []string) bool {
 	return (authMeta != nil && authMeta.Required) || rl != nil || len(mw) > 0
 }
 
+// EnforcePolicy applies a target's //lyn:auth, //lyn:ratelimit and //lyn:middleware with e, or with
+// the default enforcer when e is nil. It fails closed when the target declares any of them and there
+// is no enforcer at all. Anything that runs a compiled function outside the App's own pages, endpoints
+// and RPCs must call it first.
+func EnforcePolicy(e PolicyEnforcer, w http.ResponseWriter, r *http.Request, name string, authMeta *AuthMeta, rl *RateLimitMeta, mw []string) error {
+	return enforcePolicy(e, w, r, name, authMeta, rl, mw)
+}
+
 // enforcePolicy runs e (or the default enforcer). When neither exists and the target
 // declares //lyn:auth, //lyn:ratelimit or //lyn:middleware, it fails closed.
 func enforcePolicy(e PolicyEnforcer, w http.ResponseWriter, r *http.Request, name string, authMeta *AuthMeta, rl *RateLimitMeta, mw []string) error {
