@@ -411,7 +411,7 @@ func TestCheckReadOnlySQL(t *testing.T) {
 		"SELECT pg_sleep(10)",
 	}
 	for _, q := range rejected {
-		if _, err := checkReadOnlySQL(q); err == nil {
+		if _, err := checkReadOnlySQL(db.DialectSQLite, q); err == nil {
 			t.Errorf("expected %q to be rejected", q)
 		}
 	}
@@ -433,7 +433,7 @@ func TestCheckReadOnlySQL(t *testing.T) {
 		"select count(*) from t where a $1":             "select count(*) from t where a $1",
 	}
 	for q, want := range accepted {
-		got, err := checkReadOnlySQL(q)
+		got, err := checkReadOnlySQL(db.DialectSQLite, q)
 		if err != nil || got != want {
 			t.Errorf("checkReadOnlySQL(%q) = %q, %v; want %q", q, got, err, want)
 		}

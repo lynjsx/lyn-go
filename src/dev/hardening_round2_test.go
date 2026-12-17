@@ -14,6 +14,7 @@ import (
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 const r2Password = "correct horse battery"
@@ -380,4 +381,60 @@ func r2Hash(t *testing.T, p *auth.MemoryUserProvider, id string) string {
 		t.Fatalf("user %s: %v", id, err)
 	}
 	return u.PasswordHash
+}
+
+// H-42: Studio's SQL check must split a statement the way the connected database does. Each of these hid
+// a write or a file read from it (integration/studio_sql_test.go runs them against real servers).
+func TestH42StudioSQLFollowsTheDatabasesQuoting(t *testing.T) {
+	refused := map[db.Dialect][]string{
+		db.DialectPostgres: {
+			"SELECT 1 --\r; COMMIT; DROP TABLE t",
+			"SELECT 1 /* /* */ ' */ ; COMMIT; DROP TABLE t; --'",
+			"SELECT $$ ' $$ ; COMMIT; DROP TABLE t; --'",
+			"SELECT $a$ ' $a$ ; COMMIT; DROP TABLE t; --'",
+			"SELECT 1$$ ' $$ ; COMMIT; DROP TABLE t; --'",
+			"SELECT ARRAY['] '] ; COMMIT; DROP TABLE t; --']",
+			"SELECT (ARRAY[pg_read_file('/etc/passwd')])[1]",
+			`SELECT "pg_read_file"('/etc/passwd')`,
+			`SELECT U&"pg!005fread_file" UESCAPE '!' ('/etc/passwd')`,
+			"SELECT pg_advisory_lock(7)", "SELECT lo_create(1)", "SELECT query_to_xml('select 1', true, true, '')",
+			"SELECT pg_logical_emit_message(false, 'a', 'b')", "SELECT pg_create_restore_point('x')",
+			"SELECT 1 ` '` ; COMMIT; DROP TABLE t; --'",
+		},
+		db.DialectMySQL: {
+			"SELECT 1 --1 INTO OUTFILE '/tmp/x'", "SELECT 1 --1 ; COMMIT; DROP TABLE t",
+			"SELECT 1 # '\n INTO OUTFILE '/tmp/x' # '",
+			`SELECT "a\" , " INTO OUTFILE '/tmp/x' -- "`,
+			"SELECT 1 /*M! INTO OUTFILE '/tmp/x' */", "SELECT 1.0INTO @x",
+			"SELECT `load_file`('/etc/passwd')", "SELECT GET_LOCK('x', 0)",
+		},
+		db.DialectSQLServer: {
+			"SELECT 1 AS [a]]'] ; COMMIT; DROP TABLE t --'", "SELECT 1 SHUTDOWN", "SELECT 1.0INTO t2",
+			"SELECT 1 /* /* */ ' */ DROP TABLE t --'", "SELECT 1 DROP TABLE t",
+		},
+		db.DialectSQLite: {`SELECT "load_extension"('x')`, "SELECT [load_extension]('x')", "SELECT 1\x00; DROP TABLE t"},
+	}
+	for d, list := range refused {
+		for _, q := range list {
+			if got, err := checkReadOnlySQL(d, q); err == nil {
+				t.Errorf("%s: %q was allowed as %q", d, q, got)
+			}
+		}
+	}
+	allowed := map[db.Dialect][]string{
+		db.DialectPostgres: {
+			"SELECT ARRAY[1, 2], tags[1] FROM t WHERE data #>> '{a,b}' = 'x'", "SELECT * FROM t WHERE id = $1 OR id = $2",
+			"SELECT 1 -- note\r\nFROM t", "SELECT lo_price, \"update\" FROM t /* note */", "SELECT pg_size_pretty(pg_database_size('x'))",
+		},
+		db.DialectMySQL:     {"SELECT `update`, \"a\" FROM t -- note", "SELECT 1 --\nFROM t"},
+		db.DialectSQLServer: {"SELECT TOP 5 [set], [a]]b] FROM #tmp", "SELECT backup_date FROM t"},
+		db.DialectSQLite:    {"SELECT [set], `do` FROM t --note", "SELECT count(*) FROM t WHERE a = 1e3"},
+	}
+	for d, list := range allowed {
+		for _, q := range list {
+			if _, err := checkReadOnlySQL(d, q); err != nil {
+				t.Errorf("%s: %q was refused: %v", d, q, err)
+			}
+		}
+	}
 }

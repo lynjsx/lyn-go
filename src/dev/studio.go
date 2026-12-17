@@ -318,7 +318,7 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, sub string) {
 			SQL string `json:"sql"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		stmt, err := checkReadOnlySQL(req.SQL)
+		stmt, err := checkReadOnlySQL(conn.Dialect, req.SQL)
 		if err != nil {
 			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Studio SQL runner only permits a single read-only statement: " + err.Error()})
 			return
