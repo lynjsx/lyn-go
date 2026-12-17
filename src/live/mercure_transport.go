@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
 const defaultMercureMaxRecent = 250
@@ -87,7 +89,7 @@ func (m *MercureTransport) Publish(ctx context.Context, channel, event string, p
 	}
 	m.mu.Unlock()
 
-	dataBytes, err := json.Marshal(ev)
+	dataBytes, err := jsonx.Marshal(ev)
 	if err != nil {
 		return 0, err
 	}
