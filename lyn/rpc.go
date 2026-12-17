@@ -476,7 +476,10 @@ func (s *ServerRegistry) mapError(fnName string, err error) *RpcError {
 	var rpcErr *RpcError
 	if errors.As(err, &rpcErr) {
 		if rpcErr.Status == 0 {
-			rpcErr.Status = http.StatusBadRequest
+			// A copy: the application may return the same error value to many requests at once.
+			cp := *rpcErr
+			cp.Status = http.StatusBadRequest
+			return &cp
 		}
 		return rpcErr
 	}
@@ -488,7 +491,7 @@ func (s *ServerRegistry) mapError(fnName string, err error) *RpcError {
 	if s.Debug && !IsProduction() {
 		return NewRpcError(fmt.Sprintf("%s() failed: %v", fnName, err), http.StatusInternalServerError)
 	}
-	log.Printf("lyn: server function %s() failed: %v", fnName, err)
+	log.Printf("lyn: server function %s() failed: %s", fnName, logText(err))
 	return NewRpcError(fmt.Sprintf("Server function %s() failed", fnName), http.StatusInternalServerError)
 }
 

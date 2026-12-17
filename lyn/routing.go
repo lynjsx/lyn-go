@@ -515,6 +515,7 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 		r = r.WithContext(WithHTTP(r.Context(), w, r))
 	}
 
+	markPersonal(w.Header(), r, ep.Auth != nil || len(ep.Permissions) > 0)
 	res, err := ep.Handle(r.Context(), pathParams, r.URL.Query(), body)
 	if uploads != nil {
 		if upErr := uploads.loadErr(); upErr != nil {
@@ -531,6 +532,11 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 		return
 	}
 	if resp, ok := res.(*Response); ok {
+		for k := range resp.Headers {
+			if strings.EqualFold(k, "Cache-Control") && w.Header().Get("Cache-Control") == personalCacheControl {
+				w.Header().Del("Cache-Control") // the handler's own replaces the default set above
+			}
+		}
 		for k, vals := range resp.Headers {
 			for _, v := range vals {
 				w.Header().Add(k, v)

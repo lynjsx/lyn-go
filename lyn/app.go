@@ -249,7 +249,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			// Details stay server-side: the client only gets a generic 500.
-			log.Printf("lyn: panic serving %s %s: %v\n%s", r.Method, r.URL.Path, rec, runtimedebug.Stack())
+			log.Printf("lyn: panic serving %s %s: %s\n%s", logText(r.Method), logText(r.URL.Path), logText(rec), runtimedebug.Stack())
 			writeGenericServerError(sr, r)
 			return
 		}
@@ -421,7 +421,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot && !IsProduction(), debug, nonce)
 	if redirURL != "" {
 		if !SafeRedirectTarget(redirURL, r.Host, a.AllowedRedirectHosts) {
-			log.Printf("lyn: refused redirect from %s to %q (add the host to App.AllowedRedirectHosts)", r.URL.Path, redirURL)
+			log.Printf("lyn: refused redirect from %s to %q (add the host to App.AllowedRedirectHosts)", logText(r.URL.Path), redirURL)
 			if acceptsHTML(r.Header.Get("Accept")) {
 				writeHTMLError(sr, http.StatusBadRequest, errUnsafeRedirect)
 				return
@@ -434,7 +434,8 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sr.Header().Set("Content-Type", "text/html; charset=utf-8")
-	sr.Header().Set("Vary", "X-Lyn-Navigate")
+	sr.Header().Add("Vary", "X-Lyn-Navigate") // middleware may have added Origin
+	markPersonal(sr.Header(), r, matched && (route.Auth != nil || len(route.Permissions) > 0))
 	if a.devPages() {
 		durMs := float64(time.Since(renderStart).Microseconds()) / 1000.0
 		sr.Header().Set("Server-Timing", fmt.Sprintf("lyn-render;dur=%.2f", durMs))
@@ -633,7 +634,8 @@ func withinRealRoot(root, full string) bool {
 	return strings.HasPrefix(realFull, realRoot+string(filepath.Separator))
 }
 
-// ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or ":8080").
+// ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or "127.0.0.1:8080") with the
+// limits HardenServer describes.
 func (a *App) ListenAndServe(addr string) error {
 	if addr == "" {
 		addr = os.Getenv("LYN_ADDR")
@@ -641,12 +643,7 @@ func (a *App) ListenAndServe(addr string) error {
 	if addr == "" {
 		addr = "127.0.0.1:8080"
 	}
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           a,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	return srv.ListenAndServe()
+	return HardenServer(&http.Server{Addr: addr, Handler: a}).ListenAndServe()
 }
 
 // MustRun starts ListenAndServe and exits fatally on error.

@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/service"
 )
@@ -172,11 +173,7 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 	}
 
 	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           ds,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := lyn.HardenServer(&http.Server{Addr: addr, Handler: ds})
 
 	go func() {
 		<-ctx.Done()
