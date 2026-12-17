@@ -45,7 +45,9 @@
   }
 
   function zState() {
-    if (!global.__lynZ) {
+    // Not just any value: an element with id="__lynZ" is window.__lynZ until something is assigned there
+    const z = global.__lynZ;
+    if (!z || Object.getPrototypeOf(z) !== Object.prototype) {
       global.__lynZ = {
         layers: { base: 0, sticky: 100, dropdown: 200, overlay: 300, drawer: 400, modal: 500, popover: 600, toast: 700, tooltip: 800 },
         stacks: {}

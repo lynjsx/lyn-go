@@ -343,3 +343,52 @@ func TestH39HandlerVaryKeepsTheMiddlewares(t *testing.T) {
 		t.Errorf("Vary = %q", v)
 	}
 }
+
+// H-48: a value from data in a style map stays inside its property, on the server as in the browser
+// (TestClassStyleMapParity checks that both write the same text).
+func TestH48StyleMapValuesStayInTheirProperty(t *testing.T) {
+	for _, tc := range []struct {
+		v    any
+		want string
+	}{
+		{map[string]string{"color": "red; position: fixed"}, `color:red\; position: fixed`},
+		{map[string]any{"color": "red;position:fixed", "top": 0}, `color:red\;position:fixed;top:0`},
+		{map[string]string{"color;position:fixed;x": "red"}, `color\;position:fixed\;x:red`},
+		{map[string]string{"a": `x\; y`, "b": `x\\; y`, "c": `end\`}, `a:x\; y;b:x\\\; y;c:end\\`},
+		{map[string]string{"color": "red", "width": "calc(1px + 2px)", "--x": `"a b"`}, `--x:"a b";color:red;width:calc(1px + 2px)`},
+		{"color: red; top: 0", "color: red; top: 0"}, // a string is the author's whole style
+	} {
+		if got := formatStyle(tc.v); got != tc.want {
+			t.Errorf("%v = %q, want %q", tc.v, got, tc.want)
+		}
+	}
+}
+
+// H-48: <object data="javascript:..."> runs like a link's href.
+func TestH48ObjectDataIsAURL(t *testing.T) {
+	for val, want := range map[any]string{
+		"java\tscript:alert(1)":       ` data="` + UnsafeURLReplacement + `"`,
+		"data:text/html,<script>":     ` data="` + UnsafeURLReplacement + `"`,
+		"/files/a.pdf":                ` data="/files/a.pdf"`,
+		`{"a":1}`:                     ` data="{&#34;a&#34;:1}"`,
+		TrustedURL("data:text/html,"): ` data="data:text/html,"`,
+	} {
+		if got := AttrHTML("data", val); got != want {
+			t.Errorf("data=%q: %s, want %s", val, got, want)
+		}
+	}
+	if got := AttrHTML("data-id", "javascript:x"); got != ` data-id="javascript:x"` {
+		t.Errorf("data-id: %s", got)
+	}
+}
+
+// H-48: html={...} marks its element, so that the browser leaves the HTML alone (src/runtime tests).
+func TestH48TrustedHTMLIsMarked(t *testing.T) {
+	got := Render(Element("p", []Attr{{Name: "html", Value: "<b>x</b>"}, {Name: "class", Value: "c"}}))
+	if got != `<p data-pe-html="" class="c"><b>x</b></p>` {
+		t.Error(got)
+	}
+	if got := Render(Element("p", []Attr{{Name: "html", Value: nil}})); got != `<p data-pe-html=""></p>` {
+		t.Error(got)
+	}
+}

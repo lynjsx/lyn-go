@@ -507,7 +507,7 @@
   const UNSAFE_URL = 'about:invalid#lyn-unsafe-url';
   const URL_ATTRS = new Set([
     'href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'cite', 'background', 'ping', 'srcset',
-    'longdesc', 'manifest', 'codebase', 'dynsrc', 'lowsrc'
+    'longdesc', 'manifest', 'codebase', 'dynsrc', 'lowsrc', 'data'
   ]);
   const IMAGE_URL_ATTRS = new Set(['src', 'poster', 'srcset']);
 
@@ -553,10 +553,16 @@
   // ---------------------------------------------------------------------------------------------
   // Attributes
 
+  /** A ; { or } in a style value stays part of it (as cssEscape in lyn/node.go). */
+  function cssEscape(css) {
+    return css.replace(/\\[\s\S]?|[;{}]/g, (m) => (m.length === 2 ? m : '\\' + m));
+  }
+
   /**
    * Sets a DOM attribute/property from a render value. URL attributes (href, src, action, ...) are checked
    * like the server does: javascript:/vbscript:/data: URLs become about:invalid#lyn-unsafe-url. `html` sets
-   * innerHTML and is NOT sanitised: only pass trusted markup.
+   * innerHTML and is NOT sanitised: only pass trusted markup. data-pe-html marks the element, as the server
+   * does, so that island markers inside the HTML are never taken for the page's own (see inHtml).
    */
   function applyAttr(el, name, val) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
@@ -567,6 +573,7 @@
     if (attrName === 'html') {
       const next = val === null || val === undefined || val === false ? '' : go.strval(val);
       if (el.__lynHtml !== next) {
+        el.setAttribute('data-pe-html', '');
         el.innerHTML = next;
         el.__lynHtml = next;
       }
@@ -599,7 +606,7 @@
         const r = raw(val);
         el.setAttribute('style', Object.keys(r).sort(byBytes).map((k) => [k, r[k]])
           .filter(([, v]) => v !== null && v !== undefined && v !== false && v !== '')
-          .map(([k, v]) => k + ':' + go.strval(v)).join(';'));
+          .map(([k, v]) => cssEscape(k) + ':' + cssEscape(go.strval(v))).join(';'));
       } else if (val === null || val === undefined || val === false) {
         el.removeAttribute('style');
       } else {
@@ -821,6 +828,27 @@
     return out;
   }
 
+  /**
+   * el.closest(selector) and node.parentElement as the browser defines them. A <form> answers el.closest or
+   * el.parentElement with the control of that name, so <form><input name="closest"></form> in html={...} content
+   * would otherwise throw here, or send a walk up the tree round in circles.
+   */
+  const nativeClosest = global.Element && global.Element.prototype.closest;
+  const nativeParent = global.Node && global.Node.prototype && (Object.getOwnPropertyDescriptor(global.Node.prototype, 'parentElement') || {}).get;
+
+  const closestOf = (el, selector) => (nativeClosest ? nativeClosest.call(el, selector) : el.closest ? el.closest(selector) : null);
+  const parentElementOf = (node) => (nativeParent ? nativeParent.call(node) : node.parentElement);
+
+  /**
+   * Whether node is inside html={...} content. Island markers there (data-pe-id, data-pe-own, data-pe-e, data-pe-h,
+   * comments) came with that HTML, which sanitizers keep, not from Lyn: taken for real ones, they would hydrate a
+   * component or attach a handler wherever the HTML's author put them.
+   */
+  function inHtml(node) {
+    const parent = parentElementOf(node);
+    return !!parent && closestOf(parent, '[data-pe-html]') !== null;
+  }
+
   function findStateScript(id) {
     const sel = 'script[type="application/json"][data-pe-state="' + escCss(id) + '"]';
     return document.querySelector(sel);
@@ -833,8 +861,10 @@
     const id = rootEl.getAttribute('data-pe-id');
     // Markup belongs to the nearest island root, except children an island passed to another
     // island: the compiler wraps those in data-pe-own="<parent id>" so the parent keeps them.
+    // Nothing inside html={...} content is anybody's. (The callers check inHtml first: elements there may not
+    // even answer getAttribute.)
     const owns = (el) => {
-      const o = el && el.closest ? el.closest('[data-pe-id],[data-pe-own]') : null;
+      const o = el ? closestOf(el, '[data-pe-id],[data-pe-own]') : null;
       if (!o) return false;
       return o.hasAttribute('data-pe-id') ? o === rootEl : o.getAttribute('data-pe-own') === id;
     };
@@ -896,7 +926,7 @@
     };
     if (rootEl.hasAttribute('data-pe-e')) addEl(rootEl);
     rootEl.querySelectorAll('[data-pe-e]').forEach((el) => {
-      if (owns(el)) addEl(el);
+      if (!inHtml(el) && owns(el)) addEl(el);
     });
 
     const mounts = [];
@@ -914,6 +944,7 @@
       const marked = Array.from(rootEl.querySelectorAll('[data-pe-h]'));
       if (rootEl.hasAttribute('data-pe-h')) marked.push(rootEl);
       for (const el of marked) {
+        if (el !== rootEl && inHtml(el)) continue;
         for (const token of el.getAttribute('data-pe-h').split(/\s+/)) {
           const parts = token.split(':');
           if (parts.length !== 3 || parts[0] !== id) continue;
@@ -930,8 +961,8 @@
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_COMMENT);
     let comment;
     while ((comment = walker.nextNode())) {
-      const parentEl = comment.parentElement;
-      if (parentEl && !owns(parentEl)) continue;
+      const parentEl = parentElementOf(comment);
+      if (parentEl && (inHtml(comment) || !owns(parentEl))) continue;
       const text = comment.nodeValue;
       if (text.startsWith('pe:t:')) {
         const slotId = text.slice(5);
@@ -967,20 +998,17 @@
     }
 
     function updateAttrs() {
-      if (!def.attrs) return false;
-      let mayHaveIslands = false;
+      if (!def.attrs) return;
       for (const item of def.attrs) {
         const els = elementsById.get(String(item.el));
         if (!els) continue;
         try {
           const val = item.fn(state, props);
           for (const el of els) applyAttr(el, item.attr, val);
-          if (item.attr === 'html') mayHaveIslands = true;
         } catch (err) {
           report(err, compName, 'updating attribute ' + item.attr);
         }
       }
-      return mayHaveIslands;
     }
 
     const blocks = def.blocks && Object.keys(def.blocks).length > 0 ? need('blocks', compName) : null;
@@ -1031,7 +1059,7 @@
       }
       if (typeof rootEl.querySelectorAll === 'function') {
         rootEl.querySelectorAll('select').forEach((sel) => {
-          if (sel.closest && !owns(sel)) return;
+          if (inHtml(sel) || (sel.closest && !owns(sel))) return;
           if (sel.hasAttribute && sel.hasAttribute('value')) {
             const v = sel.getAttribute('value');
             if (sel.value !== v) sel.value = v;
@@ -1065,13 +1093,16 @@
     }
 
     function update() {
-      const [htmlChanged, blocksChanged] = rendering(() => {
+      const blocksChanged = rendering(() => {
         updateTexts();
         updatePage();
-        return [updateAttrs(), updateBlocks()];
+        updateAttrs();
+        return updateBlocks();
       });
-      if (blocksChanged) syncSelects();
-      if (htmlChanged || blocksChanged) hydrateAll();
+      if (blocksChanged) {
+        syncSelects();
+        hydrateAll();
+      }
     }
 
     rootEl.__peUpdate = update;
@@ -1103,6 +1134,7 @@
   function hydrateAll() {
     const roots = document.querySelectorAll('[data-pe-id]');
     roots.forEach((root) => {
+      if (inHtml(root)) return;
       const compName = root.getAttribute('data-pe-comp');
       if (compName && registry.has(compName)) {
         hydrateIsland(root, registry.get(compName), compName);
@@ -1145,7 +1177,7 @@
     unmount,
     extend(name, factory) {
       if (modules[name]) return;
-      modules[name] = factory({ global, lyn, php: go, go, modules, report, runHandler, applyAttr, urlIsSafe, parseJSON, toJson, ownKeys, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
+      modules[name] = factory({ global, lyn, php: go, go, modules, report, runHandler, applyAttr, urlIsSafe, parseJSON, toJson, ownKeys, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount, inHtml, closestOf, parentElementOf }) || {};
     },
     urlIsSafe,
     safeUrl: (u) => (urlIsSafe(String(u), false) ? String(u) : UNSAFE_URL),
