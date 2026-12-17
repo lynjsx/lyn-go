@@ -140,7 +140,11 @@ function installBrowser(pages, startUrl, origin) {
     if (!windowListeners.has(type)) windowListeners.set(type, []);
     windowListeners.get(type).push(fn);
   };
-  global.dispatchEvent = (ev) => { for (const fn of windowListeners.get(ev.type) || []) fn(ev); return true; };
+  global.removeEventListener = (type, fn) => {
+    const list = windowListeners.get(type) || [];
+    if (list.indexOf(fn) >= 0) list.splice(list.indexOf(fn), 1);
+  };
+  global.dispatchEvent = (ev) => { for (const fn of [...(windowListeners.get(ev.type) || [])]) fn(ev); return !ev.defaultPrevented; };
   global.addEventListener('lyn:error', (ev) => errors.push(ev.detail));
 
   const loc = () => new URL(entries[index].url);
