@@ -48,9 +48,21 @@ func validHeaderName(name string) bool {
 	return true
 }
 
+// singleAddress rejects an entry that holds more than one address. The HTTP providers join To, Cc and
+// Bcc into one comma-separated value, so "me@x, victim@y" from a form field would reach both.
+func singleAddress(v string) error {
+	if _, err := stdmail.ParseAddress(v); err == nil {
+		return nil
+	} else if !isASCII(v) || strings.ContainsAny(v, ",;") || strings.Count(v, "@") > 1 {
+		return err
+	}
+	return nil
+}
+
 // ValidateMessage rejects header injection: CR, LF or NUL in any address, Subject or header value,
-// invalid or reserved custom header names, unparsable non-ASCII addresses, and invalid attachment
-// content types or filenames.
+// entries that hold more than one address (pass each recipient as its own To/CC/BCC entry), invalid or
+// reserved custom header names, unparsable non-ASCII addresses, and invalid attachment content types or
+// filenames.
 func ValidateMessage(from string, msg Message) error {
 	check := func(field, v string) error {
 		if hasLineBreak(v) {
@@ -62,10 +74,8 @@ func ValidateMessage(from string, msg Message) error {
 		if err := check(field, v); err != nil {
 			return err
 		}
-		if !isASCII(v) {
-			if _, err := stdmail.ParseAddressList(v); err != nil {
-				return fmt.Errorf("%w: %s %q: %v", ErrInvalidHeader, field, v, err)
-			}
+		if err := singleAddress(v); err != nil {
+			return fmt.Errorf("%w: %s %q is not one address: %v", ErrInvalidHeader, field, v, err)
 		}
 		return nil
 	}

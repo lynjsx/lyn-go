@@ -129,7 +129,12 @@ func SentHistory() []Message {
 	return out
 }
 
+// recordSent keeps the message for Studio's mail inspector. Nothing is kept in production: messages
+// carry sign-in and password-reset links.
 func recordSent(msg Message) {
+	if lyn.IsProduction() {
+		return
+	}
 	if msg.SentAt.IsZero() {
 		msg.SentAt = time.Now().UTC()
 	}
@@ -155,6 +160,10 @@ func (m *MemoryMailer) Send(_ context.Context, msg Message) error {
 	msg.SentAt = time.Now().UTC()
 	m.mu.Lock()
 	m.Messages = append(m.Messages, msg)
+	// A production app that never configured a mailer must not collect mail until it runs out of memory.
+	if len(m.Messages) > maxHistory && lyn.IsProduction() {
+		m.Messages = append([]Message(nil), m.Messages[len(m.Messages)-maxHistory:]...)
+	}
 	m.mu.Unlock()
 	recordSent(msg)
 	return nil
@@ -198,7 +207,7 @@ func NewLogMailer() *LogMailer { return &LogMailer{} }
 
 func (l *LogMailer) Send(_ context.Context, msg Message) error {
 	msg.SentAt = time.Now().UTC()
-	log.Printf("[lyn mail] To=%s Subject=%q", strings.Join(msg.To, ","), msg.Subject)
+	log.Printf("[lyn mail] To=%q Subject=%q", strings.Join(msg.To, ","), msg.Subject)
 	recordSent(msg)
 	return nil
 }
