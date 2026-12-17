@@ -245,6 +245,37 @@ try {
 `)
 }
 
+// A page fetch redirected to another origin is never swapped in: the browser loads it in full. A redirect on
+// this origin is still swapped in.
+func TestNavigationRedirectedToAnotherOriginLoadsInFull(t *testing.T) {
+	get := isoApp(t, false, true, func(string) string { return "" })
+	pages, _ := json.Marshal(map[string]isoPage{
+		"/": get("/"), "/three": get("/three"),
+		"/away":  {302, map[string]string{"Location": "https://evil.test/three"}, ""},
+		"/moved": {302, map[string]string{"Location": "/three"}, ""},
+	})
+	r2Node(t, map[string]string{"pages.json": string(pages)}, `
+const { installBrowser, settle } = require('./fake-browser.js');
+const b = installBrowser(JSON.parse(require('fs').readFileSync(__dirname + '/pages.json', 'utf8')), '/');
+b.start(__dirname + '/lyn.js');
+(async () => {
+  await window.__lyn.navigate('/away');
+  await settle();
+  assert.deepStrictEqual(b.fullLoads, ['https://evil.test/three'], 'the other site\'s page is loaded in full');
+  assert.strictEqual(location.href, 'https://app.test/', 'no pushState');
+  assert.strictEqual(history.length, 1, 'no history entry');
+  assert.strictEqual(b.$$('[class="inc"]').length, 0, 'the other site\'s page was swapped in');
+  assert.strictEqual(b.$('h1').textContent, 'Home');
+  await window.__lyn.navigate('/moved');
+  await settle();
+  assert.deepStrictEqual(b.fullLoads, ['https://evil.test/three'], 'a redirect on this origin is swapped in');
+  assert.strictEqual(location.href, 'https://app.test/three');
+  assert.strictEqual(b.$$('[class="inc"]').length, 3);
+  assert.deepStrictEqual(b.errors, []);
+})().then(() => console.log('ok'), (e) => { console.log(e && e.stack || String(e)); process.exit(1); });
+`)
+}
+
 // __pe.h is the only maker of element VNodes, and build() of template elements: a tag from data that is a
 // <script> (any case, SVG too) or a <base>, or that isn't a name at all, renders nothing and is reported once
 // per component and name. Rendered through a block's update, as an island's state would render it.

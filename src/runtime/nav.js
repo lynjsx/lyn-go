@@ -364,7 +364,9 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
     }
     if (seq !== nav.seq) return; // a newer navigation started
 
-    if (!page || page.html === null) {
+    // Where the request ended up, after redirects: another site's page is never swapped into this one
+    const finalUrl = page ? new URL(page.url, global.location.href) : null;
+    if (!page || page.html === null || finalUrl.origin !== global.location.origin) {
       fullLoad(page ? page.url : url.href);
       return;
     }
@@ -374,7 +376,6 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
       return;
     }
 
-    const finalUrl = new URL(page.url, global.location.href);
     if (!finalUrl.hash && url.hash) finalUrl.hash = url.hash;
     if (!opts.pop) {
       saveScroll();
