@@ -951,7 +951,8 @@ The HTTP API drivers fail with `mail: missing API key for <provider>` when the k
   `Content-Transfer-Encoding`); or when an attachment content type does not parse. `MemoryMailer`/`LogMailer` do not
   validate. `BuildMIME` never fails: it strips line breaks and drops invalid/reserved custom headers.
 - **One address per entry**: `"a@x.com, b@y.com"` in one To/Cc/Bcc/From/Reply-To value is `ErrInvalidHeader`, so a form field can't add
-  recipients. Pass several recipients as separate arguments: `AddTo("a@x.com", "b@y.com")`.
+  recipients. Pass several recipients as separate arguments: `AddTo("a@x.com", "b@y.com")`. Spaces, control characters and angle
+  brackets inside the address itself (`a@x.com> SIZE=1`) are `ErrInvalidHeader` too: SMTP would read them as parameters.
 - Non-ASCII Subject, display names and custom header values are RFC 2047 encoded; attachment filenames use RFC 2231.
 - Text and HTML parts are `quoted-printable` with CRLF line endings (no line exceeds 76 octets); multipart
   boundaries are random per message, so body content cannot forge MIME parts.

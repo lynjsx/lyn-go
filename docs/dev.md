@@ -523,7 +523,7 @@ Every Studio request must pass, in order:
 
 Studio responses never carry `Access-Control-*` headers, even if app-wide CORS middleware set them. `lyn serve --host <non-loopback>` logs a warning; remote clients still cannot reach Studio or see compile-error details (they get a generic `503`).
 
-Impersonation is per browser session (`auth.Manager.ImpersonateSession`), never process-wide. The SQL runner accepts exactly one read-only statement (`SELECT` / `WITH` / `VALUES` / allow-listed read-only `PRAGMA`s; no `INTO`, DML/DDL or side-effect functions) and runs it in a read-only transaction that is always rolled back (`PRAGMA query_only` on SQLite).
+Impersonation is per browser session (`auth.Manager.ImpersonateSession`), never process-wide. The SQL runner accepts exactly one read-only statement (`SELECT` / `WITH` / `VALUES` / allow-listed read-only `PRAGMA`s; no `INTO`, DML/DDL or side-effect functions) and runs it in a read-only transaction that is always rolled back (`PRAGMA query_only` on SQLite). Comments and quotes are read the way the connected database reads them; spellings that databases read differently are refused: nested comments, backslashes in quotes, `$$` strings (PostgreSQL), and `#` or `--x` comments (MySQL). Connect with a database account that can only read if the data matters.
 
 JSON APIs under `/_lyn/studio/api/` (the `POST` ones answer `405 POST required` to other methods):
 

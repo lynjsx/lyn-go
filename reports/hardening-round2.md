@@ -8,7 +8,7 @@
 Every fix has a test that failed on the code before it. The exceptions: CI pinning has none, and four tests
 only check that a fix doesn't go too far or leave a gap of its own (`TestH45FullAdminManagesRbac`,
 `TestH45EndedSessionBehindAGuardIsNotAnAdministrator`, `TestDocumentedDirectivesCompile`,
-`TestH37SteadyUploadsAndSlowHandlersSurvive`).
+`TestH37SteadyUploadsAndSlowHandlersSurvive`), and the tests under "Checked and sound" passed from the start.
 
 ## Findings
 
@@ -22,6 +22,7 @@ only check that a fix doesn't go too far or leave a gap of its own (`TestH45Full
 | H-45 Console sign-in | One account could be guessed at without limit from many addresses, and every address of an IPv6 /64 had its own limit. | 30 attempts per account per 10 minutes; IPv6 counted per /64, for `//lyn:ratelimit` too. | `TestH45AdminLoginIsLimitedPerAccount`, `TestH45RateLimitGroupsIPv6ByNetwork` |
 | H-36 Console bodies | An anonymous sign-in request was read without limit (127 MiB in the test). | 1 MiB; function calls 32 MiB. | `TestH36AdminLoginBodyIsBounded` |
 | H-44 CSV | Exported cells could be formulas. | They get a leading `'`; plain numbers don't (`src/dev/admin_ui.html`). | `TestH44CsvExportNeutralisesFormulas` (needs node) |
+| **H-38 Paths** | `//admin`, `POST //admin/api`, `//private/a.txt`, `/%2Fprivate/a.txt` and `GET http://host` (no path) were served as `/admin`, `/private/a.txt` and `/`, while middleware comparing `r.URL.Path` saw another path and let them by. `//lyn:` directives were not affected. | A 308 redirect to the plain path, which the middleware then sees; an empty path is `/` (`lyn/app.go`). | `TestH38PathSpellingsDoNotPassAGuard` |
 | **H-48 Bundle** | A guarded function used in reactive markup was compiled into browser JavaScript: the guard did not run, and anyone could read the body. | Functions with a guard, service, route or admin directive stay on the server (`src/compiler/client_emitter.go`). | `TestH48GuardedFunctionsAreNotCompiledIntoTheBrowser` |
 | **H-13 Directives** | A misspelled, detached, misplaced or unreadable directive was dropped without a word, and the page or function was public. | Compile errors (`src/compiler/directives.go`). | `TestH13GuardsThatWouldBeIgnoredAreErrors` (14 cases), `TestDocumentedDirectivesCompile` |
 | H-13 Rate limit | `//lyn:ratelimit key=login 5 600` meant 60 calls per 5 seconds. | Parsed as written. | `TestH13RateLimitKeyMayComeFirst` |
@@ -37,6 +38,8 @@ only check that a fix doesn't go too far or leave a gap of its own (`TestH45Full
 | H-40 Secrets | Live errors showed the Redis address to browsers. Job errors reached browsers through progress. Webhook errors held the webhook's URL, which is its secret. Studio showed passwords in URLs it could not parse. Production kept the last 50 mails in memory, or all of them with the default mailer. | General messages for browsers; no URL in errors; masked; nothing recorded in production. | `TestH40LiveErrorsDoNotLeakInfrastructure`, `TestH40JobErrorsStayOnTheServerInProduction`, `TestH40WebhookErrorsDoNotContainTheURL`, `TestH40CredentialsAreMaskedInUnusualURLs`, `TestH40ProductionKeepsNoSentMail` |
 | H-40 Traces | A `traceparent` header that was not hex was passed on. One such request could make a collector refuse a whole batch of spans. | Checked as W3C Trace Context defines it (`src/trace/trace.go`). | `TestH40TraceparentMustBeHex` |
 | H-38 Mail | `AddTo("me@x, other@y")` with the HTTP mail providers sent to both, so a form field could add recipients. | One address per entry (`src/mail/mime.go`). | `TestH38OneRecipientFieldIsOneRecipient` |
+| **H-38 SMTP** | An address such as `a@x> SIZE=1` or `"a> SIZE=1 <b"@x` reached the server as `RCPT TO:<a@x> SIZE=1>`, so a form field could add SMTP parameters. | Spaces, control characters and angle brackets in the address are refused (`src/mail/mime.go`). | `TestH38AddressesCannotAddSMTPParameters` |
+| **H-42 Studio SQL** | The read-only check read comments and quotes one way for every database. On real servers, hidden text dropped a table (PostgreSQL 5 ways, MariaDB 1), wrote files with `INTO OUTFILE` (MariaDB 4) and read server files through quoted function names or `ARRAY[...]`. Dropping a table needs a driver that accepts several statements per query (pgx's simple protocol and `multiStatements=true` in the test); the files did not. Studio is for local development only. | The check follows the connected database and refuses ambiguous spellings; more functions are refused, quoted or not (`src/dev/sqlguard.go`). | `TestH42StudioSQLFollowsTheDatabasesQuoting`, `TestStudioSQLCannotWrite` (`integration/`) |
 | Webhook guard | 6to4, Teredo, IPv4-compatible and site-local IPv6 addresses counted as public. | Blocked. Whether such an address reaches an internal host depends on the network; this was not tried. | `TestPublicIPRejectsTunnelledAddresses` |
 | H-43 UI kit | Registry downloads followed redirects to any host, files over 2 MiB were cut off without an error, and `--force` wrote through a symbolic link. | Same host only; an error; the link is replaced (`src/ui/uikit.go`). | `TestH43RemoteFetchStaysOnItsHost`, `TestH43OversizedRemoteFileIsAnError`, `TestH43ForceDoesNotWriteThroughASymlink` |
 | H-47 Race | Concurrent failures of one shared `*RpcError` raced and changed its status. | It is copied. | `TestH47SharedRpcErrorIsNotModified` |
@@ -47,6 +50,19 @@ only check that a fix doesn't go too far or leave a gap of its own (`TestH45Full
 
 Measured from 10 to 80 KB: email and URL validation, `<select>` option marking and root-element detection all grow in
 line with the input, at most 4 ms for 80 KB. Go's regular expressions can't backtrack.
+
+Multipart bodies made of near-boundaries: 1, 4 and 16 MB take 0.6, 2 and 19 ms. 1,000 parts take 0.5 ms; 20,000 parts
+and a 60 KB boundary are refused. Forms with more fields than the Go version's limit are refused at once.
+
+## Checked and sound
+
+- A function on another service (`//lyn:service`) passes the guard, auth, rate limit, middleware and permission checks
+  before its call is signed and sent (`TestRemoteFunctionIsCheckedBeforeItIsSent`).
+- Only failed jobs can be retried, once; finished jobs can't (`TestRetryNeverRepeatsAFinishedJob`, memory driver, and the
+  database driver on PostgreSQL and MariaDB). Resuming a completed workflow returns its result without running it.
+- CORS sends `Vary: Origin` on every answer, refusals and preflights included, and a handler's own `Vary` is added to it
+  (`TestH39HandlerVaryKeepsTheMiddlewares`).
+- Studio impersonates for the developer's own browser session only (read, and covered by the session tests of `src/auth`).
 
 ## Upgrade notes
 
@@ -74,6 +90,12 @@ line with the input, at most 4 ms for 80 KB. Go's regular expressions can't back
     `Hub.ReauthorizeEvery` / `SetReauthorizeEvery` to a negative value. Clients that stop reading are dropped after 10 s.
 12. **Mail.** Each To, Cc, Bcc, From and Reply-To entry must be one address. `SentHistory()` is empty in production.
 13. **Job progress** as JSON says "The job failed" in production instead of the error text.
+14. **Paths with extra slashes** (`//about`, `/css//app.css`) answer 308 to the plain path instead of the content. Unknown
+    paths that start with `//` redirect first and then answer 404.
+15. **Mail addresses** with spaces, control characters or angle brackets in the address itself are `ErrInvalidHeader`,
+    quoted ones (`"a b"@x.com`) included.
+16. **Studio SQL** refuses nested comments, backslashes in double quotes, `$$` strings on PostgreSQL, and `#` and `--x`
+    comments on MySQL.
 
 ## Left open
 
@@ -83,18 +105,21 @@ line with the input, at most 4 ms for 80 KB. Go's regular expressions can't back
   itself. A shared store needs an atomic "increment with expiry", which `cache.Store` doesn't have.
 - App sessions (not the console's) go on after a password change unless the app calls `RevokeUserTokens`, as documented.
 - `lyn.ZIndexNext` called while rendering on the server grows a process-wide list. The docs say to call it in handlers.
-- Studio's SQL runner (development, local only) doesn't look for refused function names inside `[...]`, which is an array
-  in PostgreSQL. The query still runs in a read-only transaction.
+- Studio's SQL check is a list of refused words and functions; a function of your own that writes is stopped only by the
+  read-only transaction. Its SQL Server rules are tested against the check only, not against a server.
+- On a file system that ignores case (macOS, Windows), `/Private/a.txt` serves `public/private/a.txt`, which middleware
+  comparing paths may not expect. Static paths were not tried on Windows. Keep private files out of `public/`.
 - Database errors in trace spans are the driver's own text, which can quote a value (MySQL's "Duplicate entry").
 - Anonymous sessions have no limit in number. Service tokens don't name the path they are for. Uploads are 32 MiB by default.
 - The Mercure fallback HTTP client has no test. `src/dev/admin_test.go` is not gofmt-clean. Both from round 1.
 
 ## Verification
 
-- `go build ./... && go vet ./... && go test -race -count=1 ./...` with Go 1.27.5: all 25 packages pass, 666 top-level
+- `go build ./... && go vet ./... && go test -race -count=1 ./...` with Go 1.27.5: all 25 packages pass, 672 top-level
   tests, no skips, no races. `go vet` and `go test ./...` also pass with Go 1.24.13.
 - Examples with the `lyn` CLI of this branch: `site`, `bank`, `coop` pass `lyn check` and `lyn build`; `bank` and `coop`
   pass `lyn test -race`; `roster` and `taskboard` pass `lyn check` and `lyn test`.
 - `govulncheck ./...`: no vulnerabilities (round 1's six toolchain findings are fixed in Go 1.27.5).
-- Not run: the integration tests against real PostgreSQL and MariaDB servers (they skip without them; CI runs them), and
-  the changed workflow file on GitHub.
+- Integration tests (`integration/`) against PostgreSQL 17 and MariaDB 12.3 servers started for this: all 15 pass with
+  `-race`, no skips.
+- Not run: the changed workflow file on GitHub, and the Studio SQL test on Oracle's MySQL (only MariaDB here).
