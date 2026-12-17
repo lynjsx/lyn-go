@@ -487,7 +487,7 @@ Fix: use the two-value form `x, err := Save(name)` and check `err`.
 ## FAQ
 
 **Can I call any Go function from a handler?**
-Functions defined in a `.lyng` file become server functions: the handler calls them over HTTP and waits for the answer. Standard library functions only run in the browser if they are in [the list below](#standard-library-and-lyn-helpers-in-the-browser).
+Functions defined in a `.lyng` file become server functions: the handler calls them over HTTP and waits for the answer. A function with a guard (`//lyn:auth`, `//lyn:permission`, `//lyn:ratelimit`, `//lyn:middleware`) always runs on the server, also when reactive markup such as `{Price(qty)}` uses it. Standard library functions only run in the browser if they are in [the list below](#standard-library-and-lyn-helpers-in-the-browser).
 
 **Can I use `time.Now()`, `math/rand` or goroutines in browser code?**
 No. They are not in the browser subset, and `go`, channels and `select` are compile errors. Get the time or a random value from a server function, or compute it in the component body on the server.

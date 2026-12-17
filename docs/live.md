@@ -834,12 +834,14 @@ Details:
 
 - **Origin check first**: a browser `Origin` header must be same-origin (or listed via `SetAllowedOrigins`) before any channel guard runs, otherwise `403`. Requests without `Origin` (same-origin GETs, servers) pass.
 - **Deny-by-default authorization**: Every channel requested via `?channels=orders,job:42` (max 32 channels) must match a registered `live.Channel(pattern, guard)` pattern and pass its `guard(r, params)` check; otherwise `/_lyn/live` returns `403 Forbidden`. No channels gives `400`; methods other than `GET` give `405`.
+- **Open streams are checked again**: an SSE stream runs its channel guards again every minute and closes when one refuses. Change this with `live.Default.SetReauthorizeEvery(d)` (negative: only when subscribing).
+- **Errors**: if the transport (Redis, the database, ...) fails, clients get "Live updates are unavailable" and the cause goes to the server log.
 - **JSON cursor polling + ETag `304`**:
   - `GET /_lyn/live?channels=orders&since=12` returns `200 OK` with `{"cursor": 14, "events": [...]}` and a weak `ETag` (`Cache-Control: no-store`).
   - Sending `If-None-Match: <etag>` when no new events exist (and no push hub upgrade is configured) returns `304 Not Modified` with an empty body.
 - **Native SSE streaming (`?stream=1`)**:
   - `GET /_lyn/live?channels=orders&since=12&stream=1` (or `Accept: text/event-stream`) replays missed events since `since` / `Last-Event-ID`, then streams live `id:` / `data:` frames over SSE with 25-second `: keepalive` comments.
-  - SSE streams are capped per client IP and in total (`429` / `503` with `Retry-After`).
+  - SSE streams are capped per client IP (IPv6: per /64) and in total (`429` / `503` with `Retry-After`). A client that stops reading is disconnected after 10 seconds.
   - If a slow stream's in-process buffer overflows, the stream refetches from the transport (slightly behind its cursor, de-duplicated by event id) instead of silently skipping events; if the transport is unavailable it emits `event: resync`.
 
 ### Writes inside transactions

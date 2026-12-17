@@ -965,7 +965,7 @@ items, err := ui.ListRemote(ctx, "", "")                   // "" = lynjsx/go-com
 path, err := ui.InstallRemote(ctx, "", "", "DataTable", ".") // downloads, compiles, writes ui/components/data_table.lyng
 ```
 
-`InstallRemote` checks that the repository and branch names are safe, only downloads over HTTPS from `raw.githubusercontent.com`, refuses file paths outside the repository, limits downloads to 2 MiB, compiles the component, and never overwrites an existing file unless you pass `ui.InstallOptions{Force: true}`. Remote code still becomes part of your app: read it before you deploy it.
+`InstallRemote` checks that the repository and branch names are safe, only downloads over HTTPS from `raw.githubusercontent.com`, refuses redirects to another host and file paths outside the repository, fails on files larger than 2 MiB, compiles the component, and never overwrites an existing file unless you pass `ui.InstallOptions{Force: true}`. Remote code still becomes part of your app: read it before you deploy it.
 
 ## Common mistakes
 

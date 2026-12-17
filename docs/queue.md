@@ -1016,6 +1016,8 @@ type ReservingDriver interface { // at-least-once drivers (DatabaseDriver)
   too). Registering the same struct type under two names keeps the last name.
 - In fake mode `Dispatch` still needs the job type to be registered.
 - With the `SyncDriver`, `Dispatch` runs the handler once and returns its error; there are no retries.
+- In production, the JSON of a `ProgressInfo` says "The job failed" instead of the error text, because progress is
+  usually sent to browsers. `info.Error` in Go and the failed-jobs list keep the full text.
 - Progress exists only for jobs whose handler calls `ReportProgress`. `OnProgress` fires for those
   updates and for their final `completed` / `failed` status (or `pending` when a retry is scheduled).
 

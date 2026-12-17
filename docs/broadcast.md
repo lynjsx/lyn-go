@@ -474,13 +474,15 @@ type Hub struct {
     AllowedOrigins      []string      // extra browser origins; same-origin always allowed; "*" disables
     MaxConnections      int           // 0 = DefaultMaxConnections (10000), <0 = unlimited
     MaxConnectionsPerIP int           // 0 = DefaultMaxConnectionsPerIP (100), <0 = unlimited
-    WriteTimeout        time.Duration // per-frame write deadline, 0 = 10s
+    WriteTimeout        time.Duration // per-frame write deadline (WebSocket and SSE), 0 = 10s
+    ReauthorizeEvery    time.Duration // how often Auth runs again on open streams, 0 = 1 minute, <0 = never
 }
 
 const (
     DefaultMaxConnections      = 10000
     DefaultMaxConnectionsPerIP = 100
     DefaultWriteTimeout        = 10 * time.Second
+    DefaultReauthorizeEvery    = time.Minute
 )
 
 // Helpers shared with src/live
@@ -509,11 +511,12 @@ func (h *Hub) Stats() map[string]int
 
 ### Security
 
+- **Open streams are checked again**: `Auth` runs once a minute for every open `private-` and `presence-` subscription, with the original request. When it returns false (the user signed out, was deleted or lost access), the stream is closed (WebSocket code `1008`). Set `ReauthorizeEvery` to change the interval, or to a negative value if `Auth` accepts single-use tickets.
 - **Cross-site WebSocket hijacking**: the `Origin` header is checked *before* `Auth` runs; a cross-site page gets `403` even when the victim's cookies would authorize the channel. Add trusted cross-origin front-ends to `AllowedOrigins`. A request without `Origin` passes; the literal `null` origin is refused unless `"*"` is allowed.
 - **Handshake**: upgrades require `GET`, `Connection: Upgrade`, `Sec-WebSocket-Version: 13` (else `426`) and a valid 16-byte `Sec-WebSocket-Key`.
 - **Framing (RFC 6455)**: client frames must be masked; RSV bits, reserved opcodes, fragmented or >125-byte control frames and broken continuation sequences close the socket with `1002`; messages over 1 MiB close with `1009`.
 - **Writes** are serialised through one mutex, each frame is a single `Write`, and every write has a deadline, so a client that stops reading cannot pin a goroutine. Idle sockets that stop answering pings are dropped.
-- **Caps**: total and per-IP connection limits answer `503` / `429` with `Retry-After`. The client IP is the host part of `r.RemoteAddr`; proxy headers are not trusted.
+- **Caps**: total and per-IP connection limits answer `503` / `429` with `Retry-After`. The client IP is the host part of `r.RemoteAddr` (IPv6 addresses count per /64 network); proxy headers are not trusted.
 
 ### Example
 

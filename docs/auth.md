@@ -171,7 +171,7 @@ func main() {
 	auth.Default.Provider = users.Default
 
 	app := lyn.FromConfig("lyn.json")
-	// Without this line, //lyn:auth, //lyn:ratelimit and //lyn:middleware do nothing.
+	// This checks //lyn:auth, //lyn:ratelimit and //lyn:middleware.
 	app.Enforcer = auth.Default
 	app.Use(auth.SecurityHeaders())
 
@@ -821,7 +821,6 @@ package main
 import (
 	"log"
 	"net/http"
-	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
@@ -865,7 +864,7 @@ func main() {
 
 	addr := config.Env("LYN_ADDR", "127.0.0.1:3000")
 	log.Printf("listening on http://%s", addr)
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := lyn.HardenServer(&http.Server{Addr: addr, Handler: mux}) // the limits app.ListenAndServe uses
 	log.Fatal(srv.ListenAndServe())
 }
 ```
@@ -1191,7 +1190,7 @@ The RPC name is `<module path>/<package dir>.<Function>`. Run `lyn list` to see 
 | Symptom | Cause | Fix |
 |---|---|---|
 | A `//lyn:auth` page answers 500 "Access policy is not configured", or crashes with a nil pointer | No `PolicyEnforcer` is set and the `auth` package is not linked in | Add `app.Enforcer = auth.Default` in `main.go`. Also check `u == nil` in pages that use the user. |
-| A directive has no effect | A blank line between the comment and `func`, or a typo such as `// lyn:auth` | Put `//lyn:...` (no space after `//`) in the comment block directly above `func`. |
+| `lyn check` says a directive would be ignored | A typo, a blank line between the comment and `func`, a directive on something that isn't a page or function, or a value Lyn can't read | Put `//lyn:...` (no space after `//`) in the comment block directly above `func`, with the options listed under [Directives](#directives). |
 | Sign-in always says "Invalid credentials" | Passwords were saved in plain text, or with another hash format | Save `auth.HashPassword(pw)` in `PasswordHash`. `VerifyPassword` only accepts `pbkdf2$sha256$...` hashes. |
 | `Attempt` returns "auth provider not configured" | `auth.Default.Provider` is nil | Set `auth.Default.Provider` to your user store before the app starts. |
 | Everyone is signed out after a restart or deploy | Sessions are kept in memory | Expected. See the [FAQ](#do-sessions-survive-a-restart). |
@@ -1202,7 +1201,7 @@ The RPC name is `<module path>/<package dir>.<Function>`. Run `lyn list` to see 
 | The other site's `fetch(..., {credentials: "include"})` fails | `AllowOrigins` is `"*"`, which never allows cookies | List the exact origin and set `AllowCredentials: true`. |
 | A user's old tokens still work after "Sign out" | `Logout` only ends the current browser session | Call `auth.Default.RevokeUserTokens(u.ID)`. |
 | Someone signed in to another person's account through "Sign in with Microsoft" | Accounts were linked by an unverified email | Look users up by `profile.Key()`. Link by email only if `profile.EmailVerified` is true (never for Microsoft). |
-| Every visitor acts as the same user | `auth.Default.Impersonate(u)` (global, development only) was left on | Use `ImpersonateSession`, which only affects one browser. |
+| Every visitor acts as the same user in development | `auth.Default.Impersonate(u)` (global, ignored in production) was left on | Use `ImpersonateSession`, which only affects one browser. |
 | `Unknown server function` for a function you wrote | No event handler calls it, so Lyn never exposed it | Call it from an `onClick`/`onSubmit` handler, or make it a `//lyn:route` endpoint. |
 
 ## FAQ
@@ -1403,9 +1402,10 @@ func (m *Manager) User(r *http.Request) *User
 func (m *Manager) IssueToken(u *User, ttl time.Duration) (string, error) // ttl <= 0 means 24h
 func (m *Manager) VerifyToken(token string) (*TokenClaims, error)
 func (m *Manager) RevokeUserTokens(userID string) error // kill tokens + sessions issued before now
+func (m *Manager) Revoked(userID string, issuedAt time.Time) bool
 func (m *Manager) DefineGate(ability string, fn GateFunc)
 func (m *Manager) Can(u *User, ability string) bool
-func (m *Manager) Impersonate(u *User)     // Deprecated: global, development only
+func (m *Manager) Impersonate(u *User)     // Deprecated: global; ignored in production
 func (m *Manager) StopImpersonating()
 func (m *Manager) ImpersonatedUser() *User
 func (m *Manager) ImpersonateSession(w http.ResponseWriter, r *http.Request, u *User)
@@ -1436,7 +1436,9 @@ Behaviour worth knowing:
   password, and runs a dummy hash check for unknown emails so both cases take the same time. On success
   it calls `Login`.
 - `Login` rotates the session ID and sends a single `Set-Cookie`. This stops "session fixation", where an
-  attacker plants a known session ID in your browser before you sign in.
+  attacker plants a known session ID in your browser before you sign in. Values stored before sign-in (a
+  cart, for example) are kept, but signing in as a *different* user than the session had clears them, and
+  every `Login` ends impersonation.
 - `User(r)` resolution order: development global impersonation (ignored when the request carries a
   bearer token) → trusted `IdentitySource` → valid bearer token → per-session impersonation → session
   user. An invalid bearer token falls through to the session.
@@ -1464,6 +1466,9 @@ Behaviour worth knowing:
 | `//lyn:ratelimit <max> <window> key=<name>` | One shared bucket called `<name>` for **all** clients. |
 | `//lyn:middleware A,B` | Run named middlewares registered with `auth.RegisterMiddleware`. |
 
+A directive that would not guard anything is a compile error: a misspelled name, one separated from its
+`func` by a blank line, a guard on a layout or on a component that isn't a page, or a value that can't be read.
+
 ```go
 // Register a named middleware once in main.go, then use //lyn:middleware AuditLog.
 auth.RegisterMiddleware("AuditLog", func(w http.ResponseWriter, r *http.Request) error {
@@ -1485,20 +1490,23 @@ auth.RegisterMiddleware("AuditLog", func(w http.ResponseWriter, r *http.Request)
   default; implement `RevocationStore` on your database/Redis for multi-process apps). Tokens and
   session logins older than the cut-off are rejected. `Logout` only destroys the current session:
   call `RevokeUserTokens` on password change or "log out everywhere".
-- **Impersonation.** `Impersonate` / `StopImpersonating` are a deprecated, DEV-ONLY global override
-  and are ignored for any request carrying a bearer token. Use `ImpersonateSession`.
+- **Impersonation.** `Impersonate` / `StopImpersonating` are a deprecated global override. It has no effect
+  in production and is ignored for any request carrying a bearer token. Use `ImpersonateSession`: it ends
+  when the impersonating user's own account is deleted.
 - **Session cookie** is `HttpOnly; SameSite=Lax` and `Secure` automatically when the request is HTTPS
   (`r.TLS` or `X-Forwarded-Proto: https`). Force it with `SessionStore.Secure = true` /
   `SecureMode = auth.SecureAlways`, or opt out with `SecureMode = auth.SecureNever`.
 - **Sessions are in memory**, per process. They expire `TTL` after sign-in; `Get` extends the expiry,
-  `Lookup` (used by `User`) does not.
+  `Lookup` (used by `User`) does not. However often a session is used, it ends `MaxLifetime` after sign-in
+  (30 days by default, 0 for no limit).
 - **CORS** never reflects arbitrary origins with credentials: `"*"` is sent without
   `Access-Control-Allow-Credentials`. Always sends `Vary: Origin`; only real preflights
   (`OPTIONS` + `Access-Control-Request-Method`) are short-circuited with 204.
 - **Rate limiter** uses a fixed window per key. It sweeps expired windows (amortised) and caps tracked
   keys (`MaxKeys`, default 100 000). Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and,
   when over the limit, `Retry-After`. `ClientIP` ignores `X-Forwarded-For` unless the peer is in
-  `SetTrustedProxies(...)`; then it returns the right-most hop that is not a trusted proxy.
+  `SetTrustedProxies(...)`; then it returns the right-most hop that is not a trusted proxy. IPv6 clients
+  are counted per /64 network (`ClientNetwork`), because one subscriber controls all its addresses.
 - **Split-service workers**: `service.BootFromEnv` installs `service.ForwardedUserFromRequest` as the
   identity source, so `//lyn:auth` works on workers with the end user forwarded by the gateway.
 

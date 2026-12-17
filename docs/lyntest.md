@@ -160,8 +160,7 @@ import (
 func newTestApp(t *testing.T) *lyn.App {
 	t.Helper()
 	app := lyn.FromConfig("lyn.json")
-	// Without an Enforcer, //lyn:auth, //lyn:ratelimit and //lyn:middleware are not checked.
-	// Set it here and in main.go.
+	// The Enforcer checks //lyn:auth, //lyn:ratelimit and //lyn:middleware. Set it here and in main.go.
 	app.Enforcer = auth.Default
 	return app
 }
@@ -706,8 +705,8 @@ Lines 12 to 14 are red because `//lyn:auth redirect=/login` already redirects gu
 
 **A guest test gets 200 instead of a redirect.**
 - Symptom: `AssertRedirect("/login")` fails with `expected 3xx redirect, got 200` on a page marked `//lyn:auth`.
-- Cause: the app has no `Enforcer`, so `//lyn:auth` is not checked at all.
-- Fix: set `app.Enforcer = auth.Default` in your test helper and in `main.go`.
+- Cause: the test is signed in (a user from `ActingAs`, or `auth.Default.Impersonate` left on by another test), or the app uses an `Enforcer` of its own that lets guests through.
+- Fix: start the test with a fresh app and no user, and set `app.Enforcer = auth.Default` in your test helper and in `main.go`.
 
 **Wrong RPC name.**
 - Symptom: the RPC answers `404 {"error":"Unknown server function \"pages.AddTodo\"","ok":false}`.
