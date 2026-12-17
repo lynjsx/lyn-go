@@ -421,7 +421,7 @@ Yes. Outside development it returns a disabled Studio that answers 404 and insta
 No. It rebuilds on file changes and runs extra development tools. Use `lyn build` and run the binary it produces.
 
 **Which Lyn version am I running?**
-Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.4.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
+Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.5.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
 
 **How do I turn hot reload off?**
 `lyn serve --no-hot` serves the app without watching files.
