@@ -12,6 +12,7 @@ import (
 	stdmail "net/mail"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // ErrInvalidHeader is returned (wrapped) by ValidateMessage, EncodeMIME and the SMTP/HTTP mailers
@@ -49,8 +50,14 @@ func validHeaderName(name string) bool {
 }
 
 // singleAddress rejects an entry that holds more than one address. The HTTP providers join To, Cc and
-// Bcc into one comma-separated value, so "me@x, victim@y" from a form field would reach both.
+// Bcc into one comma-separated value, so "me@x, victim@y" from a form field would reach both. SMTP
+// puts the address between < and >, so "a@x> SIZE=1" would add a parameter of its own.
 func singleAddress(v string) error {
+	if strings.ContainsFunc(envelopeAddr(v), func(r rune) bool {
+		return r == '<' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return errors.New("spaces, control characters and angle brackets are not allowed in the address")
+	}
 	if _, err := stdmail.ParseAddress(v); err == nil {
 		return nil
 	} else if !isASCII(v) || strings.ContainsAny(v, ",;") || strings.Count(v, "@") > 1 {
