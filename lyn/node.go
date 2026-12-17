@@ -144,11 +144,27 @@ type elementNode struct {
 }
 
 // Element creates an HTML element Node with proper escaping, boolean/class/style/html/value handling.
+// A tag that isn't a valid element name is rendered as <span>.
 func Element(tag string, attrs []Attr, children ...Node) Node {
 	return elementNode{tag: tag, attrs: attrs, children: children}
 }
 
+// validTagName reports whether tag can be written after "<" without opening other markup.
+func validTagName(tag string) bool {
+	for i := 0; i < len(tag); i++ {
+		c := tag[i]
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !letter && (i == 0 || !(c >= '0' && c <= '9' || c == '-' || c == ':' || c == '.' || c == '_' || c >= 0x80)) {
+			return false
+		}
+	}
+	return tag != ""
+}
+
 func (e elementNode) renderLyn(b *strings.Builder) {
+	if !validTagName(e.tag) {
+		e.tag = "span"
+	}
 	lowerTag := strings.ToLower(e.tag)
 	b.WriteByte('<')
 	b.WriteString(e.tag)

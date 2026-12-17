@@ -235,3 +235,19 @@ func TestH37RequestHeadersAreBounded(t *testing.T) {
 		t.Fatalf("200 KiB of headers: status %d, want 431", resp.StatusCode)
 	}
 }
+
+// H-48: Element is also called by hand, e.g. Element("h"+level, ...). A name that isn't a tag name must
+// not open other markup.
+func TestH48ElementTagNamesAreChecked(t *testing.T) {
+	for _, tag := range []string{"h1><script>alert(1)</script", "img src=x onerror=alert(1)", "", "a/b", "1x"} {
+		out := Render(Element(tag, nil, Text("x")))
+		if strings.Contains(out, "script") || strings.Contains(out, "onerror") || strings.Contains(out, "a/b") || strings.HasPrefix(out, "<>") || strings.Contains(out, "<1") {
+			t.Errorf("Element(%q) = %s", tag, out)
+		}
+	}
+	for _, tag := range []string{"h1", "my-card", "foreignObject", "svg:rect"} {
+		if out := Render(Element(tag, nil)); out != "<"+tag+"></"+tag+">" {
+			t.Errorf("Element(%q) = %s", tag, out)
+		}
+	}
+}
