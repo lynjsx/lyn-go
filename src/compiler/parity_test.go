@@ -78,7 +78,8 @@ func parityDescribe(v reflect.Value) string {
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b) // as JSON.stringify writes it: no HTML escaping
 		enc.SetEscapeHTML(false)
-		_ = enc.Encode(v.String())
+		// each invalid byte as U+FFFD, written as the character itself: Go 1.25 and older escape a replaced byte as \ufffd
+		_ = enc.Encode(string([]rune(v.String())))
 		return "str:" + strings.TrimSuffix(b.String(), "\n")
 	case reflect.Slice, reflect.Array:
 		if v.Kind() == reflect.Slice && v.IsNil() {

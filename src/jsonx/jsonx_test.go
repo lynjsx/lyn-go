@@ -78,6 +78,8 @@ func TestMarshalMatchesEncodingJSON(t *testing.T) {
 	}
 	for _, v := range values {
 		want, werr := json.Marshal(v)
+		// Go 1.25 and older write a replaced invalid byte as \ufffd, later ones as the character; both read back the same
+		want = bytes.ReplaceAll(want, []byte(`\ufffd`), []byte("\uFFFD"))
 		got, gerr := Marshal(v)
 		if (werr != nil) != (gerr != nil) || !bytes.Equal(got, want) {
 			t.Errorf("%#v:\n  encoding/json: %s (%v)\n  jsonx:         %s (%v)", v, want, werr, got, gerr)
@@ -87,7 +89,7 @@ func TestMarshalMatchesEncodingJSON(t *testing.T) {
 		enc.SetEscapeHTML(false)
 		_ = enc.Encode(v)
 		got2, _ := MarshalNoEscape(v)
-		if werr == nil && string(got2) != strings.TrimSuffix(buf.String(), "\n") {
+		if werr == nil && string(got2) != strings.ReplaceAll(strings.TrimSuffix(buf.String(), "\n"), `\ufffd`, "\uFFFD") {
 			t.Errorf("%#v without HTML escaping:\n  encoding/json: %s\n  jsonx:         %s", v, buf.String(), got2)
 		}
 	}
