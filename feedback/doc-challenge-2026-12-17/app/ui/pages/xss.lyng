@@ -1,0 +1,58 @@
+package pages
+
+import (
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+var payloads = []string{
+	`<script>alert(1)</script>`,
+	`"><img src=x onerror=alert(2)>`,
+	`' onmouseover='alert(3)`,
+	`javascript:alert(4)`,
+	" jav\tascript:alert(5)",
+	`JaVaScRiPt&colon;alert(6)`,
+	`data:text/html,<script>alert(7)</script>`,
+	`vbscript:msgbox(8)`,
+	`</script><script>alert(9)</script>`,
+	`<!-- --><svg onload=alert(10)>`,
+	"  </script>",
+	`{{constructor.constructor('alert(11)')()}}`,
+	"x\x00y\x01z",
+	`red;background:url(javascript:alert(12))`,
+}
+
+func Xss() lyn.Node {
+	lyn.PageTitle(`</title><script>alert("title")</script>`)
+	q := lyn.Query("q", "")
+	idx := lyn.State(0)
+	custom := lyn.State(q)
+	huge := lyn.State("")
+	pl := payloads
+	p := pl[idx]
+	return (
+		<main>
+			<p id="q-text">{q}</p>
+			<a id="q-href" href={q}>q link</a>
+			<input id="custom" value={custom} onInput={(e) => custom = e.target.value} />
+			<button id="next" onClick={() => idx = (idx + 1) % len(pl)}>next</button>
+			<button id="huge" onClick={() => huge = strings.Repeat("<b>x</b>", 131072)}>1MB</button>
+			<p id="hugelen">{len(huge)}</p>
+			<p id="t" title={p} data-x={p} class={p}>{p}</p>
+			<a id="h" href={p}>link</a>
+			<a id="hc" href={custom}>custom link</a>
+			<img id="i" src={p} srcset={p} />
+			<form id="f" action={p}><button formaction={p}>f</button></form>
+			<div id="s1" style={"color:" + p}>s1</div>
+			<div id="s2" style={map[string]string{"color": p, "width": "1px"}}>s2</div>
+			<div id="cmap" class={map[string]bool{p: true, "ok": true}}>c</div>
+			<textarea id="ta" value={p}></textarea>
+			<p id="ct">{custom}</p>
+			<iframe id="if" src={custom}></iframe>
+			<a id="trusted" href={lyn.TrustedURL("javascript:void(0)")}>trusted</a>
+			
+			<ul id="all">{lyn.MapIndexed(pl, func(i int, s string) lyn.Node { return <li key={i} title={s}><a href={s}>{s}</a></li> })}</ul>
+		</main>
+	)
+}

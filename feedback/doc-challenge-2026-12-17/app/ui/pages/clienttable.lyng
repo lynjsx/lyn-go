@@ -1,0 +1,58 @@
+package pages
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func Clienttable() lyn.Node {
+	lyn.PageTitle("Client 10k")
+	rows := allRows
+	q := lyn.State("")
+	sortBy := lyn.State("id")
+	page := lyn.State(0)
+
+	ql := strings.ToLower(q)
+	filtered := lyn.Filter(rows, func(r Row) bool { return ql == "" || strings.Contains(strings.ToLower(r.Name), ql) || strings.Contains(strings.ToLower(r.City), ql) })
+	// No comparator sort in the browser list: sort keys, then map back.
+	byKey := map[string]Row{}
+	keys := []string{}
+	for _, r := range filtered {
+		k := ""
+		if sortBy == "price" {
+			k = fmt.Sprintf("%012.2f|%06d", r.Price, r.ID)
+		} else if sortBy == "name" {
+			k = r.Name + "|" + fmt.Sprintf("%06d", r.ID)
+		} else {
+			k = fmt.Sprintf("%06d", r.ID)
+		}
+		byKey[k] = r
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	pages := (len(keys) + 49) / 50
+	lo := min(page*50, len(keys))
+	hi := min(lo+50, len(keys))
+	visible := lyn.MapSlice(keys[lo:hi], func(k string) Row { return byKey[k] })
+
+	return (
+		<main>
+			<input id="q" value={q} onInput={(e) => {
+				q = e.target.value
+				page = 0
+			}} />
+			<button id="sprice" onClick={() => sortBy = "price"}>price</button>
+			<button id="sname" onClick={() => sortBy = "name"}>name</button>
+			<button id="next" onClick={() => page = min(page+1, max(pages-1, 0))}>next</button>
+			<p id="info">{len(filtered)} rows, page {page + 1}/{pages}</p>
+			<table><tbody id="body">
+				{lyn.Map(visible, func(r Row) lyn.Node {
+					return <tr key={r.ID}><td>{r.ID}</td><td>{r.Name}</td><td>{r.City}</td><td>{fmt.Sprintf("%.2f", r.Price)}</td></tr>
+				})}
+			</tbody></table>
+		</main>
+	)
+}

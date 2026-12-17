@@ -1,0 +1,6 @@
+body { margin: 0; font: 16px/1.6 system-ui, -apple-system, sans-serif; color: #1f2937; background: #fff; }
+.site { max-width: 780px; margin: 0 auto; padding: 24px; }
+nav { display: flex; gap: 16px; align-items: center; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; margin-bottom: 28px; }
+nav a { color: #2563eb; text-decoration: none; font-weight: 500; }
+button { font: inherit; padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 6px; background: #f9fafb; cursor: pointer; }
+input { font: inherit; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; }

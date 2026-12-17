@@ -1,0 +1,23 @@
+package pages
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func Layout(children lyn.Node) lyn.Node {
+	lyn.PageTitle("lyn-go-app")
+	lyn.PageHead(`<link rel="stylesheet" href="/site.css">`)
+	navClicks := lyn.State(0)
+
+	return (
+		<div class="site">
+			<nav>
+				<a href="/">Home</a>
+				<a id="nav-deep" href="/deep">Deep</a>
+				<a id="nav-board" href="/board">Board</a>
+				<a id="nav-missing" href="/missing/page">Missing</a>
+				<a id="nav-boom" href="/boom?mode=panic">Boom</a>
+				<button id="nav-count" onClick={() => navClicks++}>{navClicks}</button>
+			</nav>
+			<main>{children}</main>
+		</div>
+	)
+}

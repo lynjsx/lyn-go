@@ -1,0 +1,176 @@
+package pages
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"lyn-go-app/parse"
+	"lyn-go-app/ui/lib"
+)
+
+// serverTag is a package-level variable: reading it forces a function to run on the server.
+var serverTag = "srv"
+
+// clientCSV is a CSV parser written only with Go the browser can run.
+func clientCSV(s string) [][]string {
+	rows := [][]string{}
+	row := []string{}
+	field := ""
+	inQ := false
+	started := false
+	i := 0
+	for i < len(s) {
+		c := s[i : i+1]
+		if inQ {
+			if c == "\"" {
+				if i+1 < len(s) && s[i+1:i+2] == "\"" {
+					field += "\""
+					i += 2
+					continue
+				}
+				inQ = false
+				i++
+				continue
+			}
+			field += c
+			i++
+			continue
+		}
+		if c == "\"" {
+			inQ = true
+			started = true
+		} else if c == "," {
+			row = append(row, field)
+			field = ""
+			started = true
+		} else if c == "\r" {
+			// skip
+		} else if c == "\n" {
+			row = append(row, field)
+			rows = append(rows, row)
+			row = []string{}
+			field = ""
+			started = false
+		} else {
+			field += c
+			started = true
+		}
+		i++
+	}
+	if started || field != "" || len(row) > 0 {
+		row = append(row, field)
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// canonRows writes rows as quoted text so two results can be compared exactly.
+func canonRows(rows [][]string) string {
+	parts := []string{}
+	for _, r := range rows {
+		cells := []string{}
+		for _, c := range r {
+			cells = append(cells, strconv.Quote(c))
+		}
+		parts = append(parts, "["+strings.Join(cells, ",")+"]")
+	}
+	return strconv.Itoa(len(rows)) + ":" + strings.Join(parts, ";")
+}
+
+// ServerCanonCSV runs the same Go code on the server.
+func ServerCanonCSV(ctx context.Context, text string) string {
+	_ = serverTag
+	return canonRows(clientCSV(text))
+}
+
+func Parsing() lyn.Node {
+	lyn.PageTitle("Parsing")
+	csvText := lyn.State("name,qty,note\n\"Smith, J\",3,\"said \"\"hi\"\"\"\nZoë,−4,\"multi\nline\"\n")
+	csvOut := lyn.State("")
+	csvErr := lyn.State("")
+	exprText := lyn.State("2 + 3 * 4 ^ 2 / (1 - 5) % 7")
+	exprOut := lyn.State("")
+	jsonText := lyn.State(`{"a":[1,2,{"b":"שלום é 👩‍👩‍👧 😀"}],"big":12345678901234567890123,"n":9007199254740993}`)
+	jsonOut := lyn.State("")
+	mdText := lyn.State("# Title <x>\n- **bold *and em*** item\n- [link](javascript:alert(1)) `<code>`\n")
+	mdHTML := lyn.State("")
+	serverCanon := lyn.State("")
+	calls := lyn.State(0)
+
+	// Derived in the browser on every keystroke.
+	localCanon := canonRows(clientCSV(csvText))
+	lines := strings.Split(csvText, "\n")
+	stats := fmt.Sprintf("bytes=%d runes=%d lines=%d commas=%d upper=%s", len(csvText), utf8.RuneCountInString(csvText), len(lines), strings.Count(csvText, ","), strings.ToUpper(strings.ReplaceAll(lines[0], ",", "|")))
+
+	return (
+		<main>
+			<h1>Parsing</h1>
+			<section>
+				<h2>CSV</h2>
+				<textarea id="csv-in" value={csvText} onInput={(e) => csvText = e.target.value}></textarea>
+				<button id="csv-go" onClick={() => {
+					calls++
+					res, err := lib.ParseCSV(csvText)
+					if err != nil {
+						csvErr = err.Error() + " (status " + lyn.Str(err.status) + ")"
+						csvOut = ""
+						return
+					}
+					csvErr = ""
+					csvOut = lyn.Str(res.NumRows) + " rows, " + lyn.Str(res.MaxCols) + " cols: " + canonRows(res.Rows)
+					serverCanon = ServerCanonCSV(csvText)
+				}}>Parse on server</button>
+				<p id="csv-stats">{stats}</p>
+				<p id="csv-local">{localCanon}</p>
+				<p id="csv-server">{serverCanon}</p>
+				<p id="csv-same">{serverCanon == "" ? "n/a" : lyn.If(serverCanon == localCanon, "SAME", "DIFFERENT")}</p>
+				<p id="csv-out">{csvOut}</p>
+				{csvErr != "" ? <p id="csv-err" class="error">{csvErr}</p> : nil}
+			</section>
+			<section>
+				<h2>Expression</h2>
+				<input id="expr-in" value={exprText} onInput={(e) => exprText = e.target.value} />
+				<button id="expr-go" onClick={() => {
+					calls++
+					v, err := lib.EvalExpr(exprText)
+					if err != nil {
+						exprOut = "error: " + err.Error()
+						return
+					}
+					exprOut = strconv.FormatFloat(v, 'g', -1, 64)
+				}}>Eval</button>
+				<p id="expr-out">{exprOut}</p>
+			</section>
+			<section>
+				<h2>JSON</h2>
+				<textarea id="json-in" value={jsonText} onInput={(e) => jsonText = e.target.value}></textarea>
+				<button id="json-go" onClick={() => {
+					calls++
+					info, err := lib.InspectJSON(jsonText)
+					if err != nil {
+						jsonOut = "error " + lyn.Str(err.status) + ": " + err.Error()
+						return
+					}
+					jsonOut = fmt.Sprintf("depth=%d values=%d strings=%d runes=%d bytes=%d utf16=%d big=%s sum=%s first=%s keys=%s", info.Depth, info.Values, info.Strings, info.Runes, info.Bytes, info.UTF16, strings.Join(info.BigNumbers, "/"), info.BigSum, info.FirstString, strings.Join(info.Keys, ","))
+				}}>Inspect</button>
+				<p id="json-out">{jsonOut}</p>
+			</section>
+			<section>
+				<h2>Markdown</h2>
+				<textarea id="md-in" value={mdText} onInput={(e) => mdText = e.target.value}></textarea>
+				<button id="md-go" onClick={() => {
+					calls++
+					mdHTML = lib.RenderMarkdown(mdText)
+				}}>Render</button>
+				<div id="md-out" html={mdHTML}></div>
+				<p id="md-ssr" html={parse.Markdown("**ssr** <b>raw</b>")}></p>
+			</section>
+			<p id="calls">{calls} calls</p>
+		</main>
+	)
+}

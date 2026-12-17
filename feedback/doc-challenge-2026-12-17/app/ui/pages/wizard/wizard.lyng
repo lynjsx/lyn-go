@@ -1,0 +1,221 @@
+package wizard
+
+import (
+	"context"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/validate"
+)
+
+type Data struct {
+	Step   int               `json:"step"`
+	Fields map[string]string `json:"fields"`
+}
+
+func load(r *http.Request) Data {
+	d := Data{Fields: map[string]string{}}
+	sess := auth.DefaultSessions.Lookup(r)
+	if sess == nil {
+		return d
+	}
+	if v, ok := sess.GetValue("wizard"); ok {
+		if dd, ok := v.(Data); ok {
+			return dd
+		}
+	}
+	return d
+}
+
+// SaveStep validates one step and stores it in the session.
+func SaveStep(ctx context.Context, step int, fields map[string]string) (int, error) {
+	r := lyn.Request(ctx)
+	w := lyn.ResponseWriter(ctx)
+	d := load(r)
+	if step < 1 || step > 3 {
+		return 0, lyn.NewRpcError("bad step", http.StatusBadRequest)
+	}
+	if step > d.Step+1 {
+		return 0, lyn.NewRpcError("finish step "+strconv.Itoa(d.Step+1)+" first", http.StatusConflict)
+	}
+	rules := map[int]map[string]string{
+		1: {"name": "required|max:40", "email": "required|email"},
+		2: {"plan": "required|in:free,pro,team", "seats": "required|int|min:1|max:500"},
+		3: {"agree": "required|in:yes"},
+	}[step]
+	in := map[string]any{}
+	for k, v := range fields {
+		in[k] = v
+	}
+	clean, err := validate.Validate(in, rules)
+	if err != nil {
+		return 0, err
+	}
+	sess := auth.DefaultSessions.Get(w, r)
+	nd := Data{Step: step, Fields: map[string]string{}}
+	for k, v := range d.Fields {
+		nd.Fields[k] = v
+	}
+	for k, v := range clean {
+		nd.Fields[k] = v.(string)
+	}
+	if step < d.Step {
+		nd.Step = d.Step
+	}
+	sess.Set("wizard", nd)
+	return nd.Step, nil
+}
+
+func Summary(ctx context.Context) (string, error) {
+	d := load(lyn.Request(ctx))
+	if d.Step < 3 {
+		return "", lyn.NewRpcError("wizard not finished", http.StatusConflict)
+	}
+	keys := []string{}
+	for k := range d.Fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := []string{}
+	for _, k := range keys {
+		parts = append(parts, k+"="+d.Fields[k])
+	}
+	return strings.Join(parts, "; "), nil
+}
+
+func Reset(ctx context.Context) bool {
+	sess := auth.DefaultSessions.Get(lyn.ResponseWriter(ctx), lyn.Request(ctx))
+	sess.Delete("wizard")
+	return true
+}
+
+func Step1() lyn.Node {
+	lyn.PageTitle("Wizard 1")
+	d := load(lyn.Request(lyn.PageContext()))
+	name := lyn.State(d.Fields["name"])
+	email := lyn.State(d.Fields["email"])
+	errMsg := lyn.State("")
+	return (
+		<main>
+			<h1>Step 1</h1>
+			<input id="name" value={name} onInput={(e) => name = e.target.value} />
+			<input id="email" value={email} onInput={(e) => email = e.target.value} />
+			<button id="next" onClick={() => {
+				_, err := SaveStep(1, map[string]string{"name": name, "email": email})
+				if err != nil {
+					errMsg = err.Error()
+					return
+				}
+				lyn.Navigate("/wizard/step2")
+			}}>Next</button>
+			<button id="reset" onClick={() => {
+				Reset()
+				name = ""
+				email = ""
+			}}>Reset</button>
+			{errMsg != "" ? <p id="err">{errMsg}</p> : nil}
+		</main>
+	)
+}
+
+func Step2() lyn.Node {
+	lyn.PageTitle("Wizard 2")
+	d := load(lyn.Request(lyn.PageContext()))
+	plan := lyn.State(d.Fields["plan"])
+	seats := lyn.State(d.Fields["seats"])
+	errMsg := lyn.State("")
+	if d.Step < 1 {
+		lyn.PageRedirect("/wizard/step1")
+		return nil
+	}
+	who := d.Fields["name"]
+	n, perr := strconv.Atoi(seats)
+	price := 0
+	if perr == nil {
+		if plan == "pro" {
+			price = n * 12
+		} else if plan == "team" {
+			price = n*10 + 50
+		}
+	}
+	return (
+		<main>
+			<h1 id="who">Step 2 for {who}</h1>
+			<select id="plan" value={plan} onChange={(e) => plan = e.target.value}>
+				<option value="">choose</option>
+				<option value="free">Free</option>
+				<option value="pro">Pro</option>
+				<option value="team">Team</option>
+			</select>
+			<input id="seats" value={seats} onInput={(e) => seats = e.target.value} />
+			<p id="price">{perr != nil ? "enter seats" : "$" + strconv.Itoa(price) + "/mo"}</p>
+			<button id="next" onClick={() => {
+				_, err := SaveStep(2, map[string]string{"plan": plan, "seats": seats})
+				if err != nil {
+					errMsg = err.Error()
+					return
+				}
+				lyn.Navigate("/wizard/step3")
+			}}>Next</button>
+			{errMsg != "" ? <p id="err">{errMsg}</p> : nil}
+		</main>
+	)
+}
+
+func Step3() lyn.Node {
+	lyn.PageTitle("Wizard 3")
+	d := load(lyn.Request(lyn.PageContext()))
+	agree := lyn.State(false)
+	errMsg := lyn.State("")
+	summary := lyn.State("")
+	if d.Step < 2 {
+		lyn.PageRedirect("/wizard/step2")
+		return nil
+	}
+	return (
+		<main>
+			<h1>Step 3</h1>
+			<label><input id="agree" type="checkbox" checked={agree} onChange={(e) => agree = e.target.checked} /> agree</label>
+			<button id="finish" onClick={() => {
+				v := "no"
+				if agree {
+					v = "yes"
+				}
+				step, err := SaveStep(3, map[string]string{"agree": v})
+				if err != nil {
+					errMsg = err.Error() + " [" + lyn.Str(err.status) + "]"
+					return
+				}
+				s, err2 := Summary()
+				if err2 != nil {
+					errMsg = err2.Error()
+					return
+				}
+				summary = lyn.Str(step) + ": " + s
+				lyn.Navigate("/wizard/done")
+			}}>Finish</button>
+			<p id="summary">{summary}</p>
+			{errMsg != "" ? <p id="err">{errMsg}</p> : nil}
+		</main>
+	)
+}
+
+func Done() lyn.Node {
+	lyn.PageTitle("Wizard done")
+	d := load(lyn.Request(lyn.PageContext()))
+	if d.Step < 3 {
+		lyn.PageRedirect("/wizard/step1")
+		return nil
+	}
+	keys := lyn.Keys(d.Fields)
+	return (
+		<main>
+			<h1>Done</h1>
+			<dl id="done">{lyn.Map(keys, func(k string) lyn.Node { return <div key={k}><dt>{k}</dt><dd>{d.Fields[k]}</dd></div> })}</dl>
+		</main>
+	)
+}

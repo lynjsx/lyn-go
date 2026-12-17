@@ -1,0 +1,18 @@
+package pages
+
+import (
+	"strconv"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func U32() lyn.Node {
+	n := lyn.State(-1)
+	u := uint32(n)
+	return (
+		<main>
+			<button id="inc" onClick={() => n--}>-</button>
+			<p id="u">{strconv.FormatInt(int64(u), 10)}</p>
+		</main>
+	)
+}

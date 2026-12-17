@@ -1,0 +1,53 @@
+package lib
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"lyn-go-app/parse"
+)
+
+// ParseCSV is a server function.
+func ParseCSV(ctx context.Context, text string) (parse.CSVResult, error) {
+	res, err := parse.CSV(text)
+	if err != nil {
+		return parse.CSVResult{}, lyn.NewRpcError(err.Error(), http.StatusUnprocessableEntity)
+	}
+	return res, nil
+}
+
+func EvalExpr(ctx context.Context, expr string) (float64, error) {
+	v, err := parse.Eval(expr)
+	if err != nil {
+		return 0, lyn.NewRpcError(err.Error(), http.StatusUnprocessableEntity)
+	}
+	return v, nil
+}
+
+func InspectJSON(ctx context.Context, doc string) (parse.JSONInfo, error) {
+	info, err := parse.InspectJSON(doc)
+	if err != nil {
+		return parse.JSONInfo{}, lyn.NewRpcError("bad json: "+err.Error(), http.StatusBadRequest)
+	}
+	return info, nil
+}
+
+func RenderMarkdown(ctx context.Context, src string) string {
+	return parse.Markdown(src)
+}
+
+// Big returns big integers and odd floats so the browser has to keep them.
+func Big(ctx context.Context, n int64) map[string]any {
+	return map[string]any{"n": n, "plus1": n + 1, "f": 0.1 + float64(n%2)*0.2, "neg0": -0.0, "u": uint64(18446744073709551615)}
+}
+
+// SumVariadic checks variadic RPC arguments.
+func SumVariadic(ctx context.Context, label string, xs ...int64) string {
+	var t int64
+	for _, x := range xs {
+		t += x
+	}
+	return label + "=" + lyn.Str(t)
+}

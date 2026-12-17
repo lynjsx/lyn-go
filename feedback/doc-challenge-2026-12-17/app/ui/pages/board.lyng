@@ -1,0 +1,181 @@
+package pages
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+type Task struct {
+	ID    int      `json:"id"`
+	Title string   `json:"title"`
+	Tags  []string `json:"tags"`
+	Est   float64  `json:"est"`
+	Done  bool     `json:"done"`
+	Err   string   `json:"err,omitempty"`
+}
+
+type Lane struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Tasks []Task `json:"tasks"`
+}
+
+// parseTask parses "title #tag #tag 2.5h" in the browser.
+func parseTask(raw string) Task {
+	t := Task{Tags: []string{}}
+	words := strings.Fields(raw)
+	title := []string{}
+	for _, w := range words {
+		if strings.HasPrefix(w, "#") {
+			tag := strings.ToLower(strings.TrimPrefix(w, "#"))
+			if tag == "" {
+				t.Err = "empty tag"
+		return t
+			}
+			if slices.Contains(t.Tags, tag) {
+				continue
+			}
+			t.Tags = append(t.Tags, tag)
+			continue
+		}
+		if strings.HasSuffix(w, "h") && len(w) > 1 {
+			f, err := strconv.ParseFloat(strings.TrimSuffix(w, "h"), 64)
+			if err == nil {
+				if f < 0 || f > 100 {
+					t.Err = "estimate out of range"
+		return t
+				}
+				t.Est = f
+				continue
+			}
+		}
+		title = append(title, w)
+	}
+	t.Title = strings.Join(title, " ")
+	if t.Title == "" {
+		t.Err = "title required"
+		return t
+	}
+	if len(t.Title) > 40 {
+		t.Err = "title too long (" + strconv.Itoa(len(t.Title)) + " bytes)"
+		return t
+	}
+	return t
+}
+
+func previewText(raw string) string {
+	t := parseTask(raw)
+	if t.Err != "" {
+		return "invalid: " + t.Err
+	}
+	return t.Title + " / " + strings.Join(t.Tags, ",") + " / " + lyn.Str(t.Est)
+}
+
+func Board() lyn.Node {
+	lyn.PageTitle("Board")
+	lanes := lyn.State([]Lane{
+		{ID: 1, Name: "Todo", Tasks: []Task{{ID: 1, Title: "Write spec", Tags: []string{"doc"}, Est: 1.5}, {ID: 2, Title: "Fix bug", Tags: []string{"bug", "p1"}, Est: 0.5}}},
+		{ID: 2, Name: "Doing", Tasks: []Task{{ID: 3, Title: "Ship", Tags: []string{}, Est: 3}}},
+		{ID: 3, Name: "Done", Tasks: []Task{}},
+	})
+	nextID := lyn.State(4)
+	draft := lyn.State("")
+	target := lyn.State(0)
+	errMsg := lyn.State("")
+	filter := lyn.State("")
+
+	// derived
+	total := 0
+	doneCount := 0
+	hours := 0.0
+	tagCount := map[string]int{}
+	for _, l := range lanes {
+		for _, t := range l.Tasks {
+			total++
+			if t.Done {
+				doneCount++
+				continue
+			}
+			hours += t.Est
+			for _, tg := range t.Tags {
+				tagCount[tg] = tagCount[tg] + 1
+			}
+		}
+	}
+	tagKeys := lyn.Keys(tagCount)
+	tagSummary := []string{}
+	for _, k := range tagKeys {
+		tagSummary = append(tagSummary, k+":"+strconv.Itoa(tagCount[k]))
+	}
+	parsed := parseTask(draft)
+	_ = parsed
+	previewLine := previewText(draft)
+	f := strings.ToLower(strings.TrimSpace(filter))
+
+	return (
+		<main>
+			<p id="summary">{total} tasks, {doneCount} done, {fmt.Sprintf("%.1f", hours)}h open, tags [{strings.Join(tagSummary, " ")}]</p>
+			<input id="draft" value={draft} onInput={(e) => draft = e.target.value} />
+			<select id="target" value={lyn.Str(target)} onChange={(e) => target = lyn.Int(e.target.value)}>
+				{lyn.MapIndexed(lanes, func(i int, l Lane) lyn.Node { return <option key={l.ID} value={lyn.Str(i)}>{l.Name}</option> })}
+			</select>
+			<button id="add" onClick={() => {
+				t := parsed
+				if t.Err != "" {
+					errMsg = t.Err
+					return
+				}
+				t.ID = nextID
+				nextID++
+				lanes[target].Tasks = append(lanes[target].Tasks, t)
+				draft = ""
+				errMsg = ""
+			}}>Add</button>
+			<p id="preview">{previewLine}</p>
+			{errMsg != "" ? <p id="err" class="error">{errMsg}</p> : nil}
+			<input id="filter" value={filter} onInput={(e) => filter = e.target.value} />
+			<div id="lanes">
+				{lyn.MapIndexed(lanes, func(li int, l Lane) lyn.Node {
+					return (
+						<section key={l.ID} class="lane" data-lane={l.Name}>
+							<h3>{l.Name} ({len(l.Tasks)})</h3>
+							<button class="rev" onClick={() => {
+								ts := slices.Clone(lanes[li].Tasks)
+								slices.Reverse(ts)
+								lanes[li].Tasks = ts
+							}}>reverse</button>
+							<ul>
+								{lyn.MapIndexed(l.Tasks, func(ti int, t Task) lyn.Node {
+									return (
+										<li key={t.ID} data-id={t.ID} class={t.Done ? "done" : ""} hidden={f != "" && !strings.Contains(strings.ToLower(t.Title), f)}>
+											<input class="title" value={t.Title} onInput={(e) => lanes[li].Tasks[ti].Title = e.target.value} />
+											<span class="tags">{strings.Join(t.Tags, ",")}</span>
+											<input type="checkbox" class="done" checked={t.Done} onChange={(e) => lanes[li].Tasks[ti].Done = e.target.checked} />
+											<button class="up" disabled={ti == 0} onClick={() => {
+												ts := slices.Clone(lanes[li].Tasks)
+												ts[ti-1], ts[ti] = ts[ti], ts[ti-1]
+												lanes[li].Tasks = ts
+											}}>up</button>
+											<button class="move" onClick={() => {
+												next := (li + 1) % len(lanes)
+												moved := lanes[li].Tasks[ti]
+												lanes[li].Tasks = lyn.Filter(lanes[li].Tasks, func(x Task) bool { return x.ID != moved.ID })
+												lanes[next].Tasks = append(lanes[next].Tasks, moved)
+											}}>move</button>
+											<button class="del" onClick={() => lanes[li].Tasks = lyn.Filter(lanes[li].Tasks, func(x Task) bool { return x.ID != t.ID })}>del</button>
+											<button class="tag" onClick={() => lanes[li].Tasks[ti].Tags = append(lanes[li].Tasks[ti].Tags, "t"+strconv.Itoa(len(lanes[li].Tasks[ti].Tags)))}>+tag</button>
+										</li>
+									)
+								})}
+							</ul>
+						</section>
+					)
+				})}
+			</div>
+		</main>
+	)
+}

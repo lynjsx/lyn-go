@@ -1,0 +1,188 @@
+package pages
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+// strProbe runs many string operations; the browser and the server must agree.
+func strProbe(s string, tick int) string {
+	s = s + strings.Repeat("", tick)
+	out := []string{}
+	out = append(out, "len="+strconv.Itoa(len(s)))
+	out = append(out, "runes="+strconv.Itoa(utf8.RuneCountInString(s)))
+	out = append(out, "upper="+strings.ToUpper(s))
+	out = append(out, "lower="+strings.ToLower(s))
+	out = append(out, "fields="+strings.Join(strings.Fields(s), "|"))
+	out = append(out, "split="+strconv.Itoa(len(strings.Split(s, ","))))
+	out = append(out, "idx="+strconv.Itoa(strings.Index(s, "é"))+","+strconv.Itoa(strings.LastIndex(s, "a")))
+	out = append(out, "quote="+strconv.Quote(s))
+	offs := []string{}
+	for i, r := range s {
+		offs = append(offs, strconv.Itoa(i)+":"+strconv.Itoa(int(r)))
+	}
+	out = append(out, "range="+strings.Join(offs, ","))
+	if len(s) > 0 {
+		out = append(out, "b0="+strconv.Itoa(int(s[0])))
+	}
+	if len(s) >= 3 {
+		out = append(out, "s13="+strconv.Quote(s[1:3]))
+	}
+	out = append(out, "trim=["+strings.TrimSpace(s)+"]")
+	out = append(out, "fold="+strconv.FormatBool(strings.EqualFold(s, strings.ToUpper(s))))
+	out = append(out, "qe="+url.QueryEscape(s))
+	out = append(out, "pe="+url.PathEscape(s))
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		out = append(out, "atoi.err="+err.Error())
+	} else {
+		out = append(out, "atoi="+strconv.Itoa(n))
+	}
+	f, ferr := strconv.ParseFloat(s, 64)
+	if ferr != nil {
+		out = append(out, "pf.err="+ferr.Error())
+	} else {
+		out = append(out, "pf="+strconv.FormatFloat(f, 'g', -1, 64))
+	}
+	i64, ierr := strconv.ParseInt(s, 10, 64)
+	if ierr != nil {
+		out = append(out, "pi.err="+ierr.Error())
+	} else {
+		out = append(out, "pi="+strconv.FormatInt(i64+1, 10))
+	}
+	b, berr := strconv.ParseBool(s)
+	if berr == nil {
+		out = append(out, "pb="+strconv.FormatBool(b))
+	}
+	words := strings.Fields(s)
+	slices.Sort(words)
+	out = append(out, "sorted="+strings.Join(words, "|"))
+	out = append(out, "sprintf="+fmt.Sprintf("%q|%v|%-6s|%6s|%x", s, s, s, s, s))
+	out = append(out, "replace="+strings.ReplaceAll(s, "a", "<A>"))
+	out = append(out, "lt="+strconv.FormatBool(s < "é"))
+	return strings.Join(out, " ¦ ")
+}
+
+func numProbe(x float64, tick int) string {
+	x = x + float64(tick)*0
+	out := []string{}
+	out = append(out, "v="+fmt.Sprint(x))
+	out = append(out, "pv="+fmt.Sprintf("%v", x))
+	out = append(out, "f2="+fmt.Sprintf("%.2f", x))
+	out = append(out, "f0="+fmt.Sprintf("%.0f", x))
+	out = append(out, "e="+fmt.Sprintf("%e", x))
+	out = append(out, "g="+fmt.Sprintf("%g", x))
+	out = append(out, "ff="+strconv.FormatFloat(x, 'f', -1, 64))
+	out = append(out, "fe="+strconv.FormatFloat(x, 'e', 3, 64))
+	out = append(out, "fg="+strconv.FormatFloat(x, 'g', -1, 64))
+	out = append(out, "round="+fmt.Sprint(math.Round(x)))
+	out = append(out, "floor="+fmt.Sprint(math.Floor(x)))
+	out = append(out, "trunc="+fmt.Sprint(math.Trunc(x)))
+	out = append(out, "int="+strconv.Itoa(int(x)))
+	out = append(out, "mod="+fmt.Sprint(math.Mod(x, 3)))
+	out = append(out, "sqrt="+fmt.Sprint(math.Sqrt(math.Abs(x))))
+	out = append(out, "pow="+fmt.Sprint(math.Pow(x, 2)))
+	out = append(out, "fmtnum="+lyn.FormatNumber(x, 2))
+	return strings.Join(out, " ¦ ")
+}
+
+func intProbe(n int, tick int) string {
+	n = n + tick*0
+	out := []string{}
+	out = append(out, "div3="+strconv.Itoa(n/3))
+	out = append(out, "mod3="+strconv.Itoa(n%3))
+	out = append(out, "shl="+strconv.Itoa(n<<3))
+	out = append(out, "shr="+strconv.Itoa(n>>1))
+	out = append(out, "xor="+strconv.Itoa(n^0xff))
+	out = append(out, "andnot="+strconv.Itoa(n&^0xf))
+	var i8 int8 = int8(n)
+	out = append(out, "i8="+strconv.Itoa(int(i8)))
+	big := int64(n) * 1000003
+	out = append(out, "big="+strconv.FormatInt(big*big, 10))
+	out = append(out, "hex="+fmt.Sprintf("%x|%X|%o|%b|%08d|%+d", n, n, n, n, n, n))
+	out = append(out, "itoa="+strconv.FormatInt(int64(n), 36))
+	return strings.Join(out, " ¦ ")
+}
+
+func mapProbe(tick int) string {
+	m := map[string]int{"b": 1, "a": 2, "10": 3, "2": 4, "é": 5, "Z": 6, "😀": 7, "ｚ": 8}
+	m["new"] = tick
+	keys := lyn.Keys(m)
+	sum := 0
+	for _, k := range keys {
+		sum += m[k]
+	}
+	im := map[int]string{10: "ten", 2: "two", -1: "neg"}
+	ik := lyn.Keys(im)
+	iks := []string{}
+	for _, k := range ik {
+		iks = append(iks, strconv.Itoa(k+1)+"="+im[k])
+	}
+	return "keys=" + strings.Join(keys, ",") + " sum=" + strconv.Itoa(sum) + " ikeys=" + strings.Join(iks, ",")
+}
+
+// ServerProbes runs the same probes on the server (it reads a package-level variable).
+func ServerProbes(ctx context.Context, tick int) []string {
+	_ = serverTag
+	strs, nums, ints := probeInputs()
+	out := []string{}
+	for _, s := range strs {
+		out = append(out, strProbe(s, tick))
+	}
+	for _, x := range nums {
+		out = append(out, numProbe(x, tick))
+	}
+	for _, n := range ints {
+		out = append(out, intProbe(n, tick))
+	}
+	out = append(out, mapProbe(tick))
+	return out
+}
+
+func probeInputs() ([]string, []float64, []int) {
+	strs := []string{"abc", "Zoë, naïve café", "  a  b\tc\n", "👩‍👩‍👧 é שלום", "42", "-0", "9007199254740993", "1e400", "0x1F", "true", "<b>&amp;\"'</b>", "ß ǅ ﬁ İ", "\u0000\u0001\u007f", "a,b,,c,", ""}
+	nums := []float64{0.1 + 0.2, 0.125, 2.675, 1.005, -2.5, 2.5, -0.0, 1e21, 1e-7, 123456789.125, 1.7976931348623157e308, 5e-324, math.Copysign(0, -1), 9007199254740993, 1.0 / 3.0}
+	ints := []int{-7, 7, 0, -1, 255, 9007199254740993, -9223372036854775807}
+	return strs, nums, ints
+}
+
+func Parity() lyn.Node {
+	lyn.PageTitle("Parity")
+	strs, nums, ints := probeInputs()
+	tick := lyn.State(0)
+	server := lyn.State([]string{})
+
+	local := []string{}
+	for _, s := range strs {
+		local = append(local, strProbe(s, tick))
+	}
+	for _, x := range nums {
+		local = append(local, numProbe(x, tick))
+	}
+	for _, n := range ints {
+		local = append(local, intProbe(n, tick))
+	}
+	local = append(local, mapProbe(tick))
+
+	return (
+		<main>
+			<button id="tick" onClick={() => tick++}>recompute in browser</button>
+			<button id="ask" onClick={() => server = ServerProbes(tick)}>ask server</button>
+			<p id="tickv">{tick}</p>
+			<ol id="local">
+				{lyn.MapIndexed(local, func(i int, s string) lyn.Node { return <li key={i}>{s}</li> })}
+			</ol>
+			<ol id="server">
+				{lyn.MapIndexed(server, func(i int, s string) lyn.Node { return <li key={i}>{s}</li> })}
+			</ol>
+		</main>
+	)
+}

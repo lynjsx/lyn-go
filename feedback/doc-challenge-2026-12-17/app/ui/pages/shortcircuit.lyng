@@ -1,0 +1,20 @@
+package pages
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func Shortcircuit() lyn.Node {
+	n := lyn.State(-1)
+	name := lyn.State("")
+	return (
+		<div id="sc">
+			<button id="sc-inc" onClick={() => n++}>+</button>
+			<button id="sc-dec" onClick={() => n--}>-</button>
+			<span id="sc-n">{n}</span>
+			<p id="and">[{n < 0 && <em>and-neg</em>}]</p>
+			<p id="tern">[{n < 0 ? <em>tern-neg</em> : nil}]</p>
+			<p id="or">[{n >= 0 || name != "" ? "or-true" : "or-false"}]</p>
+			<p id="nested">[{n < 0 ? (n < -2 ? <b>very</b> : <i>bit</i>) : (n == 0 ? <u>zero</u> : <s>pos</s>)}]</p>
+			<p id="andand">[{n > 0 && n < 3 && <b>one-or-two</b>}]</p>
+		</div>
+	)
+}

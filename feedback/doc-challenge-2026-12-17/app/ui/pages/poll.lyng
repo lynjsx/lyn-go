@@ -1,0 +1,33 @@
+package pages
+
+import (
+	"context"
+	"sync/atomic"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/live"
+)
+
+var votes atomic.Int64
+
+func Vote(ctx context.Context) int64 {
+	n := votes.Add(1)
+	_, _ = live.Publish(ctx, "votes", n)
+	return n
+}
+
+func Poll() lyn.Node {
+	start := votes.Load()
+	total := lyn.LiveChannel("votes", start)
+	clicks := lyn.State(0)
+	return (
+		<main>
+			<h1 id="total">{total} votes</h1>
+			<button id="vote" onClick={() => {
+				clicks++
+				total = Vote()
+			}}>Vote</button>
+			<p id="clicks">{clicks}</p>
+		</main>
+	)
+}

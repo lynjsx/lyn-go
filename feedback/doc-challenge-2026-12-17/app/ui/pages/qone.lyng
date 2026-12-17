@@ -1,0 +1,13 @@
+package pages
+
+import (
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+// Copied shape from docs/ui-kit.md:444 and docs/validate.md:362.
+func Qone() lyn.Node {
+	q := strings.TrimSpace(lyn.Query("q"))
+	return <p id="qone">[{q}]</p>
+}
