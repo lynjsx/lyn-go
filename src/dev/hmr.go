@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lynjsx/lyn-go/src/broadcast"
 )
 
 // HMRPayload is broadcast over SSE (`data: {...}\n\n`) and returned by JSON poll fallback on `/_lyn/hmr`.
@@ -77,8 +79,7 @@ func (h *HMRHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(h.Current())
 		return
@@ -101,8 +102,11 @@ func (h *HMRHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 	}()
 
-	_, _ = fmt.Fprintf(w, "retry: 1000\ndata: %s\n\n", initData)
-	flusher.Flush()
+	out := broadcast.NewStreamWriter(w, 0)
+	_, _ = fmt.Fprintf(out, "retry: 1000\ndata: %s\n\n", initData)
+	if out.Flush() != nil {
+		return
+	}
 
 	ping := time.NewTicker(15 * time.Second)
 	defer ping.Stop()
@@ -112,11 +116,12 @@ func (h *HMRHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case msg := <-ch:
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
+			_, _ = fmt.Fprintf(out, "data: %s\n\n", msg)
 		case <-ping.C:
-			_, _ = fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
+			_, _ = fmt.Fprint(out, ": ping\n\n")
+		}
+		if out.Flush() != nil {
+			return
 		}
 	}
 }

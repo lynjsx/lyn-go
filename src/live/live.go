@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -81,6 +82,7 @@ type Manager struct {
 	maxConns       int
 	maxConnsPerIP  int
 	connLimiter    broadcast.ConnLimiter
+	reauthEvery    time.Duration
 
 	publishedCount atomic.Int64
 	lastCursor     atomic.Int64
@@ -663,6 +665,18 @@ func (m *Manager) SetAllowedOrigins(origins ...string) {
 	m.mu.Unlock()
 }
 
+// SetReauthorizeEvery sets how often an open SSE stream's channel guards are asked again, so that a
+// sign-out or a lost permission ends the stream (0 = broadcast.DefaultReauthorizeEvery, <0 = only when
+// subscribing, which guards that accept a single-use ticket need).
+func (m *Manager) SetReauthorizeEvery(d time.Duration) {
+	m.mu.Lock()
+	m.reauthEvery = d
+	m.mu.Unlock()
+}
+
+// sseWriteTimeout is how long a write to a stream may take before its client counts as gone.
+var sseWriteTimeout = broadcast.DefaultWriteTimeout
+
 // SetConnectionLimits caps concurrent SSE streams in total and per client IP
 // (0 = broadcast.DefaultMaxConnections / DefaultMaxConnectionsPerIP, <0 = unlimited).
 func (m *Manager) SetConnectionLimits(total, perIP int) {
@@ -736,6 +750,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.RLock()
 	tr := m.transport
 	keepaliveDur := m.sseKeepalive
+	reauthEvery := m.reauthEvery
 	m.mu.RUnlock()
 
 	if wantsSSE {
@@ -746,13 +761,14 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
-		m.serveSSE(w, r, tr, channels, since, keepaliveDur)
+		m.serveSSE(w, r, tr, channels, since, keepaliveDur, reauthEvery)
 		return
 	}
 
 	events, cursor, err := tr.EventsSince(r.Context(), channels, since)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		log.Printf("lyn/live: reading events: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Live updates are unavailable"})
 		return
 	}
 	if events == nil {
@@ -819,13 +835,14 @@ func (s *sentIDs) add(id int64) bool {
 	return true
 }
 
-func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport, channels []string, since int64, keepaliveDur time.Duration) {
+func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport, channels []string, since int64, keepaliveDur, reauthEvery time.Duration) {
 	subID, sub := m.subscribe(channels)
 	defer m.unsubscribe(subID)
 
 	events, cursor, err := tr.EventsSince(r.Context(), channels, since)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		log.Printf("lyn/live: reading events: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Live updates are unavailable"})
 		return
 	}
 
@@ -834,33 +851,39 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	out := broadcast.NewStreamWriter(w, sseWriteTimeout)
 	sent := newSentIDs(4 * sseResyncWindow)
 	deliver := func(ev Event) {
 		if !sent.add(ev.ID) {
 			return
 		}
-		writeSSEEvent(w, ev)
+		writeSSEEvent(out, ev)
 		if ev.ID > cursor {
 			cursor = ev.ID
 		}
 	}
 
-	rc := http.NewResponseController(w)
-	_, _ = io.WriteString(w, "retry: 1500\n")
+	_, _ = io.WriteString(out, "retry: 1500\n")
 	if len(events) == 0 {
-		_, _ = fmt.Fprintf(w, ": cursor %d\n\n", cursor)
+		_, _ = fmt.Fprintf(out, ": cursor %d\n\n", cursor)
 	} else {
 		for _, ev := range events {
 			deliver(ev)
 		}
 	}
-	_ = rc.Flush()
+	if out.Flush() != nil {
+		return
+	}
 
 	if keepaliveDur <= 0 {
 		keepaliveDur = 25 * time.Second
 	}
 	ticker := time.NewTicker(keepaliveDur)
 	defer ticker.Stop()
+	if reauthEvery == 0 {
+		reauthEvery = broadcast.DefaultReauthorizeEvery
+	}
+	lastAuth := time.Now()
 
 	for {
 		select {
@@ -868,7 +891,6 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 			return
 		case ev := <-sub.ch:
 			deliver(ev)
-			_ = rc.Flush()
 		case <-sub.overflow:
 			// The in-process buffer filled and at least one event was dropped: refetch from
 			// the transport (slightly behind the cursor, deduplicated) instead of skipping ids.
@@ -879,7 +901,7 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 			for {
 				evs, next, err := tr.EventsSince(r.Context(), channels, from)
 				if err != nil {
-					_, _ = io.WriteString(w, "event: resync\ndata: {}\n\n")
+					_, _ = io.WriteString(out, "event: resync\ndata: {}\n\n")
 					break
 				}
 				for _, ev := range evs {
@@ -890,15 +912,24 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 				}
 				from = next
 			}
-			_ = rc.Flush()
 		case <-ticker.C:
-			_, _ = io.WriteString(w, ": keepalive\n\n")
-			_ = rc.Flush()
+			if reauthEvery > 0 && time.Since(lastAuth) >= reauthEvery {
+				lastAuth = time.Now()
+				for _, ch := range channels {
+					if !m.Authorize(r, ch) {
+						return
+					}
+				}
+			}
+			_, _ = io.WriteString(out, ": keepalive\n\n")
+		}
+		if out.Flush() != nil {
+			return
 		}
 	}
 }
 
-func writeSSEEvent(w http.ResponseWriter, ev Event) {
+func writeSSEEvent(w io.Writer, ev Event) {
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return
