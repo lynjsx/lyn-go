@@ -39,9 +39,9 @@ type isoPage struct {
 	Body    string            `json:"body"`
 }
 
-// isoApp serves "/" (no islands) and "/three" (the islands demo.A, demo.B and demo.C, each its own script as
-// in debug mode). codeOf gives each component's browser code.
-func isoApp(t *testing.T, hot bool, codeOf func(name string) string) func(path string) isoPage {
+// isoApp serves "/" (no islands) and "/three" (the islands demo.A, demo.B and demo.C: in debug mode each in a
+// script of its own, else all in one). codeOf gives what goes before each component's browser code in debug mode.
+func isoApp(t *testing.T, hot, debug bool, codeOf func(name string) string) func(path string) isoPage {
 	t.Helper()
 	cf, err := compiler.CompileSingleFile("demo.lyng", "demo", isoSource)
 	if err != nil {
@@ -52,7 +52,7 @@ func isoApp(t *testing.T, hot bool, codeOf func(name string) string) func(path s
 	}
 	js := cf.ComponentJS["demo.Counter"]
 	a := lyn.NewApp()
-	a.Routes, a.SPA, a.Debug, a.Components = lyn.NewRouteTable(), true, true, lyn.NewComponentRegistry()
+	a.Routes, a.SPA, a.Debug, a.Components = lyn.NewRouteTable(), true, debug, lyn.NewComponentRegistry()
 	if hot {
 		a.SetHot(true)
 	}
@@ -77,7 +77,11 @@ func isoApp(t *testing.T, hot bool, codeOf func(name string) string) func(path s
 			p.Headers[k] = w.Header().Get(k)
 		}
 		delete(p.Headers, "Content-Security-Policy")
-		if w.Code != 200 || path == "/three" && strings.Count(p.Body, "<script data-lyn-components") != 4 { // the prelude and one per component
+		scripts := 1
+		if debug || hot {
+			scripts = 4 // the prelude and one per component
+		}
+		if w.Code != 200 || path == "/three" && strings.Count(p.Body, "<script data-lyn-components") != scripts {
 			t.Fatalf("%s: %d %s", path, w.Code, p.Body)
 		}
 		return p
@@ -111,7 +115,7 @@ global.uncaught = [];
 func TestOneBrokenScriptAfterNavigationLeavesTheOthers(t *testing.T) {
 	for _, how := range []string{"evalScript", "script elements"} {
 		t.Run(how, func(t *testing.T) {
-			get := isoApp(t, false, func(name string) string {
+			get := isoApp(t, false, true, func(name string) string {
 				if name == "demo.B" {
 					return "throw new Error('B is broken');\n"
 				}
@@ -148,12 +152,12 @@ b.start(__dirname + '/lyn.js');
 func TestOneBrokenScriptAfterHotReloadLeavesTheOthers(t *testing.T) {
 	for _, how := range []string{"evalScript", "script elements"} {
 		t.Run(how, func(t *testing.T) {
-			before := isoApp(t, true, func(string) string { return "" })("/three")
+			before := isoApp(t, true, true, func(string) string { return "" })("/three")
 			if !strings.Contains(before.Body, `<meta name="lyn-hmr"`) {
 				t.Fatal(before.Body)
 			}
 			// The sources change: B now throws, C has new code
-			after := isoApp(t, true, func(name string) string {
+			after := isoApp(t, true, true, func(name string) string {
 				switch name {
 				case "demo.B":
 					return "throw new Error('B is broken');\n"
@@ -202,6 +206,43 @@ window.__lyn.hmrInterval = 60000;
 `)
 		})
 	}
+}
+
+// The compiler wraps each component's code in __lyn.guard("pkg.Name", ...): in a page's one components script, a
+// component whose code throws before its register() call is reported, and the components after it still register.
+func TestOneBrokenComponentInTheSharedScriptLeavesTheOthers(t *testing.T) {
+	p := isoApp(t, false, false, func(string) string { return "" })("/three")
+	for _, name := range []string{"demo.A", "demo.B", "demo.C"} {
+		if !strings.Contains(p.Body, `window.__lyn&&window.__lyn.guard("`+name+`",()=>{`) {
+			t.Fatalf("%s is not guarded: %s", name, p.Body)
+		}
+	}
+	const reg = `window.__lyn&&window.__lyn.register("demo.B"`
+	if strings.Count(p.Body, reg) != 1 {
+		t.Fatal(p.Body)
+	}
+	p.Body = strings.Replace(p.Body, reg, "throw new Error('B is broken');"+reg, 1)
+	pages, _ := json.Marshal(map[string]isoPage{"/three": p})
+	r2Node(t, map[string]string{"pages.json": string(pages)}, `
+const { installBrowser, settle } = require('./fake-browser.js');
+const b = installBrowser(JSON.parse(require('fs').readFileSync(__dirname + '/pages.json', 'utf8')), '/three');
+let uncaught = null;
+try {
+  b.start(__dirname + '/lyn.js');
+} catch (err) {
+  uncaught = err;
+}
+(async () => {
+  assert.strictEqual(uncaught, null, 'the error stopped the script');
+  await settle();
+  const buttons = b.$$('[class="inc"]');
+  assert.strictEqual(buttons.length, 3);
+  for (const button of buttons) button.click();
+  await settle();
+  assert.deepStrictEqual(buttons.map((el) => el.textContent), ['1', '0', '1'], 'A and C work, B stays as the server wrote it');
+  assert.deepStrictEqual(b.errors.map((e) => [e.component, e.where, e.error && e.error.message]), [['demo.B', 'registering', 'B is broken']]);
+})().then(() => console.log('ok'), (e) => { console.log(e && e.stack || String(e)); process.exit(1); });
+`)
 }
 
 // __pe.h is the only maker of element VNodes, and build() of template elements: a tag from data that is a

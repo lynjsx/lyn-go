@@ -137,16 +137,23 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
     return !nonces || nonces.indexOf(script.nonce || script.getAttribute('nonce') || '') >= 0;
   }
 
-  /** The component a script's code is for, when it registers just one (__lyn.register("pkg.Name", ...)); else null. */
+  /**
+   * The component a script's code is for, when it holds the code of just one: the name in its one
+   * __lyn.guard("pkg.Name", ...), or else in its one __lyn.register("pkg.Name", ...). Otherwise null.
+   */
   function scriptComponent(code) {
-    const re = /__lyn\.register\(\s*("(?:[^"\\\n]|\\.)*")/g;
-    const first = re.exec(code);
-    if (!first || re.exec(code)) return null;
-    try {
-      return JSON.parse(first[1]);
-    } catch (_) {
-      return null;
+    for (const call of ['guard', 'register']) {
+      const re = new RegExp('__lyn\\.' + call + '\\(\\s*("(?:[^"\\\\\\n]|\\\\.)*")', 'g');
+      const first = re.exec(code);
+      if (!first) continue;
+      if (re.exec(code)) return null;
+      try {
+        return JSON.parse(first[1]);
+      } catch (_) {
+        return null;
+      }
     }
+    return null;
   }
 
   /**

@@ -1238,6 +1238,17 @@
   const lyn = {
     rpcUrl: null,
     rendering: null,
+    /**
+     * Runs fn, the browser code of one component (its helpers and its register() call), so that an exception in it
+     * is reported with the component's name instead of stopping the code of the components after it.
+     */
+    guard(name, fn) {
+      try {
+        fn();
+      } catch (err) {
+        report(err, name, 'registering');
+      }
+    },
     register(name, def) {
       registry.set(name, def);
       if (typeof document !== 'undefined' && document.readyState !== 'loading') {
