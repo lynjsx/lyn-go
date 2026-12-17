@@ -263,6 +263,8 @@ func PriceCalc() lyn.Node {
 
 Use Go-friendly ternary `{cond ? <A /> : <B />}` (or `nil` to render nothing), or `lyn.If(cond, a, b)`.
 
+An `if` in the body works too, with its own `return` (`if open { return <A /> }`), and so do values assigned in its branches: the browser follows them when state changes. See [Conditions: `if`](docs/components.md#conditions-if).
+
 ```go
 func SecretBox() lyn.Node {
 	open := lyn.State(false)

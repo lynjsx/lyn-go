@@ -634,14 +634,7 @@ func StaticPage() lyn.Node {
 		}
 	}
 
-	// Direct EmitPageEffectTree nil & empty check
 	ctx := &ClientCompileContext{}
-	if out, err := ctx.EmitPageEffectTree(nil); err != nil || out != "null" {
-		t.Errorf("expected null for nil tree, got %q %v", out, err)
-	}
-	if out, err := ctx.EmitPageEffectTree(&PageEffectTree{Expr: "nil"}); err != nil || out != "null" {
-		t.Errorf("expected null for nil expr, got %q %v", out, err)
-	}
 	if out, err := ctx.emitNavigateCall(nil); err != nil || out != "undefined" {
 		t.Errorf("expected undefined for 0-arg navigate, got %q %v", out, err)
 	}
@@ -1112,7 +1105,7 @@ func Complex(items []int) lyn.Node {
 		t.Errorf("expected async local handler hComplex with cross-pkg RPC, got:\n%s", compJS)
 	}
 
-	// 2. resolveLocalHandler + localHandlerCallsAsync + EmitPageEffectTree + EmitCallCallback + emitNavigateCall edge cases
+	// 2. resolveLocalHandler + localHandlerCallsAsync + EmitCallCallback + emitNavigateCall edge cases
 	unit, _ := ParseUnit("edge.lyng", "p", `package p
 import "github.com/lynjsx/lyn-go/lyn"
 func C() lyn.Node {
@@ -1165,17 +1158,6 @@ func C() lyn.Node {
 	}
 	if formatLocalHandlerDecls(&localHandlerState{compiled: map[string]*compiledLocalHandler{}, order: []string{"missing"}}) != "" {
 		t.Error("expected empty decl for missing entry")
-	}
-
-	// EmitPageEffectTree error propagation in Cond / Then / Else
-	if _, err := mkCtx().EmitPageEffectTree(&PageEffectTree{Cond: "(((", Then: &PageEffectTree{Expr: "1"}, Else: &PageEffectTree{Expr: "2"}}); err == nil {
-		t.Error("expected error for invalid Cond")
-	}
-	if _, err := mkCtx().EmitPageEffectTree(&PageEffectTree{Cond: "true", Then: &PageEffectTree{Expr: "((("}, Else: &PageEffectTree{Expr: "2"}}); err == nil {
-		t.Error("expected error for invalid Then")
-	}
-	if _, err := mkCtx().EmitPageEffectTree(&PageEffectTree{Cond: "true", Then: &PageEffectTree{Expr: "1"}, Else: &PageEffectTree{Expr: "((("}}); err == nil {
-		t.Error("expected error for invalid Else")
 	}
 
 	// EmitCallCallback error in body & expr

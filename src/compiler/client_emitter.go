@@ -66,12 +66,20 @@ type ClientCompileContext struct {
 	localVars       map[string]bool   // block/handler-scoped JS locals (params, := vars)
 	localTypes      map[string]string // canonical static types of localVars ("" unknown)
 	handlerDeps     *localHandlerState
-	typing          map[string]bool // recursion guard for exprSrcType
-	nestedFunc      string          // non-empty inside a func literal nested in a handler (its description)
-	nestedFuncCtx   string          // description for the next func literal argument (e.g. "the lyn.Filter predicate")
-	blockDecl       map[string]bool // names declared in the current JS block (params, :=, var)
-	deriveRef       func(name string) string
-	usedDerived     map[string]bool
+	typing          map[string]bool   // recursion guard for exprSrcType
+	nestedFunc      string            // non-empty inside a func literal nested in a handler (its description)
+	nestedFuncCtx   string            // description for the next func literal argument (e.g. "the lyn.Filter predicate")
+	blockDecl       map[string]bool   // names declared in the current JS block (params, :=, var)
+	flow            *flowCtx          // the component's conditions, and when its values are needed (flow.go)
+	topNames        map[string]bool   // the localVars that are the derive function's copies of the component's locals
+	blockLocals     map[string]string // locals of inner blocks the server computes -> the name they are sent under
+	blockNodes      map[string]bool   // those that hold markup
+	hiddenNames     map[string]string // locals of inner blocks the browser can't read -> what they are
+	calling         []string          // the component's functions whose calls are being compiled
+	leaf            bool              // compiling a statement of the derive function: mark its declarations (letMark)
+	vars            map[string]string // locals of the derive function -> their key in flowState (value.go)
+	conds           map[cNode]string  // what the statement being compiled keeps in a local
+	held            map[string]*value // ... and what that can be
 }
 
 var jsBrowserGlobals = map[string]bool{
@@ -234,7 +242,24 @@ func (c *ClientCompileContext) cloneScope(mode ClientEmitMode, extraLocals ...st
 			decl[l] = true
 		}
 	}
+	top := copySet(c.topNames)
+	if mode == ModeHandler && c.Mode != ModeHandler {
+		// A handler runs later: it reads the component's locals as they are then
+		for name := range top {
+			delete(locals, name)
+		}
+	}
+	for _, l := range extraLocals {
+		if l != "" && l != "_" {
+			locals[l] = true
+		}
+	}
+	vars := copyNames(c.vars)
+	for _, name := range extraLocals {
+		delete(vars, name)
+	}
 	return &ClientCompileContext{
+		vars:            vars,
 		Unit:            c.Unit,
 		Comp:            c.Comp,
 		Symbols:         c.Symbols,
@@ -252,9 +277,21 @@ func (c *ClientCompileContext) cloneScope(mode ClientEmitMode, extraLocals ...st
 		blockDecl:       decl,
 		handlerDeps:     c.handlerDeps,
 		nestedFunc:      c.nestedFunc,
-		deriveRef:       c.deriveRef,
-		usedDerived:     c.usedDerived,
+		flow:            c.flow,
+		topNames:        top,
+		calling:         c.calling,
+		blockLocals:     copyNames(c.blockLocals),
+		blockNodes:      copySet(c.blockNodes),
+		hiddenNames:     copyNames(c.hiddenNames),
 	}
+}
+
+func copyNames(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 func (c *ClientCompileContext) mark(offset int) string {
@@ -274,32 +311,6 @@ func (c *ClientCompileContext) EmitRenderExpr(exprSrc string, baseOffset int) (s
 	out, err := sub.emitNode(node, false)
 	c.SiteCounter = sub.SiteCounter
 	return out, err
-}
-
-// EmitPageEffectTree compiles a reactive PageEffectTree into a JS expression.
-func (c *ClientCompileContext) EmitPageEffectTree(t *PageEffectTree) (string, error) {
-	if t == nil {
-		return "null", nil
-	}
-	if t.Cond == "" {
-		if t.Expr == "" || t.Expr == "nil" || t.Expr == "null" {
-			return "null", nil
-		}
-		return c.EmitRenderExpr(t.Expr, t.Offset)
-	}
-	condJS, err := c.EmitRenderExpr(t.Cond, t.Offset)
-	if err != nil {
-		return "", err
-	}
-	thenJS, err := c.EmitPageEffectTree(t.Then)
-	if err != nil {
-		return "", err
-	}
-	elseJS, err := c.EmitPageEffectTree(t.Else)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("(__pe.go.bool(%s)?(%s):(%s))", condJS, thenJS, elseJS), nil
 }
 
 // EmitCallCallback compiles a callback target passed to lyn.Call(func(...) { ... }) into
@@ -807,6 +818,9 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 				}
 			}
 		}
+		if c.Comp != nil && c.Mode == ModeRender && c.Comp.LocalFuncs[id.Name] != nil {
+			return c.emitLocalFuncCall(id.Name, args, id.Offset)
+		}
 		return fmt.Sprintf("%s(%s)", id.Name, strings.Join(args, ",")), nil
 	}
 
@@ -817,19 +831,7 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 
 			// Special Lyn helpers
 			if qual == "lyn.If" && len(n.Args) == 3 {
-				cond, err := c.emitNode(n.Args[0], false)
-				if err != nil {
-					return "", err
-				}
-				a, err := c.emitNode(n.Args[1], false)
-				if err != nil {
-					return "", err
-				}
-				b, err := c.emitNode(n.Args[2], false)
-				if err != nil {
-					return "", err
-				}
-				return fmt.Sprintf("(__pe.go.bool(%s)?(%s):(%s))", cond, a, b), nil
+				return c.emitChoice(n.Args[0], n.Args[1], n.Args[2])
 			}
 			if helper, ok := collectionHelpers[qual]; ok && len(n.Args) == helper.argc {
 				itemsJS, err := c.emitNode(n.Args[0], false)
@@ -1115,6 +1117,9 @@ func (c *ClientCompileContext) emitUserFuncCall(fn *FuncInfo, args []string, spr
 
 	// Otherwise, reactive markup reads server-only function via batched serverValue()
 	c.ServerCalls[fn.FQN] = fn
+	if c.flow != nil {
+		c.flow.rpcs++
+	}
 	site := c.SiteCounter
 	c.SiteCounter++
 	fqnJSON, _ := json.Marshal(fn.FQN)
@@ -1401,26 +1406,41 @@ func (c *ClientCompileContext) emitBrowserAttrVal(a *JsxAttributeNode) (string, 
 }
 
 func (c *ClientCompileContext) emitBrowserChildren(children []*JsxChildNode) ([]string, error) {
-	var out []string
+	var out, texts []string
+	flush := func() {
+		if len(texts) > 1 {
+			out = append(out, "__pe.go.texts("+strings.Join(texts, ",")+")")
+		} else {
+			out = append(out, texts...)
+		}
+		texts = nil
+	}
 	for _, ch := range children {
 		switch ch.Kind {
 		case JsxChildText:
 			b, _ := json.Marshal(ch.Text)
-			out = append(out, string(b))
+			texts = append(texts, string(b))
 		case JsxChildElement:
 			s, err := c.EmitBrowserJSX(ch.Element)
 			if err != nil {
 				return nil, err
 			}
+			flush()
 			out = append(out, s)
 		case JsxChildExpr:
 			s, err := c.EmitRenderExpr(ch.Expr, ch.Offset)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, s)
+			if strings.Contains(ch.Expr, "__lyn_jsx(") || strings.Contains(ch.Expr, "lyn.Map") || c.ExprIsNode(ch.Expr) {
+				flush()
+				out = append(out, s)
+				continue
+			}
+			texts = append(texts, s)
 		}
 	}
+	flush()
 	return out, nil
 }
 
@@ -1543,6 +1563,9 @@ func ExprHasReactivity(exprSrc string, comp *ComponentInfo) bool {
 			return true
 		}
 		if _, ok := comp.ReactiveParams[t.Val]; ok {
+			return true
+		}
+		if comp.callsReactive(t.Val) {
 			return true
 		}
 	}

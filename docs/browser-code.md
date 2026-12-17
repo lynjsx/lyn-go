@@ -570,7 +570,9 @@ handler body first.
 ### Values computed from state ("derived values")
 
 Locals of the component body that depend on state — including ones assigned under conditions or in
-loops — are recomputed in the browser whenever state changes:
+loops — are recomputed in the browser whenever state changes. So is the choice between several
+`return`s, and `lyn.PageTitle`, `lyn.PageHead` and `lyn.PageRedirect` in branches
+([Conditions: `if`](components.md#conditions-if)):
 
 ```go
 label := "none"
@@ -581,14 +583,16 @@ if page > 1 {
 
 All derived locals of a component are computed together, once per state change (memoised), and every
 binding reads the result. Side-effect-free calls in those statements (logging, etc.) stay
-server-side. Restrictions, each reported at compile time:
+server-side. Restrictions, each reported at compile time (more in
+[What can't be followed](components.md#what-cant-be-followed)):
 
 - assigning a derived value from a handler (`d = 3`): make it a `lyn.State` instead;
 - a **parameter** reassigned depending on state (`if big { size = 2 }`): copy it into a new local;
 - a `lyn.Node` value (e.g. `children`) can't be re-rendered by the browser: keep it outside reactive
   markup and toggle visibility (`hidden={!open}`) instead.
 
-Locals that don't depend on state (`people := listTeam()`) are computed once, on the server. If browser code reads one, its value is sent with the page as JSON.
+Locals that don't depend on state (`people := listTeam()`) are computed once, on the server. If browser code reads one, its value is sent with the page as JSON,
+except when only a branch reads it that the server ruled out (`if isAdmin { label = secret }`).
 
 ### Local handlers
 
@@ -735,8 +739,8 @@ compare the next one when the first is equal:
 ### Markup
 
 - `{Badge(n)}` (a call of a `.lyng` component, or any `lyn.Node` value) renders as markup, also when
-  it depends on state. A component re-rendered by the browser must end with a single
-  `return <markup>`; early returns are rejected.
+  it depends on state. A component re-rendered by the browser may have several returns, like any
+  other ([Conditions: `if`](components.md#conditions-if)).
 - A static `lyn.Map` whose items use the loop variable in a handler or in a state-dependent expression
   is rendered as a reactive block automatically (the iterated slice is shipped with the island).
   `rows := lyn.Map(...)` declared at the top of the component and used once as `{rows}` in the

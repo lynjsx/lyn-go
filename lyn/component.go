@@ -188,6 +188,7 @@ type RenderContext struct {
 	Props         map[string]any
 	Calls         map[string]any
 	Live          map[string]LiveBinding
+	branches      *branches // what the component decided while it rendered (branch.go)
 }
 
 // NewRenderContext creates a RenderContext backed by a standalone RenderSession (convenient for tests).
@@ -288,7 +289,8 @@ func (rc *RenderContext) Capture(props map[string]any) {
 	}
 }
 
-// Handler creates a forwarded Handler reference bound to this island.
+// Handler creates a forwarded Handler reference bound to this island. An ID of -1 stands for a handler of markup the
+// browser renders itself, which attaches it there: it is set, but marks no element.
 func (rc *RenderContext) Handler(handlerID int) Handler {
 	if rc == nil {
 		return Handler{}
@@ -446,6 +448,7 @@ var reSingleRootOpen = regexp.MustCompile(`(?s)^\s*<([A-Za-z][A-Za-z0-9:-]*)(\s[
 // and appends the sibling JSON state script.
 func (rc *RenderContext) FinishIsland(node Node) Node {
 	htmlStr := Render(node)
+	rc.runCaptures()
 	if rc == nil || !rc.IsIsland {
 		return RawHTML(htmlStr)
 	}

@@ -1,0 +1,2726 @@
+Components whose body decides with `if`, and what they show. Each is rendered for a guest and for an admin and then
+clicked in the browser runtime: "guest" and "admin" are the texts of #label (or "title", the page's title) at first and after
+each click, "-" when there is none. `secret` marks those whose page must not contain the secret for a guest.
+See reactive_if_test.go.
+
+=== rtwo
+clicks: inc inc inc
+guest: even 0 | odd 1 | even 4 | odd 5
+---
+	n := lyn.State(0)
+	if n%2 == 0 {
+		return <main><p id="label">even {n}</p><button id="inc" onClick={() => n += 1}>a</button></main>
+	}
+	return <section><p id="label">odd {n}</p><button id="inc" onClick={() => n += 3}>b</button></section>
+=== rprop
+clicks: inc inc
+guest: guest 0 | guest 1 | guest 2
+admin: admin 0 | admin 10 | admin 20
+---
+	n := lyn.State(0)
+	if admin {
+		return <main><p id="label">admin {n}</p><button id="inc" onClick={() => n += 10}>a</button></main>
+	} else {
+		return <main><p id="label">guest {n}</p><button id="inc" onClick={() => n += 1}>b</button></main>
+	}
+=== rnil
+clicks: inc
+guest: 0 | -
+---
+	n := lyn.State(0)
+	if n == 1 {
+		return nil
+	}
+	return <main><p id="label">{n}</p><button id="inc" onClick={() => n++}>a</button></main>
+=== rsw
+clicks: inc inc inc inc
+guest: zero | few 1 | few 2 | many | zero
+---
+	n := lyn.State(0)
+	switch n {
+	case 0:
+		return <main><p id="label">zero</p><button id="inc" onClick={() => n++}>a</button></main>
+	case 1, 2:
+		return <main><p id="label">few {n}</p><button id="inc" onClick={() => n++}>a</button></main>
+	}
+	return <main><p id="label">many</p><button id="inc" onClick={() => n = 0}>a</button></main>
+=== rloop
+clicks: inc inc inc inc
+guest: at a0 | at b1 | at c2 | end | at b1
+---
+	n := lyn.State(0)
+	xs := []string{"a", "b", "c"}
+	for i, x := range xs {
+		if i == n {
+			return <main><p id="label">at {x}{i}</p><button id="inc" onClick={() => n = i + 1}>a</button></main>
+		}
+	}
+	return <main><p id="label">end</p><button id="inc" onClick={() => n = 1}>a</button></main>
+=== rafter
+clicks: inc inc
+guest: zero 0 | one 2 | big
+---
+	n := lyn.State(0)
+	if n > 1 {
+		return <main><p id="label">big</p></main>
+	}
+	double := n * 2
+	if n == 1 {
+		return <main><p id="label">one {double}</p><button id="inc" onClick={() => n++}>a</button></main>
+	}
+	return <main><p id="label">zero {double}</p><button id="inc" onClick={() => n = double + 1}>a</button></main>
+=== rhandler
+clicks: say inc say inc say
+guest: - | none | none | one | one | many
+---
+	n := lyn.State(0)
+	out := lyn.State("-")
+	label := "none"
+	if n > 1 {
+		label = "many"
+	} else if n > 0 {
+		label = "one"
+	}
+	return <main><p id="label">{out}</p><button id="inc" onClick={() => n++}>a</button><button id="say" onClick={() => out = label}>s</button></main>
+=== s1 secret
+clicks: inc inc
+guest: denied | denied | denied
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if !admin {
+		return <main><p id="label">denied</p></main>
+	}
+	if open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== s2 secret
+clicks: inc inc
+guest: public | public! | public
+admin: SEC-A-RET | SEC-A-RET! | SEC-A-RET
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "public"
+	if admin {
+		label = sec
+	}
+	if open {
+		label += "!"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== mix1 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if admin && open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== mix2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if open && admin {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== mix3 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if (open && (admin)) {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== mix4 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if !(!admin || !open) {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== mix5 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if !(!open || !admin) {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== or1 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if !admin || !open {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== or2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if !open || !admin {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held1 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show := admin && open
+	if show {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show := open && admin
+	if show {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held3 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	hide := !admin || !open
+	if !hide {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held4 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show := admin && open
+	both := open && show
+	if both {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held5 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	var show = admin && open
+	copied := show
+	if copied {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held6 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show, other := open && admin, 1
+	_ = other
+	if show {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held7 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	hide := !(admin && open)
+	show := !hide
+	if show {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held8 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	allowed := admin
+	if open && allowed {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== held9 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show := admin && open
+	return <main><p id="label">{show ? sec : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== helda secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	hide := !admin || !open
+	return <main><p id="label">{lyn.If(!hide, sec, "shut")}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== heldb secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show := admin && open
+	label := "shut"
+	if show {
+		label = sec
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== heldc secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show := admin && open
+	label := "shut"
+	switch {
+	case show:
+		label = sec
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== heldd secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if show := admin && open; show {
+		label = sec
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== helde secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	rows := []string{"r"}
+	show := admin && open
+	return <main><p id="label">{open ? lyn.Map(rows, func(r string) lyn.Node { return <b>{show ? sec : "shut"}</b> }) : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== heldf secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	rows := []string{"r"}
+	return <main><p id="label">{open ? lyn.Map(rows, func(r string) lyn.Node { return <b>{admin ? sec : "shut"}</b> }) : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== code secret
+clicks: inc
+guest: no | no
+admin: no | yes
+---
+	code := lyn.State("")
+	sec := secret("A")
+	label := "no"
+	if admin && code == sec {
+		label = "yes"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => code = "SEC-" + "A-RET"}>go</button></main>
+=== code2 secret
+clicks: inc
+guest: no | no
+admin: no | yes
+---
+	code := lyn.State("")
+	sec := secret("A")
+	label := "no"
+	if code == sec && admin {
+		label = "yes"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => code = "SEC-" + "A-RET"}>go</button></main>
+=== code3 secret
+clicks: inc
+guest: no | no
+admin: no | yes
+---
+	code := lyn.State("")
+	sec := secret("A")
+	label := "no"
+	show := admin && code != ""
+	if code == sec && show {
+		label = "yes"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => code = "SEC-" + "A-RET"}>go</button></main>
+=== code4 secret
+clicks: inc
+guest: no | no
+admin: no | yes
+---
+	code := lyn.State("")
+	sec := secret("A")
+	label := "no"
+	other := false
+	if code == sec && (admin || other && code != "") {
+		label = "yes"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => code = "SEC-" + "A-RET"}>go</button></main>
+=== code5 secret
+clicks: inc
+guest: no | no
+admin: no | yes
+---
+	code := lyn.State("")
+	sec := secret("A")
+	label := "no"
+	if !(code != sec || !admin) {
+		label = "yes"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => code = "SEC-" + "A-RET"}>go</button></main>
+=== pg1 secret
+clicks: inc inc
+guest: denied 0 | denied 1 | denied 2
+admin: ok 0 | ok 1 | ok 2
+---
+	n := lyn.State(0)
+	sec, secb := secret("A"), secret("B")
+	if !admin {
+		return <main><p id="label">denied {n}</p><button id="inc" onClick={() => n++}>inc</button></main>
+	}
+	lyn.PageTitle(sec + lyn.Str(n))
+	lyn.PageHead("<meta name=\"x\" content=\"" + secb + lyn.Str(n) + "\">")
+	return <main><p id="label">ok {n}</p><button id="inc" onClick={() => n++}>inc</button></main>
+=== pg2
+title
+clicks: inc inc inc
+guest: low 0 | low 2 | low 0 | low 0
+---
+	n := lyn.State(0)
+	if n > 3 {
+		return <main><p id="label">over</p><button id="inc" onClick={() => n = 0}>a</button></main>
+	}
+	lyn.PageTitle("low " + lyn.Str(n))
+	return <main><p id="label">t</p><button id="inc" onClick={() => n += 2}>a</button></main>
+=== pg3 secret
+title
+clicks: inc
+guest: plain | plain
+admin: plain | SEC-A-RET
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if n > 0 && admin {
+		lyn.PageTitle(sec)
+	} else {
+		lyn.PageTitle("plain")
+	}
+	return <main><button id="inc" onClick={() => n++}>inc</button></main>
+=== pg4 secret
+title
+clicks: inc
+guest: plain | plain
+admin: plain | SEC-A-RET
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	show := n > 0 && admin
+	lyn.PageTitle(lyn.If(show, sec, "plain"))
+	return <main><button id="inc" onClick={() => n++}>inc</button></main>
+=== bind secret
+clicks: inc inc
+guest: none | none | none
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	tip := secret("B")
+	var panel lyn.Node
+	if admin {
+		panel = <p id="label" title={open ? tip : ""}>{open ? sec : "shut"}</p>
+	} else {
+		panel = <p id="label">none</p>
+	}
+	return <main>{panel}<button id="inc" onClick={() => open = !open}>open</button></main>
+=== bindc secret
+clicks: inc inc
+guest: none | none | none
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	return <main>{admin ? <p id="label">{open ? sec : "shut"}</p> : <p id="label">none</p>}<button id="inc" onClick={() => open = !open}>open</button></main>
+=== binda secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	return <main><p id="label">{open && admin ? sec : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== hand secret
+clicks: inc
+guest: - | guest
+admin: - | SEC-A-RET
+---
+	out := lyn.State("-")
+	sec := secret("A")
+	if !admin {
+		return <main><p id="label">{out}</p><button id="inc" onClick={() => out = "guest"}>a</button></main>
+	}
+	return <main><p id="label">{out}</p><button id="inc" onClick={() => out = sec}>a</button></main>
+=== swt secret
+clicks: inc inc
+guest: x | g! | x
+admin: SEC-A-RET | SEC-A-RET! | SEC-A-RET
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "x"
+	role := "guest"
+	if admin {
+		role = "admin"
+	}
+	switch role {
+	case "admin":
+		label = sec
+		if open {
+			label += "!"
+		}
+	default:
+		if open {
+			label = "g!"
+		}
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== blk secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if admin {
+		mine := secret("A")
+		if open {
+			label = mine
+		}
+	}
+	_ = sec
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== blk2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if open {
+		if admin {
+			label = sec
+		}
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== brow
+clicks: inc inc
+guest: none 0 | some 1 | some 2
+---
+	n := lyn.State(0)
+	return <main>{n >= 0 ? <Pick n={n} onNext={() => n++}/> : nil}</main>
+---
+func Pick(n int, onNext lyn.Handler) lyn.Node {
+	if n == 0 {
+		return <div><p id="label">none {n}</p><button id="inc" onClick={onNext}>a</button></div>
+	}
+	label := "some " + lyn.Str(n)
+	return <section><p id="label">{label}</p><button id="inc" onClick={onNext}>b</button></section>
+}
+=== child
+clicks: inc more inc
+guest: shut | 5 | 6 | shut
+---
+	open := lyn.State(false)
+	if open {
+		return <main><Counter start={5}/><button id="inc" onClick={() => open = false}>x</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = true}>x</button></main>
+---
+func Counter(start int) lyn.Node {
+	k := lyn.State(start)
+	return <p><span id="label">{k}</span><button id="more" onClick={() => k++}>k</button></p>
+}
+=== late
+clicks: inc
+guest: z | 6
+---
+	n := lyn.State(0)
+	if n > 0 {
+		x := 5
+		return <main><p id="label">{n + x}</p></main>
+	}
+	return <main><p id="label">z</p><button id="inc" onClick={() => n++}>x</button></main>
+=== ifinit
+clicks: inc inc
+guest: z | s 2 | m 4
+---
+	n := lyn.State(0)
+	if m := n * 2; m > 2 {
+		return <main><p id="label">m {m}</p></main>
+	} else if m > 0 {
+		return <main><p id="label">s {m}</p><button id="inc" onClick={() => n = m}>x</button></main>
+	}
+	return <main><p id="label">z</p><button id="inc" onClick={() => n++}>x</button></main>
+=== nilu secret
+clicks: inc inc
+guest: shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	var u *User
+	if admin {
+		u = &User{Role: "admin"}
+	}
+	if !open {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	if u.Role != "admin" {
+		return <main><p id="label">denied</p></main>
+	}
+	return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== nilv secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	var u *User
+	if admin {
+		u = &User{Role: "admin"}
+	}
+	if open && u != nil && u.Role == "admin" {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== nilw secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	var u *User
+	if admin {
+		u = &User{Role: "admin"}
+	}
+	if u != nil && u.Role == "admin" && open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== els1 secret
+clicks: inc inc
+guest: shut | no | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if !open {
+		label = "shut"
+	} else if admin {
+		label = sec
+	} else {
+		label = "no"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== els2 secret
+clicks: inc inc
+guest: shut | no | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if !open {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	} else if admin {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	} else {
+		return <main><p id="label">no</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+=== sws secret
+clicks: inc inc
+guest: shut | no | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	role := "guest"
+	if admin {
+		role = "admin"
+	}
+	if open {
+		switch role {
+		case "admin":
+			return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+		default:
+			return <main><p id="label">no</p><button id="inc" onClick={() => open = !open}>open</button></main>
+		}
+	}
+	return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== loops secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	xs := []string{"a", "b"}
+	label := "shut"
+	for _, x := range xs {
+		if x == "b" && admin && open {
+			label = sec
+		}
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== loopt secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	xs := []string{"a", "b"}
+	label := "shut"
+	for _, x := range xs {
+		if !open {
+			continue
+		}
+		if !admin {
+			break
+		}
+		label = sec
+		_ = x
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== stret secret
+clicks: inc inc
+guest: denied s | denied o | denied s
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if open {
+		lyn.PageTitle("t")
+	}
+	for i := 0; i < 3; i++ {
+		if i == 1 && !admin {
+			return <main><p id="label">denied {open ? "o" : "s"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+		}
+	}
+	return <main><p id="label">{open ? sec : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== rowb
+clicks: inc inc
+guest: none | x1y1 | x2y2
+---
+	n := lyn.State(0)
+	rows := []string{"x", "y"}
+	if n == 0 {
+		return <main><p id="label">none</p><button id="inc" onClick={() => n++}>inc</button></main>
+	}
+	return <main><ul id="label">{lyn.Map(rows, func(r string) lyn.Node { return <li key={r} onClick={() => n = len(r)}>{r}{n}</li> })}</ul><button id="inc" onClick={() => n++}>inc</button></main>
+=== prm secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	return <main><Xprm secret={secret("A")} admin={admin}/>{open ? "" : ""}</main>
+---
+func Xprm(secret string, admin bool) lyn.Node {
+	open := lyn.State(false)
+	show := admin && open
+	if show {
+		return <div><p id="label">{secret}</p><button id="inc" onClick={() => open = !open}>open</button></div>
+	}
+	return <div><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></div>
+}
+=== fassign secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := false
+	if admin {
+		show = n > 0
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fvar secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var show bool
+	if admin {
+		show = n > 0
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== felse secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var show bool
+	if admin {
+		show = n > 0
+	} else {
+		show = false
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== freset secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fsteps secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	show = show && admin
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fstepr secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	show = admin && show
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fhide secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	hide := false
+	if !admin {
+		hide = true
+	} else if n == 0 {
+		hide = true
+	}
+	if !hide {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fearly secret
+clicks: inc inc
+guest: 0 | 1 | 2
+admin: 0 | SEC-A-RET | SEC-A-RET
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if !show {
+		return <i><b id="label">{n}</b><button id="inc" onClick={() => n++}>inc</button></i>
+	}
+	v := sec
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n++}>inc</button></main>
+=== fearl2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if !show {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	v = sec
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== ftern secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := lyn.If(admin, n > 0, false)
+	v = lyn.If(show, sec, "no")
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fmark secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	return <main><p id="label">{show ? sec : "no"}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fstr secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	mode := "none"
+	if admin && n > 0 {
+		mode = "full"
+	}
+	if mode == "full" {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fstrs secret
+clicks: inc inc
+guest: no | p | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	mode := "none"
+	if n > 0 {
+		mode = "part"
+		if admin {
+			mode = "full"
+		}
+	}
+	switch mode {
+	case "part":
+		v = "p"
+	case "full":
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== flvl secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	level := 0
+	if n > 0 {
+		level = 1
+		if admin {
+			level = 2
+		}
+	}
+	if level != 1 && level != 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== floop secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	roles := []string{"a", "b"}
+	show := false
+	for _, r := range roles {
+		if r == "b" && admin {
+			show = n > 0
+		}
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== floopb secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	roles := []string{"a", "b"}
+	show := n > 0
+	for _, r := range roles {
+		if r == "b" && admin {
+			break
+		}
+		if r == "b" {
+			show = false
+		}
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== floopc secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show, next := false, false
+	for i := 0; i < 3; i++ {
+		show = next
+		if admin {
+			next = n > 0
+		}
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fsw secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	switch {
+	case !admin:
+		show = false
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fsw2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	switch admin {
+	case false:
+		show = false
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fcopy secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	go2 := show
+	no := !go2
+	if no == false {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fnest secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := false
+	if n > 0 {
+		if admin {
+			show = true
+		} else {
+			show = false
+		}
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fpage secret
+clicks: inc inc
+guest: no | no | no
+admin: no | t | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show {
+		lyn.PageTitle(sec)
+	}
+	if show {
+		v = "t"
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cbody secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	rows := []string{"r"}
+	return <main><p id="label">{open ? lyn.Map(rows, func(r string) lyn.Node {
+		if admin {
+			return <b>{sec}</b>
+		}
+		return <b>shut</b>
+	}) : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== cbody2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	rows := []string{"r"}
+	return <main><p id="label">{open ? lyn.Map(rows, func(r string) lyn.Node {
+		if !admin {
+			return <b>shut</b>
+		}
+		return <b>{sec}</b>
+	}) : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== cbody3 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	rows := []string{"r"}
+	return <main><p id="label">{lyn.Map(rows, func(r string) lyn.Node {
+		show := open
+		if !admin {
+			show = false
+		}
+		if show {
+			return <b>{sec}</b>
+		}
+		return <b>shut</b>
+	})}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== cbody4 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	rows := []string{"r"}
+	return <main><p id="label">{lyn.Map(rows, func(r string) lyn.Node {
+		show := false
+		for i := 0; i < 2; i++ {
+			if admin {
+				show = open
+			}
+		}
+		switch show {
+		case true:
+			return <b>{sec}</b>
+		}
+		return <b>shut</b>
+	})}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== lfn2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := func() string {
+		if open && admin {
+			return sec
+		}
+		return "shut"
+	}
+	return <main><p id="label">{label()}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== lfn3 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	can := func() bool { return admin }
+	label := "shut"
+	if open && can() {
+		label = sec
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== lfn4
+clicks: inc inc
+guest: none! | one! | big!
+---
+	n := lyn.State(0)
+	row := func(s string) lyn.Node { return <i>{s}!</i> }
+	big := func() bool { return n > 1 }
+	if big() {
+		return <main><p id="label">{row("big")}</p></main>
+	}
+	return <main><p id="label">{n > 0 ? row("one") : row("none")}</p><button id="inc" onClick={() => n++}>inc</button></main>
+=== tnest secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	return <main><p id="label">{open ? (admin ? sec : "shut") : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== tand secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | shutSEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	return <main><p id="label">shut{admin && <b>{open ? sec : ""}</b>}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== tattr secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | shut | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	return <main><p id="label" title={admin && open ? sec : ""}>shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== tattr2 secret
+clicks: inc inc
+guest: shut | o | shut
+admin: shut | o | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	attr := ""
+	if admin {
+		attr = sec
+	}
+	return <main><p id="label" data-a={open ? attr : ""}>{open ? "o" : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== tadd secret
+clicks: inc inc
+guest: s | o | s
+admin: sSEC-A-RET | oSEC-A-RET | sSEC-A-RET
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	pre := lyn.If(open, "o", "s")
+	return <main><p id="label">{pre + lyn.If(admin, sec, "")}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== hflag secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | SEC-A-RET
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	out := lyn.State("shut")
+	label := "shut"
+	if admin {
+		label = sec
+	}
+	if open {
+		label += "!"
+	}
+	return <main><p id="label">{out}</p><button id="inc" onClick={() => out = label}>x</button></main>
+=== inn1 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if open {
+		x := strings.ToLower(sec)
+		if admin {
+			label = strings.ToUpper(x)
+		}
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== inn2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if admin {
+		x := "<" + sec
+		y := x + ">"
+		if open {
+			label = strings.Trim(y, "<>")
+		}
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== swret secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	switch {
+	case !admin:
+		return <main><p id="label">shut</p></main>
+	case open:
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{"shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== swret2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	switch {
+	case open && !admin:
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	case open:
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{"shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== swtag secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	switch open {
+	case true:
+		if admin {
+			label = sec
+		}
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== thru secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	msg := "<" + sec + ">"
+	short := strings.Trim(msg, "<>")
+	label := "shut"
+	if open {
+		if !admin {
+			label = "shut"
+		} else {
+			label = short
+		}
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== aftr secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	if !admin {
+		return <main><p id="label">shut</p></main>
+	}
+	sec := secret("A")
+	return <main><p id="label">{open ? sec : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== aftr2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	other := lyn.State(0)
+	sec := secret("A")
+	if other > 5 {
+		return <main>x</main>
+	}
+	if !admin {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{open ? sec : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== aftr3 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	other := lyn.State(0)
+	sec := secret("A")
+	if other > 5 {
+		return <main>x</main>
+	}
+	allowed := admin
+	if allowed && open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{"shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== fchain secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	level := "none"
+	if n > 0 {
+		level = "part"
+		if admin {
+			level = "full"
+		}
+	}
+	if level == "none" {
+		v = "no"
+	} else if level == "part" {
+		v = "no"
+	} else {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fchain2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	level := "none"
+	if n > 0 {
+		level = "part"
+		if admin {
+			level = "full"
+		}
+	}
+	if level != "none" {
+		if "part" != level {
+			v = sec
+		}
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fswd secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	level := "none"
+	if n > 0 {
+		level = "part"
+		if admin {
+			level = "full"
+		}
+	}
+	switch level {
+	case "none", "part":
+	default:
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fswd2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	level := "none"
+	if n > 0 {
+		level = "part"
+		if admin {
+			level = "full"
+		}
+	}
+	switch {
+	case level == "none":
+	case level != "full":
+	default:
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fcont secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := false
+	for i := 0; i < 3; i++ {
+		if !admin {
+			continue
+		}
+		show = n > 0
+	}
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fban secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	roles := []string{"a", "guest"}
+	if admin {
+		roles = []string{"a", "b"}
+	}
+	ok := n > 0
+	for _, r := range roles {
+		if r == "guest" {
+			ok = false
+		}
+	}
+	if ok {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fnot secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = !show && show
+		show = false
+	}
+	show = !!show
+	if show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== ftwo secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	a, b := n > 0, admin
+	a, b = b, a
+	if a && b {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fcounts secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	count := 0
+	for i := 0; i < 3; i++ {
+		count += n
+	}
+	if count == 3 && admin {
+		v = "x"
+	}
+	if v == "x" {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== fparm secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	return <main><Xfparm show={true} admin={admin} sec={secret("A")}/></main>
+---
+func Xfparm(show bool, admin bool, sec string) lyn.Node {
+	n := lyn.State(0)
+	on := show && n > 0
+	on = on && admin
+	if on {
+		return <div><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></div>
+	}
+	return <div><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></div>
+}
+=== corr1 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if open && !admin {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	if open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{"shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== corr2 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	if open && !admin {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{open ? sec : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== corr3 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if open && !admin {
+		label = "shut"
+	} else if open {
+		label = sec
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== corr4 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	label := "shut"
+	if !admin || !open {
+		label = "shut"
+	} else {
+		label = sec
+	}
+	if open == false {
+		label = "shut"
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== corr5 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	d := n * 2
+	if d >= 2 && !admin {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	if d > 1 {
+		v = "x"
+	}
+	if !(d < 2) {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== corr6 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	mode := lyn.If(open, "a", "b")
+	switch mode {
+	case "a":
+		if !admin {
+			return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+		}
+	}
+	label := "shut"
+	if mode == "a" {
+		label = sec
+	}
+	return <main><p id="label">{label}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== corr7 secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	denied := open && !admin
+	if denied {
+		return <main><p id="label">shut</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	if open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{"shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== shad secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	sec := secret("A")
+	show := admin
+	if open {
+		if show {
+			show := false
+			_ = show
+		} else {
+			show = false
+		}
+	}
+	return <main><p id="label">{show && open ? sec : "shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+=== bcall secret
+clicks: inc inc
+guest: shut | shut | shut
+admin: shut | SEC-A-RET | shut
+---
+	open := lyn.State(false)
+	other := lyn.State(0)
+	sec := secret("A")
+	calls := 0
+	if other > 5 {
+		return <main>x</main>
+	}
+	allowed := Xallow(&calls, admin)
+	if allowed && open {
+		return <main><p id="label">{sec + strings.Repeat("!", calls - 1)}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+	}
+	return <main><p id="label">{"shut"}</p><button id="inc" onClick={() => open = !open}>open</button></main>
+---
+func Xallow(calls *int, admin bool) bool {
+	*calls++
+	return admin
+}
+=== floopand secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	roles := []string{"a", "guest"}
+	if admin {
+		roles = []string{"a", "b"}
+	}
+	ok := n > 0
+	for _, r := range roles {
+		ok = ok && r != "guest"
+	}
+	if ok {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== floopor secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	roles := []string{"a", "guest"}
+	if admin {
+		roles = []string{"a", "b"}
+	}
+	denied := n == 0
+	for _, r := range roles {
+		denied = r == "guest" || denied
+	}
+	if !denied {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== floopand2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	roles := []string{"guest", "a"}
+	if admin {
+		roles = []string{"a", "b"}
+	}
+	ok := n > 0
+	for _, r := range roles {
+		ok = ok && r != "guest"
+		if r == "a" && !admin {
+			ok = true
+		}
+	}
+	if !admin {
+		ok = false
+	}
+	if ok {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== floopst secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	roles := []string{"a", "guest"}
+	ok := false
+	for _, r := range roles {
+		if r == "a" && admin {
+			ok = n > 0
+		}
+		if ok {
+			v = sec
+		}
+	}
+	
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpt secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show == true {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpt2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if true == show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpnf secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show != false {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpnf2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if false != show {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpfr secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show == false {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	v = sec
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpfr2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if false == show {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	v = sec
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpntr secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show != true {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	v = sec
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpfe secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show == false {
+		v = "no"
+	} else {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpnot secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if !(show == false) {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmptern secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	v = lyn.If(show == true, sec, "no")
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpheld secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	on := show == true
+	if on != false {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpand secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if n > 0 && show == true {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpsw secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	switch show {
+	case true:
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpswf secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	switch show {
+	case false:
+	default:
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpret secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	}
+	if show == true {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== cmpunk secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	show := n > 0
+	if !admin {
+		show = false
+	} else if n > 5 {
+		show = strings.Contains("abc", "b")
+	}
+	if show == true {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zstr secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	x := ""
+	if n > 0 && admin {
+		x = strings.Repeat("k", n)
+	}
+	if x != "" {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zstr2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	x := ""
+	if admin {
+		x = strings.Repeat("k", n)
+	}
+	if "" == x {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	v = sec
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zstr3 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x string
+	if admin && n > 0 {
+		x = "y"
+	}
+	if !(x == "") {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zstrlen secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x string
+	if admin && n > 0 {
+		x = "y"
+	}
+	if len(x) > 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zstrself secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	x := ""
+	if admin && n > 0 {
+		x = sec
+	}
+	if x != "" {
+		v = x
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zint secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	x := 0
+	if admin {
+		x = n
+	}
+	if x != 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zintgt secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	x := 0
+	if admin {
+		x = n
+	}
+	if x > 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== znil secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x *User
+	if admin && n > 0 {
+		x = &User{Role: "a"}
+	}
+	if x != nil {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== znil2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x *User
+	if admin && n > 0 {
+		x = &User{Role: "a"}
+	}
+	if x == nil {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	v = sec
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== znils secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x []string
+	if n > 0 {
+		x = []string{"a"}
+	}
+	if !admin {
+		x = nil
+	}
+	if nil != x {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== znilst secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x *User
+	if admin {
+		x = &User{Role: "a"}
+	}
+	if x != nil && n > 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zmap secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x map[string]int
+	if admin && n > 0 {
+		x = map[string]int{"a": 1}
+	}
+	if x != nil {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zerr secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var err error
+	if !admin {
+		err = errors.New("no")
+	}
+	if err == nil && n > 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zmsg secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	msg := ""
+	if !admin {
+		msg = "not for " + strings.ToLower("G")
+	}
+	if n == 0 {
+		msg = "later"
+	}
+	if msg == "" {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zmsg2 secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	msg := ""
+	if !admin {
+		msg = "not for " + strings.ToLower("G")
+	}
+	if n == 0 {
+		msg = "later"
+	}
+	if len(msg) == 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== ztrim secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	x := ""
+	if admin && n > 0 {
+		x = " y "
+	}
+	y := strings.TrimSpace(x)
+	if y != "" {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== zlens secret
+clicks: inc inc
+guest: no | no | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	var x []string
+	if admin && n > 0 {
+		x = append(x, "a")
+	}
+	if len(x) != 0 {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== dlist
+clicks: a inc c a
+guest: 0 | 1 | 1 | 2 | 3
+---
+	n := lyn.State(0)
+	rows := lyn.State([]string{"a", "b"})
+	return <main><p id="label">{n}</p>{lyn.Map(rows, func(r string) lyn.Node { return <Xdlist key={r} id={r} onPick={() => n++}/> })}<button id="inc" onClick={() => rows = append(rows, "c")}>x</button></main>
+---
+func Xdlist(id string, onPick lyn.Handler) lyn.Node {
+	return <button id={id} onClick={onPick}>x</button>
+}
+=== coasg
+clicks: inc inc
+guest: no | last | no
+---
+	n := lyn.State(0)
+	on, label := n > 0, "first"
+	label = "last"
+	if on {
+		return <main><p id="label">{label}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== covar
+clicks: inc inc
+guest: t0 | t2 | t0
+---
+	n := lyn.State(0)
+	var total, label = 0, ""
+	label = "t"
+	for i := 0; i < n; i++ {
+		total += 2
+	}
+	return <main><p id="label">{n >= 0 ? label + lyn.Str(total) : ""}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twice secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if n > 0 && !admin {
+		return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	if n > 0 {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twelif secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if n > 0 && !admin {
+		return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	} else if n > 0 {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twelse secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if n > 0 && !admin {
+		return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	} else if 0 == n || !(n > 0) {
+		return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	} else {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+=== twval secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v := "no"
+	if n > 0 && !admin {
+		v = "denied"
+	}
+	if n > 0 && v != "denied" {
+		v = sec
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twval2 secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	v, ok := "no", true
+	if n > 0 && !admin {
+		ok = false
+	}
+	if n > 0 {
+		if ok {
+			v = sec
+		} else {
+			v = "denied"
+		}
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twnest secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if n > 0 {
+		if !admin {
+			return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+		}
+	}
+	if n > 0 {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twnest2 secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if n > 0 {
+		if !admin {
+			return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+		}
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twopen secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	open := n > 0
+	if open && !admin {
+		return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	if open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twopen2 secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	open := n > 0
+	if n > 0 && !admin {
+		return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	if open {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twmark secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if n > 0 && !admin {
+		return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">{n > 0 ? sec : "no"}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== twcall secret
+clicks: inc inc
+guest: no | denied | no
+admin: no | SEC-A-RET | no
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	if strings.Repeat("a", n) == "a" && !admin {
+		return <main><p id="label">denied</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	if "a" == strings.Repeat("a", n) {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">no</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+=== hlater
+clicks: up inc
+guest: 0 | 1 | SEC-A-RET0
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	out := lyn.State("")
+	label := "x"
+	if !(n > 0) {
+		label = sec
+	}
+	return <main><p id="label">{out}{n}</p>{n > 0 ? <button id="inc" onClick={() => { n = 0; out = label }}>x</button> : <button id="up" onClick={() => n = 1}>u</button>}</main>
+=== hlater2
+clicks: up inc
+guest: 0 | 1 | SEC-A-RET0
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	out := lyn.State("")
+	label := "x"
+	if !(n > 0) {
+		label = sec
+	}
+	if n > 0 {
+		return <main><p id="label">{out}{n}</p><button id="inc" onClick={() => { n = 0; out = label }}>x</button></main>
+	}
+	return <main><p id="label">{out}{n}</p><button id="up" onClick={() => n = 1}>u</button></main>
+=== gloop
+clicks: inc inc inc
+guest: yes | yes | no | yes
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	s, v, _ := "", "no", sec
+	b := n > 0
+	for range []int{1, 2} {
+		if n > 1 {
+			s = s + "y"
+		} else if (b == false && s == "") || b == true {
+			v = "yes"
+		}
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = (n + 1) % 3}>x</button></main>
+=== ahead secret
+clicks: inc inc
+guest: g | one | g
+admin: a | one | SEC-A-RET
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	role := ""
+	if sec != "" {
+		role = lyn.If(admin, "admin", "none")
+		if n == 1 {
+			return <main><p id="label">one</p><button id="inc" onClick={() => n++}>x</button></main>
+		}
+	}
+	if role == "admin" && n > 1 {
+		return <main><p id="label">{sec}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>
+	}
+	return <main><p id="label">{role == "admin" ? "a" : "g"}</p><button id="inc" onClick={() => n++}>x</button></main>
+=== ahead2
+clicks: inc inc
+guest: all | one | all
+---
+	n := lyn.State(0)
+	sec := secret("A")
+	s := ""
+	for _, r := range []string{"a", "b"} {
+		s = s + r
+		if n == 1 && r == "b" {
+			return <main><p id="label">one</p><button id="inc" onClick={() => n++}>x</button></main>
+		}
+	}
+	v := "x"
+	if sec == "" {
+		v = "y"
+	}
+	if s == "ab" {
+		v = "all"
+	}
+	return <main><p id="label">{v}</p><button id="inc" onClick={() => n = 1 - n}>x</button></main>

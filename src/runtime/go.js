@@ -482,6 +482,20 @@
       return n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '�';
     },
 
+    // Children of an element that stand next to each other, with the texts among them joined: the server's HTML has one
+    // text node for them, which the first render adopts
+    texts(...parts) {
+      const out = [];
+      let text = false;
+      for (const p of parts) {
+        if (p === null || p === undefined || typeof p === 'boolean') continue;
+        const scalar = typeof p !== 'object';
+        if (scalar && text) out[out.length - 1] += go.strval(p);
+        else out.push(scalar ? go.strval(p) : p);
+        text = scalar;
+      }
+      return out;
+    },
     // --- fmt
     fmt_Sprintf(format, ...args) {
       let idx = 0;

@@ -160,7 +160,7 @@ func (h Handler) IsZero() bool { return h.IslandID == "" }
 
 // Attr returns the `data-pe-h` attribute attaching this forwarded handler to domEvent.
 func (h Handler) Attr(domEvent string) Attr {
-	if h.IslandID == "" {
+	if h.IslandID == "" || h.HandlerID < 0 {
 		return Attr{}
 	}
 	return Attr{
@@ -171,7 +171,7 @@ func (h Handler) Attr(domEvent string) Attr {
 
 // HandlerAttrString formats the `data-pe-h` HTML attribute string for a forwarded handler prop.
 func HandlerAttrString(h Handler, domEvent string) string {
-	if h.IslandID == "" {
+	if h.IslandID == "" || h.HandlerID < 0 {
 		return ""
 	}
 	return fmt.Sprintf(` data-pe-h="%s:%d:%s"`, EscapeAttr(h.IslandID), h.HandlerID, EscapeAttr(domEvent))

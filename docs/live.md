@@ -508,7 +508,7 @@ func Inbox() lyn.Node {
 	start := unreadFor(userID)
 	count := lyn.LiveChannel("user:"+userID, start)
 
-	// Early returns must come after every lyn.State / lyn.Live / lyn.LiveChannel line.
+	// Early returns must come after every lyn.State / lyn.Live / lyn.LiveChannel line (a compile error otherwise).
 	if userID == "" {
 		lyn.PageRedirect("/login")
 		return nil

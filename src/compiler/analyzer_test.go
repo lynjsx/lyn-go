@@ -188,9 +188,6 @@ func GoodComp() lyn.Node {
 			t.Errorf("expected %s in Derived, got %+v", name, comp.Derived)
 		}
 	}
-	if len(comp.DeriveStmts) == 0 {
-		t.Errorf("expected derive statements")
-	}
 	if _, ok := comp.Derived["dep2"]; !ok {
 		t.Errorf("expected dep2 (reading dependent acc once) in Derived, got %+v", comp.Derived)
 	}

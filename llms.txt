@@ -105,6 +105,11 @@ func Index() lyn.Node {
 - **WebSockets/SSE**: cross-origin pages must be listed in `Hub.AllowedOrigins` / `live.SetAllowedOrigins`.
 - **CLI**: `lyn new`, `make:*` and `ui:add` never overwrite existing files without `--force`.
 
+## Conditions in a component's body
+
+- `if`/`switch` on state in the body is reactive: values assigned in branches, `lyn.PageTitle`/`PageHead`/`PageRedirect` in them, and which `return` applies (`if open { return <a/> }; return <b/>`) are recomputed in the browser. Declare every `lyn.State` above the first `return`, and compute server-only values above the first `return` that depends on state.
+- The server decides conditions that read no state (`if isAdmin`, also as a part of `open && isAdmin`, or held in a local): values only the ruled-out branch reads are not sent to the browser. Text and code written in any branch is in the page's JavaScript, so never write a secret as a literal. See [Conditions: `if`](docs/components.md#conditions-if).
+
 ## Common Mistakes (Don'ts)
 
 - **Don't import `react`, call React hooks, or wrap state in `.Get()`/`.Set()`**: `.lyng` is plain Go importing `github.com/lynjsx/lyn-go/lyn`. `x := lyn.State(init)` returns a regular Go variable of type `T` — read `x` directly and assign `x = next` only inside event handlers (never mutate state during component render).

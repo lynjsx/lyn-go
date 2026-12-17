@@ -6,7 +6,7 @@ Read it after [USERGUIDE §3](../USERGUIDE.md#3-tiny-ui-examples-one-concept-at-
 
 Every snippet below is a complete file. Put pages in `ui/pages/`, shared components in `ui/components/`, and JSON endpoints in `ui/api/`. Imports of your own packages start with the module name from your `go.mod`; it is `app` here (as in an app made with `lyn new app`).
 
-**Contents:** [The rules](#the-rules) · [A full example](#a-full-example) · [What reaches the browser](#what-reaches-the-browser) · [Go functions the browser can't run](#go-functions-the-browser-cant-run) · [Conditions](#conditions) · [Lists and keys](#lists-and-keys) · [Components inside re-rendered markup](#components-inside-re-rendered-markup) · [Attribute values](#attribute-values) · [Trusted HTML](#trusted-html-html) · [onMount](#when-an-element-appears-onmount) · [Local handler functions](#local-handler-functions) · [Derived values](#derived-values) · [Passing state to child components](#passing-state-to-child-components) · [Children and optional props](#children-and-optional-props) · [Forms](#controlled-forms-text-select-checkbox-submit) · [List state patterns](#list-state-patterns-add-toggle-filter-remove) · [Tabs and stacked modals](#tabs-and-stacked-modals) · [Context](#context-state-shared-between-components) · [lyn.Call](#calling-apis-and-uploading-files-lyncall) · [Drag and drop](#drag-and-drop) · [Permission-gated UI](#permission-gated-ui-permission-isallowed--is_allowed-lynpermission) · [Pre-built components](#using-the-pre-built-components) · [Not available in Go yet](#not-available-in-go-yet)
+**Contents:** [The rules](#the-rules) · [A full example](#a-full-example) · [What reaches the browser](#what-reaches-the-browser) · [Go functions the browser can't run](#go-functions-the-browser-cant-run) · [Conditions](#conditions) · [Conditions: `if`](#conditions-if) · [Lists and keys](#lists-and-keys) · [Components inside re-rendered markup](#components-inside-re-rendered-markup) · [Attribute values](#attribute-values) · [Trusted HTML](#trusted-html-html) · [onMount](#when-an-element-appears-onmount) · [Local handler functions](#local-handler-functions) · [Derived values](#derived-values) · [Passing state to child components](#passing-state-to-child-components) · [Children and optional props](#children-and-optional-props) · [Forms](#controlled-forms-text-select-checkbox-submit) · [List state patterns](#list-state-patterns-add-toggle-filter-remove) · [Tabs and stacked modals](#tabs-and-stacked-modals) · [Context](#context-state-shared-between-components) · [lyn.Call](#calling-apis-and-uploading-files-lyncall) · [Drag and drop](#drag-and-drop) · [Permission-gated UI](#permission-gated-ui-permission-isallowed--is_allowed-lynpermission) · [Pre-built components](#using-the-pre-built-components) · [Not available in Go yet](#not-available-in-go-yet)
 
 ## The rules
 
@@ -102,7 +102,7 @@ Run `lyn list` to see which functions became server functions: here only `SaveNo
 An island needs some data in the browser to work. Lyn puts it in the page as JSON, in a `<script type="application/json" data-pe-state>` tag next to the island. Anyone who loads the page can read it with "View source". It holds:
 
 - the value of each `lyn.State`, `lyn.Context` and `lyn.Call` variable;
-- every local variable or parameter that browser code reads (event handlers, and markup that updates in the browser), such as `initial` above.
+- every local variable or parameter that browser code reads (event handlers, and markup that updates in the browser), such as `initial` above. What only a branch reads that the server ruled out is not sent ([Branches for some visitors only](#branches-for-some-visitors-only)).
 
 **The whole value is sent**, not only the fields the code uses. Fields tagged `json:"-"` are left out, because Lyn uses `encoding/json` rules.
 
@@ -225,7 +225,7 @@ Open `/stock`: it says "In stock". Type 5 in the box: after a short moment it sa
 
 ## Conditions
 
-Choose what to show with `cond ? a : b` inside the markup. Use `nil` to show nothing. Values you compute with `if` in the body are [derived values](glossary.md#derived-value): the browser recomputes them when the state they read changes.
+Choose what to show with `cond ? a : b` inside the markup, or with `if` in the body ([next section](#conditions-if)). Use `nil` to show nothing. Values you compute with `if` in the body are [derived values](glossary.md#derived-value): the browser recomputes them when the state they read changes.
 
 `ui/pages/inbox.lyng`:
 
@@ -285,10 +285,92 @@ The page shows "2 messages" and a list. Click "Invoice": the list is replaced by
 
 `lyn.If(cond, a, b)` does the same as `cond ? a : b` and also works inside Go expressions.
 
-**Common mistakes:**
+**Common mistake:** `? :` inside a Go literal. `class={[]string{"row", on ? "on" : ""}}` fails with "generated Go code syntax error ... illegal character U+003F '?'". Use `lyn.If(on, "on", "")` there.
 
-- **Two `return` statements that depend on state.** `if open >= 0 { return <article>...</article> }` followed by `return <section>...</section>` passes `lyn check`, but in the browser the island keeps showing the markup the server chose: clicking does nothing visible. Use one `return` and put the choice inside it with `? :`, as above.
-- **`? :` inside a Go literal.** `class={[]string{"row", on ? "on" : ""}}` fails with "generated Go code syntax error ... illegal character U+003F '?'". Use `lyn.If(on, "on", "")` there.
+## Conditions: `if`
+
+An `if` (or `switch`) that reads state works the way it reads. Values assigned in its branches update in the browser, and so does the markup the component returns from them. The inbox above, with two returns:
+
+```go
+func Inbox() lyn.Node {
+	messages := lyn.State(loadMessages())
+	open := lyn.State(-1) // -1 means "no message open"
+
+	label := "No messages"
+	if len(messages) > 9 {
+		label = "Lots of messages"
+	} else if len(messages) > 0 {
+		label = lyn.Str(len(messages)) + " messages"
+	}
+	lyn.PageTitle(label)
+
+	if open >= 0 {
+		lyn.PageTitle(messages[open].Subject)
+		return <article><button onClick={() => open = -1}>Back</button><p>{messages[open].Body}</p></article>
+	}
+	return (
+		<section>
+			<h2>{label}</h2>
+			<ul>
+				{lyn.MapIndexed(messages, func(i int, m Message) lyn.Node {
+					return <li key={m.ID} onClick={() => open = i}>{m.Subject}</li>
+				})}
+			</ul>
+		</section>
+	)
+}
+```
+
+When `open` changes, the browser renders the markup of the return that now applies; `return nil` shows nothing. `else if`, `if x := f(open); x > 0`, loops, `+=` and returns in the cases of a `switch` work too. `lyn.PageTitle`, `lyn.PageHead` and `lyn.PageRedirect` follow the same paths: after `if open >= 0 { return ... }`, a title applies only while that return doesn't. A component that the browser renders itself (in a `? :` or a list that depends on state) follows the same rules.
+
+### Branches for some visitors only
+
+The server decides a condition that reads no state. The browser gets the answer, and the page carries nothing that only the other branch reads:
+
+```go
+func Salaries(isAdmin bool) lyn.Node {
+	open := lyn.State(false)
+	if !isAdmin {
+		return <p onClick={() => open = !open}>{open ? "Ask your manager for access." : "Not for you"}</p>
+	}
+	rows := loadSalaries()
+	if open {
+		return <ul>{lyn.Map(rows, func(r Salary) lyn.Node { return <li key={r.Name}>{r.Name}: {r.Amount}</li> })}</ul>
+	}
+	return <button onClick={() => open = true}>Show salaries</button>
+}
+```
+
+A visitor who isn't an admin gets no `rows`. The same goes for:
+
+- values assigned in branches (`if isAdmin { label = secret }`), and calls of server functions there;
+- the part of a condition that reads no state (`if open && isAdmin`, in either order), in the body and in markup (`{open && isAdmin ? secret : ""}`);
+- a state condition asked twice: after `if open && !isAdmin { return denied }`, a later `if open` is only reached by an admin;
+- a local that holds the condition, set in one step (`show := open && isAdmin`) or in several (`show := open`, then `if !isAdmin { show = false }`), also when it is compared: `show == true`, `note != ""`, `user != nil`.
+
+The server decides conditions that read no state, and values of the branches it rules out aren't sent; the markup's own text and code in every branch is still in the page's JavaScript, so a secret doesn't belong in it as a literal.
+
+In these places the browser decides, so it gets every value they read:
+
+- a condition that a function works out from state (`if canSee(open, isAdmin)`), or one held in a struct field or a map. Put `if isAdmin` around it;
+- a local that a loop gives new values: the server knows that `if role == "guest" { ok = false }` and `ok = ok && role != "guest"` rule it out, and otherwise assumes it may be as it was before the loop;
+- event handlers: what a handler on the page reads is sent, whatever `if` is inside it;
+- the props of a component the browser renders.
+
+The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even when the page doesn't show that branch yet.
+
+### What can't be followed
+
+The browser runs these statements again when state changes. `lyn check` reports what it can't, with the line, when the browser needs the result:
+
+- Reading a local between two of its assignments, when the browser only has its last value: `"a" is read here and assigned again later`. Use a new variable for the later value.
+- A value only the server can compute, after a return that depends on state: `"rows" is computed after a return that depends on state, so the browser has to compute it, and it can't`. Move it above that return. (A condition is fine there: the server decides it.)
+- `lyn.State` and the other reactive declarations after a return.
+- Type switches, `select`, labels, `goto` and `fallthrough`.
+- `for i = range xs` over a variable declared before the loop, and `lyn.PageHead` in a loop.
+- A local changed through a function or a pointer (`set()`, `*p = 2`). Assign it directly.
+- Conditions so many and so tangled that the compiler can't tell which values a visitor may get. Split the component.
+- Markup the server made (`children`, a component written in plain Go) inside a return that depends on state.
 
 ## Lists and keys
 
@@ -367,7 +449,7 @@ func Chores() lyn.Node {
 The page shows "Dishes open" and "Laundry done". Click "Dishes" and its pill changes to "done".
 
 - **The server sends plain HTML** for the first render, and the browser takes it over without rendering it again.
-- **Keep row data in the list itself** (here `Done` in `Chore`) and write the row's handlers in the parent, on the row's own elements, as above. Today two things go wrong when a child component in a browser-rendered list owns part of the row (see [Not available in Go yet](#not-available-in-go-yet)): state declared inside the child (`lyn.State`) follows the row's position, not its `key`, and a `lyn.Handler` prop passed to the child can run twice per click.
+- **Keep row data in the list itself** (here `Done` in `Chore`) and write the row's handlers in the parent, on the row's own elements, as above. State declared inside a child component in a browser-rendered list (`lyn.State`) follows the row's position, not its `key` (see [Not available in Go yet](#not-available-in-go-yet)).
 - **The component must be a `.lyng` component of your project.** Otherwise `lyn check` says "`<X>` is re-rendered in the browser here, but it isn't a .lyng component of this project".
 
 ## Attribute values
@@ -1450,10 +1532,8 @@ See [ui-kit.md](ui-kit.md) for each component's props and examples.
 
 The PHP version of Lyn has a few things the Go version doesn't (yet). Until it does, use the workaround:
 
-- **Choosing between whole `return`s by state.** `if open { return <a /> }; return <b />` compiles, but the browser never switches. Use one `return` with `? :` inside ([Conditions](#conditions)).
 - **Sending only the fields browser code reads.** Go sends the whole value; exclude fields with `json:"-"` or pass a smaller struct ([What reaches the browser](#what-reaches-the-browser)).
 - **`key` on a component in a browser-rendered list.** The key is ignored for the component's own state, which then follows the row's position. Keep row data in the parent's list ([Components inside re-rendered markup](#components-inside-re-rendered-markup)).
-- **`lyn.Handler` props on components inside a browser-rendered list** can run twice per click. Write the handlers on the row's elements in the parent.
 - **Automatic `"true"`/`"false"` on `aria-*`, `spellcheck`, `draggable` and `contenteditable`.** Pass `lyn.Str(open)` ([Attribute values](#attribute-values)).
 - **Using the event in a local handler function**, browser globals in one, or calling a server function that takes `ctx` from one. Use an inline arrow handler ([Local handler functions](#local-handler-functions)).
 - **Clear errors for some mistakes.** A lowercase `onclick={...}` or a `? :` inside a Go literal is reported as "generated Go code syntax error" followed by generated code; look at the line of your `.lyng` file it names.
