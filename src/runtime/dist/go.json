@@ -40,6 +40,7 @@
   "conv": "conv(t,n){if(\"number\"==typeof t&&!Number.isFinite(t))return 0;const i={int8:8,uint8:8,byte:8,int16:16,uint16:16,int32:32,rune:32,uint32:32}[n]||64,e=\"boolean\"==typeof t?t?1n:0n:toBig(t);return fromBig(/^(uint|byte)/.test(n)?BigInt.asUintN(i,e):BigInt.asIntN(i,e))}",
   "intArg": "intArg:t=>\"string\"==typeof t&&/^[+-]?\\d+$/.test(t)?BigInt(t):t",
   "runeStr": "runeStr(r){const o=Number(toBig(r));return o>=0&&o<=1114111&&!(o>=55296&&o<=57343)?String.fromCodePoint(o):\"�\"}",
+  "texts": "texts(...o){const t=[];let e=!1;for(const n of o){if(null==n||\"boolean\"==typeof n)continue;const o=\"object\"!=typeof n;o&&e?t[t.length-1]+=go.strval(n):t.push(o?go.strval(n):n),e=o}return t}",
   "fmt_Sprintf": "fmt_Sprintf(e,...t){let r=0;const s=String(e).replace(/%([-+# 0]*)(\\d+)?(?:\\.(\\d*))?([vTtsdfFeEgGbxXoOqcU%])/g,(e,s,n,c,a)=>{if(\"%\"===a)return\"%\";if(r>=t.length)return\"%!\"+a+\"(MISSING)\";const i=t[r++],f={minus:s.includes(\"-\"),plus:s.includes(\"+\"),sharp:s.includes(\"#\"),space:s.includes(\" \"),zero:s.includes(\"0\")&&!s.includes(\"-\"),width:n?parseInt(n,10):0,prec:void 0!==c?parseInt(c||\"0\",10):void 0};switch(a){case\"s\":case\"v\":{if(\"v\"===a&&\"number\"==typeof i&&!Number.isInteger(i))return fmtFloat(i,\"g\",{...f,prec:void 0});if(\"v\"===a&&(\"bigint\"==typeof i||\"number\"==typeof i&&Math.abs(i)<1e21))return fmtInt(i,\"d\",{...f,prec:void 0});let e=fmtV(i);return\"s\"===a&&void 0!==f.prec&&(e=[...e].slice(0,f.prec).join(\"\")),fmtPad(e,f,!1)}case\"q\":return\"number\"==typeof i||\"bigint\"==typeof i?fmtInt(i,\"q\",f):fmtPad(quoteGo(null==i?\"\":String(i)),f,!1);case\"t\":return fmtPad(go.bool(i)?\"true\":\"false\",f,!1);case\"d\":case\"o\":case\"O\":case\"b\":case\"c\":case\"U\":return\"b\"!==a||\"number\"!=typeof i||Number.isInteger(i)?fmtInt(i,a,f):fmtPad(String(i),f,!1);case\"x\":case\"X\":if(\"string\"==typeof i){let e=utf8Bytes(i);void 0!==f.prec&&(e=e.slice(0,f.prec));const t=(f.sharp?\"x\"===a?\"0x\":\"0X\":\"\")+e.map(e=>hexByte(e,\"X\"===a)).join(\"\");return fmtPad(t,f,!1)}return fmtInt(i,a,f);case\"e\":case\"E\":case\"f\":case\"F\":case\"g\":case\"G\":return fmtFloat(i,a,f);case\"T\":return typeof i}return\"\"});return fixBytes(s)}",
   "fmt_Sprint": "fmt_Sprint(...t){let e=\"\";for(let r=0;r<t.length;r++)r>0&&\"string\"!=typeof t[r-1]&&\"string\"!=typeof t[r]&&(e+=\" \"),e+=fmtV(t[r]);return fixBytes(e)}",
   "strings_ToLower": "strings_ToLower:a=>caseMap(a,!1)",
@@ -202,6 +203,7 @@
   "runeStr": [
    "toBig"
   ],
+  "texts": [],
   "fmt_Sprintf": [
    "hexByte",
    "quoteGo",
