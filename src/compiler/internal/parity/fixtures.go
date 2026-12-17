@@ -8,9 +8,12 @@ package parity
 import (
 	"fmt"
 	"maps"
+	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -294,4 +297,173 @@ func PMapKeyEvaluatedOnce() []int {
 	m[next()]++
 	m[next()] = 9
 	return []int{calls, m["k"]}
+}
+
+// --- probes from the docs-only challenge (feedback/doc-challenge-2026-12-17.md, DC-01/02/04/07/13): many string,
+// float and integer operations over edge inputs
+
+func PStrProbe(strs []string) []string {
+	res := []string{}
+	for _, s := range strs {
+		out := []string{}
+		out = append(out, "len="+strconv.Itoa(len(s)))
+		out = append(out, "runes="+strconv.Itoa(utf8.RuneCountInString(s)))
+		out = append(out, "upper="+strings.ToUpper(s))
+		out = append(out, "lower="+strings.ToLower(s))
+		out = append(out, "fields="+strings.Join(strings.Fields(s), "|"))
+		out = append(out, "split="+strconv.Itoa(len(strings.Split(s, ","))))
+		out = append(out, "idx="+strconv.Itoa(strings.Index(s, "é"))+","+strconv.Itoa(strings.LastIndex(s, "a")))
+		out = append(out, "quote="+strconv.Quote(s))
+		offs := []string{}
+		for i, r := range s {
+			offs = append(offs, strconv.Itoa(i)+":"+strconv.Itoa(int(r)))
+		}
+		out = append(out, "range="+strings.Join(offs, ","))
+		if len(s) > 0 {
+			out = append(out, "b0="+strconv.Itoa(int(s[0])))
+		}
+		if len(s) >= 3 {
+			out = append(out, "s13="+strconv.Quote(s[1:3]))
+		}
+		out = append(out, "trim=["+strings.TrimSpace(s)+"]")
+		out = append(out, "fold="+strconv.FormatBool(strings.EqualFold(s, strings.ToUpper(s))))
+		out = append(out, "qe="+url.QueryEscape(s))
+		out = append(out, "pe="+url.PathEscape(s))
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			out = append(out, "atoi.err="+err.Error())
+		} else {
+			out = append(out, "atoi="+strconv.Itoa(n))
+		}
+		f, ferr := strconv.ParseFloat(s, 64)
+		if ferr != nil {
+			out = append(out, "pf.err="+ferr.Error())
+		} else {
+			out = append(out, "pf="+strconv.FormatFloat(f, 'g', -1, 64))
+		}
+		i64, ierr := strconv.ParseInt(s, 10, 64)
+		if ierr != nil {
+			out = append(out, "pi.err="+ierr.Error())
+		} else {
+			out = append(out, "pi="+strconv.FormatInt(i64+1, 10))
+		}
+		b, berr := strconv.ParseBool(s)
+		if berr == nil {
+			out = append(out, "pb="+strconv.FormatBool(b))
+		}
+		words := strings.Fields(s)
+		slices.Sort(words)
+		out = append(out, "sorted="+strings.Join(words, "|"))
+		out = append(out, "sprintf="+fmt.Sprintf("%q|%v|%-6s|%6s|%x", s, s, s, s, s))
+		out = append(out, "replace="+strings.ReplaceAll(s, "a", "<A>"))
+		out = append(out, "lt="+strconv.FormatBool(s < "é"))
+		res = append(res, strings.Join(out, " ¦ "))
+	}
+	return res
+}
+
+// PByteSlices rebuilds strings from one-byte slices, as a parser written with s[i:i+1] does (DC-01)
+func PByteSlices(strs []string) []string {
+	res := []string{}
+	for _, s := range strs {
+		rebuilt := ""
+		for i := 0; i < len(s); i++ {
+			rebuilt += s[i : i+1]
+		}
+		half := ""
+		if len(s) > 2 {
+			half = s[:len(s)/2] + "|" + s[len(s)/2:]
+		}
+		res = append(res, rebuilt, strconv.Itoa(len(rebuilt)), half, strconv.Quote(s[:len(s)/2]))
+	}
+	return res
+}
+
+func PNumProbe(nums []float64) []string {
+	res := []string{}
+	for _, x := range nums {
+		out := []string{}
+		out = append(out, "f2="+fmt.Sprintf("%.2f", x))
+		out = append(out, "f0="+fmt.Sprintf("%.0f", x))
+		out = append(out, "f3w="+fmt.Sprintf("%9.3f|%-9.1f|%+.1f|%09.2f", x, x, x, x))
+		out = append(out, "e="+fmt.Sprintf("%e", x))
+		out = append(out, "e2="+fmt.Sprintf("%.2e|%E", x, x))
+		out = append(out, "g="+fmt.Sprintf("%g", x))
+		out = append(out, "g3="+fmt.Sprintf("%.3g|%G", x, x))
+		out = append(out, "ff="+strconv.FormatFloat(x, 'f', -1, 64))
+		out = append(out, "f1="+strconv.FormatFloat(x, 'f', 1, 64))
+		out = append(out, "fe="+strconv.FormatFloat(x, 'e', 3, 64))
+		out = append(out, "fe1="+strconv.FormatFloat(x, 'e', -1, 64))
+		out = append(out, "fg="+strconv.FormatFloat(x, 'g', -1, 64))
+		out = append(out, "fg4="+strconv.FormatFloat(x, 'g', 4, 64))
+		out = append(out, "round="+strconv.FormatFloat(math.Round(x), 'f', -1, 64))
+		out = append(out, "floor="+strconv.FormatFloat(math.Floor(x), 'f', -1, 64))
+		out = append(out, "trunc="+strconv.FormatFloat(math.Trunc(x), 'f', -1, 64))
+		out = append(out, "fmtnum="+lyn.FormatNumber(x, 2))
+		out = append(out, "fmtnum0="+lyn.FormatNumber(x, 0))
+		res = append(res, strings.Join(out, " ¦ "))
+	}
+	return res
+}
+
+// PNonFinite: NaN and ±Inf can't travel as JSON, so the fixture makes them
+func PNonFinite() []string {
+	out := []string{}
+	for _, x := range []float64{math.Inf(1), math.Inf(-1), math.NaN()} {
+		out = append(out, fmt.Sprintf("%.2f|%e|%g|%v", x, x, x, x), strconv.FormatFloat(x, 'f', 2, 64), strconv.FormatFloat(x, 'g', -1, 64), lyn.FormatNumber(x, 2))
+	}
+	return out
+}
+
+func PIntProbe(ints []int) []string {
+	res := []string{}
+	for _, n := range ints {
+		out := []string{}
+		out = append(out, "div3="+strconv.Itoa(n/3))
+		out = append(out, "mod3="+strconv.Itoa(n%3))
+		out = append(out, "shl="+strconv.Itoa(n<<3))
+		out = append(out, "shr="+strconv.Itoa(n>>1))
+		out = append(out, "xor="+strconv.Itoa(n^0xff))
+		out = append(out, "andnot="+strconv.Itoa(n&^0xf))
+		var i8 int8 = int8(n)
+		out = append(out, "i8="+strconv.Itoa(int(i8)))
+		u32 := uint32(n)
+		out = append(out, "u32="+strconv.FormatInt(int64(u32), 10))
+		out = append(out, "u8="+strconv.Itoa(int(uint8(n)))+","+strconv.Itoa(int(int16(n))))
+		big := int64(n) * 1000003
+		out = append(out, "big="+strconv.FormatInt(big*big, 10))
+		out = append(out, "hex="+fmt.Sprintf("%x|%X|%o|%b|%08d|%+d|%d|%v", n, n, n, n, n, n, n, n))
+		out = append(out, "itoa="+strconv.FormatInt(int64(n), 36)+","+strconv.Itoa(n))
+		s := strconv.Itoa(n)
+		a, aerr := strconv.Atoi(s)
+		p, perr := strconv.ParseInt(s, 10, 64)
+		out = append(out, fmt.Sprint("atoi=", a, aerr == nil, " pi=", p, perr == nil))
+		res = append(res, strings.Join(out, " ¦ "))
+	}
+	return res
+}
+
+// PBigFloats: a whole float64 beyond 2^53 from the server stays a number in the browser (DC-03)
+func PBigFloats(xs []float64) []string {
+	out := []string{}
+	for _, x := range xs {
+		y := x + 0
+		z := x*2 + 1
+		out = append(out, strconv.FormatFloat(y, 'f', -1, 64), strconv.FormatFloat(z, 'e', -1, 64), strconv.FormatBool(x > 1e15), fmt.Sprintf("%.2f", x))
+	}
+	return out
+}
+
+// PSizedIntWrap: arithmetic and conversions on sized integer types wrap as in Go (DC-07)
+func PSizedIntWrap(n int) []int {
+	var a int8 = 127
+	a++
+	var b uint8 = 200
+	b += 100
+	var c int32 = 2147483647
+	c = c * 2
+	var d uint16 = 0
+	d--
+	u := uint32(n)
+	return []int{int(a), int(b), int(c), int(d), int(int8(n)), int(u), int(uint8(n + 1)), int(int16(n * 40000))}
 }

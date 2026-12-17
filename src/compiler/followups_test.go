@@ -395,11 +395,13 @@ func TestMapLocalInlinedIntoMarkup(t *testing.T) {
 	}
 }
 
-// Sized integer types (int32, uint8, ...) can't exceed 2^53, so they keep plain JS numbers.
+// Sized integer types (int32, uint8, ...) can't exceed 2^53, so they keep plain JS numbers, wrapped to their
+// width as in Go (DC-07).
 func TestSizedIntsStayNumbers(t *testing.T) {
 	a3MustJS(t, a3Handler(`var a int32 = 7
 		a /= 2
 		b := a / 2
 		a++
-		n = int(a + b)`), "a=__pe.go.idiv(a,2)", "let b=__pe.go.idiv(a,2)", "a++")
+		n = int(a + b)`), `a=__pe.go.conv(__pe.go.idiv(a,2),"int32")`, `let b=__pe.go.conv(__pe.go.idiv(a,2),"int32")`,
+		`a=__pe.go.conv(a+1,"int32")`, `__s.n=__pe.go.intval(__pe.go.conv((a+b),"int32"))`)
 }

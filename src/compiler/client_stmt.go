@@ -224,7 +224,9 @@ func (c *ClientCompileContext) emitStmt(st cNode) (string, error) {
 		}
 		return c.mark(n.Offset) + s, nil
 	default:
+		c.stmtCall, _ = st.(*cCall)
 		exprJS, err := c.emitNode(st, false)
+		c.stmtCall = nil
 		if err != nil {
 			return "", err
 		}
@@ -561,6 +563,13 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 			}
 			return fmt.Sprintf("__pe.go.i64(%q,%s,%s)", op, l, r), nil
 		}
+		if t := c.sizedInt(n.Op, n.Left, n.Right); t != "" {
+			inner := fmt.Sprintf("(%s %s %s)", l, n.Op, r)
+			if n.Op == "/" {
+				inner = fmt.Sprintf("__pe.go.idiv(%s,%s)", l, r)
+			}
+			return fmt.Sprintf("__pe.go.conv(%s,%q)", inner, t), nil
+		}
 		switch n.Op {
 		case "<", "<=", ">", ">=":
 			// Go orders strings by their bytes; JS's < by UTF-16 code units (which differs past U+FFFF)
@@ -574,6 +583,10 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		case "+":
 			return fmt.Sprintf("__pe.go.add(%s,%s)", l, r), nil
 		case "&&":
+			// {cond && <el>} renders <el> or nothing, as on the server (DesugarGoExpr), not a bool
+			if containsJSX(n.Right) {
+				return fmt.Sprintf("(__pe.go.bool(%s)?(%s):null)", l, r), nil
+			}
 			return fmt.Sprintf("(__pe.go.bool(%s)&&__pe.go.bool(%s))", l, r), nil
 		case "||":
 			return fmt.Sprintf("(__pe.go.bool(%s)||__pe.go.bool(%s))", l, r), nil
@@ -786,6 +799,13 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 			if op, ok := c.int64Op(n.Op[:1], n.Target, n.Value); ok {
 				return fmt.Sprintf("%s = __pe.go.i64(%q,%s,%s)", target, op, target, val), nil
 			}
+			if t := c.sizedInt(n.Op[:1], n.Target, n.Value); t != "" {
+				inner := fmt.Sprintf("(%s %s %s)", target, n.Op[:1], val)
+				if n.Op[0] == '/' {
+					inner = fmt.Sprintf("__pe.go.idiv(%s,%s)", target, val)
+				}
+				return fmt.Sprintf("%s = __pe.go.conv(%s,%q)", target, inner, t), nil
+			}
 		}
 		switch n.Op {
 		case "+=":
@@ -807,6 +827,9 @@ func (c *ClientCompileContext) emitNode(node cNode, isLValue bool) (string, erro
 		}
 		if op, ok := c.int64Op(n.Op[:1], n.Target, nil); ok {
 			return fmt.Sprintf("%s = __pe.go.i64(%q,%s,1)", target, op, target), nil
+		}
+		if t := c.sizedInt(n.Op[:1], n.Target, nil); t != "" {
+			return fmt.Sprintf("%s = __pe.go.conv(%s %s 1,%q)", target, target, n.Op[:1], t), nil
 		}
 		return target + n.Op, nil
 
@@ -992,6 +1015,9 @@ func (c *ClientCompileContext) emitFuncLit(n *cFunc, hints []string) (string, er
 	}
 	var body string
 	if n.Expr != nil {
+		if len(n.Results) == 0 {
+			sub.stmtCall, _ = n.Expr.(*cCall)
+		}
 		e, err := sub.emitNode(n.Expr, false)
 		if err != nil {
 			return "", err
@@ -1038,6 +1064,31 @@ func (c *ClientCompileContext) int64Op(op string, l, r cNode) (string, bool) {
 		return "cmp", true
 	}
 	return "", false
+}
+
+// sizedInt returns the sized integer type (int8 ... uint32) that the arithmetic l op r works in, so that the
+// result wraps at its width as in Go (int8(127)+1 is -128), or "" for other operations and types.
+func (c *ClientCompileContext) sizedInt(op string, l, r cNode) string {
+	switch op {
+	case "+", "-", "*", "/":
+	default:
+		return ""
+	}
+	lt := c.typeOf(l)
+	rt := lt
+	if r != nil {
+		rt = c.typeOf(r)
+	}
+	if !isIntType(lt) || !isIntType(rt) {
+		return ""
+	}
+	for _, t := range []string{lt, rt} {
+		switch t {
+		case "int8", "int16", "int32", "rune", "uint8", "byte", "uint16", "uint32":
+			return t
+		}
+	}
+	return ""
 }
 
 // bitwiseOps are Go's bitwise binary operators; browser code runs them through __pe.go.bit so

@@ -260,10 +260,10 @@ func TestClientEmitterCallsBuiltinsHelpersAndServerValue(t *testing.T) {
 		{`append(items, "x")`, `__pe.go.append(__p.items,"x")`},
 		{`min(1, 2)`, `__pe.go.min(1,2)`},
 		{`max(1, 2)`, `__pe.go.max(1,2)`},
-		{`delete(counts, "a")`, `__pe.go.del(__s.counts,"a")`},
 		{`int(count)`, `__pe.go.intval(__s.count)`},
 		{`float64(count)`, `__pe.go.floatval(__s.count)`},
-		{`string(count)`, `__pe.go.strval(__s.count)`},
+		{`string(count)`, `__pe.go.runeStr(__s.count)`}, // string of an int is a rune, as in Go
+		{`string(items[0])`, `__pe.go.strval(__p.items[0])`},
 		{`bool(count)`, `__pe.go.bool(__s.count)`},
 		{`navigate("/home")`, `window.__lyn.navigate("/home")`},
 		{`navigate("/home", lyn.WithReload(), lyn.WithReplace())`, `window.__lyn.navigate("/home",{reload:true,replace:true})`},
@@ -285,6 +285,14 @@ func TestClientEmitterCallsBuiltinsHelpersAndServerValue(t *testing.T) {
 		{`strings.ToUpper("hi")`, `__pe.go.strings_ToUpper("hi")`},
 		{`getFn()(1, 2)`, `(getFn())(1,2)`},
 		{`doubled`, `(__pe.go.i64("*",__s.count,2))`},
+	}
+
+	// delete has no result: a statement in a handler, a compile error as a value
+	if js, err := ctx.EmitHandler(`() => { delete(counts, "a") }`, 0); err != nil || !strings.Contains(js, `__pe.go.del(__s.counts,"a")`) {
+		t.Fatalf("delete statement: %q err=%v", js, err)
+	}
+	if _, err := ctx.EmitRenderExpr(`delete(counts, "a")`, 0); err == nil || !strings.Contains(err.Error(), "has no result") {
+		t.Fatalf("delete as a value must be a compile error, got %v", err)
 	}
 
 	for _, tc := range exprs {

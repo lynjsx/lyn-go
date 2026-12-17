@@ -425,7 +425,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
     v.el = node;
     if (v.tag === null) {
-      if (node.nodeValue !== v.text) node.nodeValue = v.text;
+      // Hydration keeps the server's text: the state is the server's, so a difference is only formatting the
+      // browser can't match (a later render that changes v.text writes it)
       return;
     }
     const attrs = v.attrs || {};
@@ -469,6 +470,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         const next = cur.nextSibling;
         const focus = focusPath(cur);
         const el = createIn(parent, v, mounts);
+        keepServerText(cur, el); // (a compiled template is built anew: it keeps the server's text, see adopt)
         parent.replaceChild(el, cur);
         unmount(cur);
         if (focus) refocus(el, focus);
@@ -693,6 +695,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
     const stay = moved ? increasing(newToOld) : null;
     let s = stay ? stay.length - 1 : -1;
+    const focus = moved ? focusState(parent) : null;
     for (let i = count - 1; i >= 0; i--) {
       const j = i + ns;
       const v = newCh[j];
@@ -703,7 +706,40 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         else parent.insertBefore(v.el, refAfter(j));
       }
     }
+    if (focus) restoreFocus(focus);
     return true;
+  }
+
+  /**
+   * The focused element in parent and its caret, before rows move: moving it with insertBefore blurs it in
+   * browsers (as keepingFocus in the PHP runtime's blocks.js).
+   */
+  function focusState(parent) {
+    if (typeof document === 'undefined') return null;
+    const el = document.activeElement;
+    if (!el || el === document.body || el === document.documentElement) return null;
+    if (typeof parent.contains !== 'function' || !parent.contains(el)) return null;
+    let sel = null;
+    try {
+      if (typeof el.selectionStart === 'number') sel = [el.selectionStart, el.selectionEnd, el.selectionDirection];
+    } catch (_) {
+      // (inputs without a caret throw)
+    }
+    return { el, sel };
+  }
+
+  /** Gives a moved row's element its focus (and caret) back, as a keyed row keeps its elements (DC-17). */
+  function restoreFocus(f) {
+    const el = f.el;
+    if (document.activeElement === el || !el.isConnected || typeof el.focus !== 'function') return;
+    el.focus({ preventScroll: true });
+    if (f.sel && typeof el.setSelectionRange === 'function') {
+      try {
+        el.setSelectionRange(f.sel[0], f.sel[1], f.sel[2] || undefined);
+      } catch (_) {
+        // (the element no longer takes a selection)
+      }
+    }
   }
 
   /** Positions of a longest increasing run of a (entries of -1 skipped): the rows that don't have to move. */
@@ -1183,12 +1219,29 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let focusRow = -1;
     let focus = null;
     // (the server writes rows next to each other: each node is a row)
-    for (let cur = slot.start.nextSibling, i = 0; cur !== slot.end && focusRow < 0; cur = cur.nextSibling, i++) {
-      if ((focus = focusPath(cur))) focusRow = i;
+    const serverRows = [];
+    for (let cur = slot.start.nextSibling, i = 0; cur !== slot.end; cur = cur.nextSibling, i++) {
+      serverRows.push(cur);
+      if (focusRow < 0 && (focus = focusPath(cur))) focusRow = i;
     }
     if (slot.start.nextSibling !== slot.end) clearBetween(parent, slot.start, slot.end, null);
     if (items.length > 0) fillNewList(parent, slot, tpl, items, list.keyFn, list.fillFn, mounts);
+    // Hydration keeps the server's text (see adopt): each new row takes the text of the server's row it replaces
+    if (slot.els) for (let i = 0; i < slot.els.length && i < serverRows.length; i++) keepServerText(serverRows[i], slot.els[i]);
     if (focus) refocus(slot.els[focusRow], focus); // (nothing to focus when the row is gone)
+  }
+
+  /** Copies the server's text into the same places of a row built in the browser, where both have the same shape. */
+  function keepServerText(server, built) {
+    if (!server || !built) return;
+    if (server.nodeType === 3 && built.nodeType === 3) {
+      if (server.nodeValue !== built.nodeValue) built.nodeValue = server.nodeValue;
+      return;
+    }
+    if (server.nodeType !== 1 || built.nodeType !== 1 || server.tagName !== built.tagName) return;
+    const a = server.childNodes, b = built.childNodes;
+    if (a.length !== b.length) return;
+    for (let i = 0; i < a.length; i++) keepServerText(a[i], b[i]);
   }
 
   function patchList(parent, slot, list, mounts) {
@@ -1487,6 +1540,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
 
     const stay = moved ? increasing(newToOld) : null;
     let si = stay ? stay.length - 1 : -1;
+    const focus = moved ? focusState(parent) : null;
     for (let i = count - 1; i >= 0; i--) {
       const j = i + s;
       const ref = j + 1 < newLen ? newEls[j + 1] : stop;
@@ -1501,6 +1555,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         else parent.insertBefore(newEls[j], ref);
       }
     }
+    if (focus) restoreFocus(focus);
   }
 
   /**

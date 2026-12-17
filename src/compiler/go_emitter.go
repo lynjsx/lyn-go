@@ -179,6 +179,7 @@ func (e *goFileEmitter) emit() (string, error) {
 
 		// Plain Go declaration (type, const, var, plain/server function), with line markers in front of
 		// the declaration and each statement so the generated Go reports `.lyng` lines.
+		e.checkPageOnlyCalls(decl)
 		declStart := fset.Position(decl.Pos()).Offset
 		marks := e.unit.stmtMarkerOffsets(decl, nil)
 		marks[declStart] = e.unit.lyngLine(declStart)
@@ -537,15 +538,23 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 		}
 	}
 
-	// Compile any Go helper functions referenced by reactive markup into __pe.fn.*
-	for _, safeName := range sortedKeys(st.client.HelperFuncs) {
-		fn := st.client.HelperFuncs[safeName]
-		helperJS, err := st.client.EmitHelperFunc(fn)
-		if err != nil {
-			return "", browserUseError(err, fn.Unit, e.unit, fn.Offset,
-				fmt.Sprintf("function %s is called from reactive markup of %s, so it must also run in the browser", fn.Name, comp.Name))
+	// Compile any Go helper functions referenced by reactive markup or handlers into __pe.fn.* (a helper may call
+	// further helpers, so iterate until no new ones appear)
+	for progressed := true; progressed; {
+		progressed = false
+		for _, safeName := range sortedKeys(st.client.HelperFuncs) {
+			if _, done := st.bindings.Helpers[safeName]; done {
+				continue
+			}
+			progressed = true
+			fn := st.client.HelperFuncs[safeName]
+			helperJS, err := st.client.EmitHelperFunc(fn)
+			if err != nil {
+				return "", browserUseError(err, fn.Unit, e.unit, fn.Offset,
+					fmt.Sprintf("function %s is called from browser code of %s, so it must also run in the browser", fn.Name, comp.Name))
+			}
+			st.bindings.Helpers[safeName] = helperJS
 		}
-		st.bindings.Helpers[safeName] = helperJS
 	}
 
 	if st.isIsland {
@@ -1353,6 +1362,48 @@ func (st *compEmitState) allocElID(el *JsxElementNode) int {
 	return id
 }
 
+// pageOnlyCalls read the request of the page being rendered: the compiler gives them that request in a component's
+// body. Anywhere else (an endpoint, a server function, a helper) they could only return their default.
+var pageOnlyCalls = map[string]string{
+	"Query": "lyn.Request(ctx).URL.Query().Get(name)", "QueryInt": "strconv.Atoi(lyn.Request(ctx).URL.Query().Get(name))",
+	"QueryBool": "lyn.Request(ctx).URL.Query().Get(name)", "PageCookie": "lyn.Request(ctx).Cookie(name)",
+	"PagePath": "lyn.Request(ctx).URL.Path", "PageContext": "the ctx parameter",
+}
+
+// checkPageOnlyCalls reports a page-only call (lyn.Query, ...) outside a component's body (DC-21), which would
+// silently return its default.
+func (e *goFileEmitter) checkPageOnlyCalls(decl ast.Decl) {
+	fd, ok := decl.(*ast.FuncDecl)
+	if !ok || fd.Body == nil {
+		return
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		id, ok := sel.X.(*ast.Ident)
+		if !ok || id.Obj != nil {
+			return true
+		}
+		if path, imported := e.unit.Imports[id.Name]; imported && path != "github.com/lynjsx/lyn-go/lyn" || !imported && id.Name != "lyn" {
+			return true
+		}
+		use, pageOnly := pageOnlyCalls[sel.Sel.Name]
+		if !pageOnly {
+			return true
+		}
+		off := e.unit.Fset.Position(sel.Pos()).Offset
+		if e.unit.Extracted != nil {
+			off = e.unit.Extracted.MapOffset(off)
+		}
+		e.res.Errors = append(e.res.Errors, NewError(e.unit.File, e.unit.Original, off,
+			fmt.Sprintf("lyn.%s only works in the body of a component (it reads the page's request); %s is not a component, so it would always return the default", sel.Sel.Name, fd.Name.Name),
+			"In a //lyn:route GET endpoint, declare the query value as a parameter (`tag string` reads ?tag=); in an endpoint or server function you can also take ctx context.Context and use "+use+"; in a helper, pass the value from the page."))
+		return true
+	})
+}
+
 var (
 	reStateAssign    = regexp.MustCompile(`(\b[A-Za-z_]\w*)\s*:=\s*(?:lyn\.State(?:\[[^\]]+\])?|state|useState)\s*\(`)
 	reContextAssign  = regexp.MustCompile(`(\b[A-Za-z_]\w*)\s*:=\s*(?:lyn\.Context(?:\[[^\]]+\])?|context)\s*\(`)
@@ -1393,6 +1444,12 @@ func rewriteComponentBody(body string, comp *ComponentInfo, st *compEmitState) s
 		sort.Strings(lhs)
 		for _, lh := range lhs {
 			suffixGuard.WriteString(fmt.Sprintf("\t_ = %s\n", lh))
+		}
+	}
+	// Derived locals the browser recomputes may be read only by handlers (DC-15): Go must not call them unused
+	for _, d := range comp.DerivedOrder {
+		if d != "_" && comp.StateMap[d] == nil && comp.LocalHandlers[d] == "" {
+			suffixGuard.WriteString(fmt.Sprintf("\t_ = %s\n", d))
 		}
 	}
 
@@ -1740,7 +1797,14 @@ func (e *goFileEmitter) resolveLiveInitRPC(sv *StateVar, goSrc string, fset *tok
 	if resolvedFn == nil {
 		return "", rpcArgsExpr, nil, pkgAlias
 	}
-	// Auto-register server function as RPC so live.js can refresh via /_lyn/rpc
+	// Auto-register server function as RPC so live.js can refresh via /_lyn/rpc. An unexported function is never
+	// a server function (see IsServerFunc): the browser could not refresh the value
+	if !IsServerFunc(resolvedFn) {
+		e.res.Errors = append(e.res.Errors, NewError(e.unit.File, e.unit.Original, sv.Offset,
+			fmt.Sprintf("%s refreshes its value by calling %s() from the browser, but %s() is unexported, so it is not a server function", sv.Name, resolvedFn.Name, resolvedFn.Name),
+			"Export it ("+strings.ToUpper(resolvedFn.Name[:1])+resolvedFn.Name[1:]+"): anyone can call a server function over HTTP, so add //lyn:auth or //lyn:permission if it needs a signed-in user."))
+		return "", rpcArgsExpr, nil, pkgAlias
+	}
 	e.res.ServerCalls[resolvedFn.FQN] = resolvedFn
 	var args []string
 	for i, arg := range call.Args {
