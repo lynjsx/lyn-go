@@ -537,6 +537,21 @@ func discoverRoutes(res *ProjectResult) {
 		}
 
 		for _, comp := range u.Components {
+			if guard := comp.Directives.guardsRequests(); guard != "" && (comp.Directives.Route == "" || inPages) {
+				// These run before a page is rendered, so they only work on the page itself.
+				what := ""
+				switch {
+				case inPages && (comp.Name == "Layout" || comp.Name == "NotFound"):
+					what = comp.Name + " is not a page of its own"
+				case !inPages:
+					what = comp.Name + " is a component, not a page"
+				}
+				if what != "" {
+					res.Errors = append(res.Errors, NewError(comp.File, u.Original, comp.Offset,
+						fmt.Sprintf("%s has no effect here: %s", guard, what),
+						"Put it on each page that needs it, or use //lyn:permission, which works on every component."))
+				}
+			}
 			if inPages && comp.Name == "Layout" {
 				continue
 			}

@@ -253,6 +253,8 @@ func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
 		qualPrefix = pkgImport
 	}
 
+	attached := make(map[*ast.CommentGroup]bool) // doc comments whose directives were read
+
 	// Discover top-level functions & components
 	for _, decl := range astFile.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
@@ -263,6 +265,13 @@ func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
 		params := extractParams(fd, fset, ext.GoSource)
 		retTypes := extractReturnTypes(fd, fset, ext.GoSource)
 		dirs := ParseDirectives(fd.Doc)
+		if fd.Doc != nil {
+			attached[fd.Doc] = true
+			docOffset := ext.MapOffset(fset.Position(fd.Doc.Pos()).Offset)
+			for _, p := range dirs.Problems {
+				u.Errors = append(u.Errors, NewError(file, src, docOffset, fd.Name.Name+": "+p))
+			}
+		}
 		fnOffset := fset.Position(fd.Pos()).Offset
 
 		if fd.Body == nil {
@@ -355,6 +364,19 @@ func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
 				BodySrc:     bodySrc,
 				FuncDecl:    fd,
 			})
+		}
+	}
+
+	// A directive anywhere else guards nothing, however much it looks as if it did.
+	for _, group := range astFile.Comments {
+		if attached[group] {
+			continue
+		}
+		for _, c := range group.List {
+			if looksLikeDirective(c.Text) {
+				u.Errors = append(u.Errors, NewError(file, src, ext.MapOffset(fset.Position(c.Pos()).Offset),
+					fmt.Sprintf("%q has no effect here: a directive must stand directly above the function it is for, with no blank line between", c.Text)))
+			}
 		}
 	}
 
