@@ -269,6 +269,11 @@ func (m *Manager) RevokeUserTokens(userID string) error {
 	return store.RevokeUser(userID, time.Now())
 }
 
+// Revoked reports whether a credential issued to userID at issuedAt was cut off by RevokeUserTokens.
+func (m *Manager) Revoked(userID string, issuedAt time.Time) bool {
+	return m.revoked(userID, issuedAt.UnixMilli())
+}
+
 // revoked reports whether a credential for userID issued at issuedAtMs (Unix milliseconds) is
 // past its cut-off. Store errors fail closed.
 func (m *Manager) revoked(userID string, issuedAtMs int64) bool {
@@ -300,6 +305,11 @@ func (m *Manager) Attempt(w http.ResponseWriter, r *http.Request, email, passwor
 		_ = VerifyPassword(password, getDummyHash())
 		return nil, lyn.NewRpcError("Invalid credentials", http.StatusUnauthorized)
 	}
+	if _, ok := parsePasswordHash(u.PasswordHash); !ok {
+		// No usable password (an OAuth-only account, say): spend the same time as for a wrong one.
+		_ = VerifyPassword(password, getDummyHash())
+		return nil, lyn.NewRpcError("Invalid credentials", http.StatusUnauthorized)
+	}
 	if !VerifyPassword(password, u.PasswordHash) {
 		return nil, lyn.NewRpcError("Invalid credentials", http.StatusUnauthorized)
 	}
@@ -325,8 +335,15 @@ const (
 )
 
 // Login binds user u to the HTTP session and rotates the session ID (emitting a single Set-Cookie).
+// An anonymous visitor's session values are kept; values left by a different user, and any
+// impersonation, are dropped.
 func (m *Manager) Login(w http.ResponseWriter, r *http.Request, u *User) {
 	sess := m.Sessions.Get(nil, r)
+	if prev := sessionString(sess, sessKeyUserID); prev != "" && prev != u.ID {
+		sess.clear()
+	}
+	sess.Delete(sessKeyImpUser)
+	sess.Delete(sessKeyImpUserID)
 	m.Sessions.regenerate(w, r, sess)
 	sess.Set(sessKeyUserID, u.ID)
 	sess.Set(sessKeyUser, u)
@@ -367,10 +384,7 @@ func (m *Manager) identitySource() IdentitySource {
 func (m *Manager) User(r *http.Request) *User {
 	tok := bearerToken(r)
 	if tok == "" {
-		m.mu.RLock()
-		imp := m.impersonated
-		m.mu.RUnlock()
-		if imp != nil {
+		if imp := m.ImpersonatedUser(); imp != nil {
 			return imp
 		}
 	}
@@ -401,6 +415,10 @@ func (m *Manager) User(r *http.Request) *User {
 	if loginID := sessionString(sess, sessKeyUserID); loginID != "" {
 		authAt, _ := sessionInt64(sess, sessKeyAuthAt)
 		if m.revoked(loginID, authAt) {
+			return nil
+		}
+		if m.Provider != nil && sessionString(sess, sessKeyImpUserID) != "" && m.findByID(loginID) == nil {
+			// The account that started the impersonation is gone, and the impersonation with it.
 			return nil
 		}
 	}
@@ -505,7 +523,8 @@ func (m *Manager) Can(u *User, ability string) bool {
 // Impersonate sets a process-wide impersonated user.
 //
 // Deprecated: DEV-ONLY. It affects every cookie/anonymous request handled by m (but never requests
-// carrying a bearer token). Use ImpersonateSession, which only affects the caller's session.
+// carrying a bearer token), and is ignored in production (lyn.IsProduction). Use
+// ImpersonateSession, which only affects the caller's session.
 func (m *Manager) Impersonate(u *User) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -519,8 +538,11 @@ func (m *Manager) StopImpersonating() {
 	m.impersonated = nil
 }
 
-// ImpersonatedUser returns the active impersonated user, if any.
+// ImpersonatedUser returns the active impersonated user, if any (always nil in production).
 func (m *Manager) ImpersonatedUser() *User {
+	if lyn.IsProduction() {
+		return nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.impersonated
@@ -648,7 +670,7 @@ func (m *Manager) Enforce(w http.ResponseWriter, r *http.Request, name string, a
 		}
 		key := rl.Key
 		if key == "" {
-			key = name + ":" + ClientIP(r)
+			key = name + ":" + ClientNetwork(r)
 		}
 		if err := limiter.Hit(w, key, rl.Max, rl.DecaySeconds); err != nil {
 			return err

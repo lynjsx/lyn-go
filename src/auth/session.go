@@ -21,7 +21,8 @@ type Session struct {
 	FlashNow  map[string]any
 	CSRF      string
 	ExpiresAt time.Time
-	secure    bool // whether the session was created over HTTPS (used when no request is at hand)
+	createdAt time.Time // when the session ID was issued; MaxLifetime counts from here
+	secure    bool      // whether the session was created over HTTPS (used when no request is at hand)
 }
 
 // CookieSecureMode selects how the session cookie's Secure attribute is decided.
@@ -42,7 +43,11 @@ type SessionStore struct {
 	mu         sync.RWMutex
 	sessions   map[string]*Session
 	CookieName string
-	TTL        time.Duration
+	// TTL ends a session that has not been used for this long.
+	TTL time.Duration
+	// MaxLifetime ends a session this long after its ID was issued (sign-in issues a new ID), however
+	// often it is used, so a stolen cookie can't be kept alive forever. 0 means no limit.
+	MaxLifetime time.Duration
 	// Secure forces the Secure cookie attribute on (equivalent to SecureMode = SecureAlways).
 	Secure bool
 	// SecureMode decides the Secure attribute when Secure is false (default SecureAuto).
@@ -53,6 +58,20 @@ type SessionStore struct {
 }
 
 const minPruneThreshold = 1024
+
+// DefaultSessionMaxLifetime is NewSessionStore's MaxLifetime.
+const DefaultSessionMaxLifetime = 30 * 24 * time.Hour
+
+// expiry returns when a session created at createdAt and used now ends.
+func (s *SessionStore) expiry(createdAt, now time.Time) time.Time {
+	end := now.Add(s.TTL)
+	if s.MaxLifetime > 0 {
+		if last := createdAt.Add(s.MaxLifetime); last.Before(end) {
+			return last
+		}
+	}
+	return end
+}
 
 // isHTTPS reports whether r arrived over TLS directly or via a TLS-terminating proxy.
 func isHTTPS(r *http.Request) bool {
@@ -92,9 +111,10 @@ var DefaultSessions = NewSessionStore()
 // NewSessionStore creates a new SessionStore.
 func NewSessionStore() *SessionStore {
 	return &SessionStore{
-		sessions:   make(map[string]*Session),
-		CookieName: "lyn_session",
-		TTL:        24 * time.Hour,
+		sessions:    make(map[string]*Session),
+		CookieName:  "lyn_session",
+		TTL:         24 * time.Hour,
+		MaxLifetime: DefaultSessionMaxLifetime,
 	}
 }
 
@@ -161,6 +181,10 @@ func (s *SessionStore) pruneExpiredLocked(now time.Time) int {
 
 // Get loads or creates the Session for r, writing the HttpOnly SameSite=Lax cookie if new.
 func (s *SessionStore) Get(w http.ResponseWriter, r *http.Request) *Session {
+	return s.getAt(w, r, time.Now())
+}
+
+func (s *SessionStore) getAt(w http.ResponseWriter, r *http.Request, now time.Time) *Session {
 	var sid string
 	if r != nil {
 		if c, err := r.Cookie(s.CookieName); err == nil && c.Value != "" {
@@ -168,7 +192,6 @@ func (s *SessionStore) Get(w http.ResponseWriter, r *http.Request) *Session {
 		}
 	}
 
-	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -177,7 +200,7 @@ func (s *SessionStore) Get(w http.ResponseWriter, r *http.Request) *Session {
 			sess.mu.Lock()
 			valid := now.Before(sess.ExpiresAt)
 			if valid {
-				sess.ExpiresAt = now.Add(s.TTL)
+				sess.ExpiresAt = s.expiry(sess.createdAt, now)
 			}
 			sess.mu.Unlock()
 			if valid {
@@ -198,7 +221,8 @@ func (s *SessionStore) Get(w http.ResponseWriter, r *http.Request) *Session {
 		FlashNext: make(map[string]any),
 		FlashNow:  make(map[string]any),
 		CSRF:      randomHex(24),
-		ExpiresAt: now.Add(s.TTL),
+		ExpiresAt: s.expiry(now, now),
+		createdAt: now,
 		secure:    isHTTPS(r),
 	}
 	s.sessions[sess.ID] = sess
@@ -220,7 +244,8 @@ func (s *SessionStore) regenerate(w http.ResponseWriter, r *http.Request, sess *
 	delete(s.sessions, sess.ID)
 	sess.ID = randomHex(32)
 	sess.CSRF = randomHex(24)
-	sess.ExpiresAt = time.Now().Add(s.TTL)
+	sess.createdAt = time.Now()
+	sess.ExpiresAt = s.expiry(sess.createdAt, sess.createdAt)
 	newID := sess.ID
 	if r != nil {
 		sess.secure = isHTTPS(r)
@@ -284,6 +309,15 @@ func (sess *Session) GetValue(k string) (any, bool) {
 	v, ok := sess.Values[k]
 	sess.mu.RUnlock()
 	return v, ok
+}
+
+// clear drops every stored and flashed value.
+func (sess *Session) clear() {
+	sess.mu.Lock()
+	sess.Values = make(map[string]any)
+	sess.FlashNext = make(map[string]any)
+	sess.FlashNow = make(map[string]any)
+	sess.mu.Unlock()
 }
 
 // Delete removes a key from the session in a thread-safe manner.

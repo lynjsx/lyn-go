@@ -210,3 +210,23 @@ func ClientIP(r *http.Request) string {
 	}
 	return host
 }
+
+// ClientNetwork returns the key to limit a client by: its ClientIP, or for IPv6 the /64 network it is
+// in. A single IPv6 customer owns at least a /64, so limiting single addresses would limit nothing.
+func ClientNetwork(r *http.Request) string {
+	return NetworkOf(ClientIP(r))
+}
+
+// NetworkOf returns the /64 network of an IPv6 address, and any other string unchanged.
+func NetworkOf(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return a.String()
+	}
+	p, _ := a.Prefix(64)
+	return p.String()
+}

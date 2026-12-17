@@ -1958,11 +1958,20 @@ func (p *MemoryUserProvider) Add(u *User) {
 	p.users = append(p.users, &cp)
 }
 
+// FindByEmail finds a user by email address or, when no address matches, by name.
 func (p *MemoryUserProvider) FindByEmail(email string) (*User, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	// Every email comes before any name: people choose their own names, so a name equal to somebody
+	// else's email must not shadow that account.
 	for _, u := range p.users {
-		if strings.EqualFold(u.Email, email) || strings.EqualFold(u.Name, email) {
+		if strings.EqualFold(u.Email, email) {
+			cp := *u
+			return &cp, nil
+		}
+	}
+	for _, u := range p.users {
+		if strings.EqualFold(u.Name, email) {
 			cp := *u
 			return &cp, nil
 		}
