@@ -259,7 +259,7 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": errMsg})
 		return
 	}
-	if a.Guard == nil && a.Ability == "" && a.Authenticate == nil && !HasAdminEnvCredentials() {
+	if !a.configured() {
 		// Nothing says who is an administrator, so any account the app knows could sign in. The Host
 		// header is the client's own claim: only the peer address shows that this is a local request.
 		if !isLocalClient(r) {
@@ -339,7 +339,7 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *Admin) hostError(r *http.Request) string {
 	allowed := a.allowedHostNames()
-	hasExplicitAuth := a.Guard != nil || a.Ability != "" || a.Authenticate != nil || HasAdminEnvCredentials()
+	hasExplicitAuth := a.configured()
 	if hasExplicitAuth && len(allowed) == 0 {
 		return ""
 	}
@@ -434,23 +434,30 @@ func (a *Admin) hasDBUsersTable() bool {
 	return false
 }
 
-func (a *Admin) adminSessionUser(r *http.Request) *auth.User {
+// adminSessionUser returns the account signed in to the console. ended is true when r's session had
+// signed in to the console but that no longer counts (the account is gone, its password changed or its
+// sessions were revoked): the app sign-in in the same session then must not let it in either.
+func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	if a.Auth == nil || a.Auth.Sessions == nil {
-		return nil
+		return nil, false
 	}
 	sess := a.Auth.Sessions.Lookup(r)
 	if sess == nil {
-		return nil
+		return nil, false
 	}
 	v, ok := sess.GetValue(adminSessionKey)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	s, ok := v.(adminSession)
 	if !ok || s.User == nil || a.Auth.Revoked(s.User.ID, s.At) {
-		return nil
+		return nil, true
 	}
-	return a.currentAdminUser(r.Context(), s)
+	u = a.currentAdminUser(r.Context(), s)
+	if u == nil || u.PasswordHash != s.PasswordHash {
+		return nil, true
+	}
+	return u, false
 }
 
 // adminSession is what signing in to the console stores in the session.
@@ -458,6 +465,8 @@ type adminSession struct {
 	User   *auth.User
 	At     time.Time
 	Source adminUserSource
+	// PasswordHash is the account's at sign-in, as currentAdminUser read it.
+	PasswordHash string
 }
 
 // adminUserSource says where a console account came from, and so where to look it up again.
@@ -502,12 +511,22 @@ func (a *Admin) currentAdminUser(ctx context.Context, s adminSession) *auth.User
 	return s.User
 }
 
+func rowPasswordHash(row map[string]any) string {
+	for _, col := range []string{"password_hash", "password"} {
+		if s, ok := row[col].(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
 func userFromRow(row map[string]any) *auth.User {
 	return &auth.User{
-		ID:    fmt.Sprint(row["id"]),
-		Name:  fmt.Sprint(row["name"]),
-		Email: fmt.Sprint(row["email"]),
-		Role:  fmt.Sprint(row["role"]),
+		ID:           fmt.Sprint(row["id"]),
+		Name:         fmt.Sprint(row["name"]),
+		Email:        fmt.Sprint(row["email"]),
+		Role:         fmt.Sprint(row["role"]),
+		PasswordHash: rowPasswordHash(row),
 	}
 }
 
@@ -523,7 +542,7 @@ func (a *Admin) enforcer() lyn.PolicyEnforcer {
 }
 
 func (a *Admin) activeAdminUser(r *http.Request) *auth.User {
-	if u := a.adminSessionUser(r); u != nil {
+	if u, ended := a.adminSessionUser(r); u != nil || ended {
 		return u
 	}
 	if a.Auth != nil {
@@ -548,9 +567,9 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 	}
 
 	needsLogin := a.shouldRequireLogin()
-	adminSess := a.adminSessionUser(r)
+	adminSess, ended := a.adminSessionUser(r)
 	var authUser *auth.User
-	if a.Auth != nil {
+	if a.Auth != nil && !ended {
 		authUser = a.Auth.User(r)
 	}
 
@@ -581,6 +600,16 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 			a.writeUnauthenticated(w, r, isAPI)
 			return true
 		}
+		if msg := a.notAdministrator(adminSess); msg != "" {
+			if isAPI {
+				writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": msg})
+			} else {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(a.renderForbiddenHTML(msg)))
+			}
+			return true
+		}
 		return false
 	}
 
@@ -597,6 +626,18 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 
 	writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden"})
 	return true
+}
+
+// notAdministrator returns why u may not enter a console that has no Ability, Guard, Authenticate or
+// LYN_ADMIN_PASSWORD, or "". Every customer has an account and a password too.
+func (a *Admin) notAdministrator(u *auth.User) string {
+	if a.configured() {
+		return ""
+	}
+	if _, full := a.heldBy(u); full {
+		return ""
+	}
+	return "Only administrators may enter: accounts with the role admin or the permission *. Set Ability in dev.NewAdmin() to let others in."
 }
 
 func (a *Admin) writeUnauthenticated(w http.ResponseWriter, r *http.Request, isAPI bool) {
@@ -713,11 +754,7 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		hash := ""
 		if row != nil {
-			if s, ok := row["password_hash"].(string); ok {
-				hash = s
-			} else if s, ok := row["password"].(string); ok {
-				hash = s
-			}
+			hash = rowPasswordHash(row)
 		}
 		if row == nil || hash == "" {
 			_ = auth.VerifyPassword(password, a.getDummyHash())
@@ -741,6 +778,11 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 			"ok":    false,
 			"error": fmt.Sprintf("Account does not have the required %q permission.", a.Ability),
 		})
+		return
+	}
+
+	if msg := a.notAdministrator(user); msg != "" {
+		writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": msg})
 		return
 	}
 
@@ -830,7 +872,11 @@ func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u 
 		req2.Header.Del("Cookie")
 		req2.AddCookie(&http.Cookie{Name: a.Auth.Sessions.CookieName, Value: sid})
 		if sess := a.Auth.Sessions.Lookup(req2); sess != nil {
-			sess.Set(adminSessionKey, adminSession{User: u, At: time.Now(), Source: source})
+			s := adminSession{User: u, At: time.Now(), Source: source}
+			if cur := a.currentAdminUser(r.Context(), s); cur != nil {
+				s.PasswordHash = cur.PasswordHash
+			}
+			sess.Set(adminSessionKey, s)
 		}
 	}
 }
@@ -897,6 +943,13 @@ func (a *Admin) allUsers(ctx context.Context) []*auth.User {
 // API Router (schema, invoke, rbac*)
 
 func (a *Admin) handleAPI(w http.ResponseWriter, r *http.Request, action string) {
+	if (action == "rbac" || strings.HasPrefix(action, "rbac/")) && !a.mayManageRbac(r) {
+		writeAdminJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": fmt.Sprintf("Managing access control needs an admin role or the %q permission.", adminRbacAbility),
+		})
+		return
+	}
 	switch action {
 	case "schema":
 		a.apiSchema(w, r)

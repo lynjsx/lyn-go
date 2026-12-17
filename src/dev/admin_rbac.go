@@ -24,6 +24,33 @@ func isAdminRoleName(role string) bool {
 	return false
 }
 
+// adminRbacAbility lets somebody who isn't a full administrator manage roles, groups and permissions,
+// within what they hold themselves. The other Lyn ports use the same name.
+const adminRbacAbility = "admin.rbac"
+
+// configured reports whether the app said who may enter the console.
+func (a *Admin) configured() bool {
+	return a.Guard != nil || a.Ability != "" || a.Authenticate != nil || HasAdminEnvCredentials()
+}
+
+// heldBy returns u's own and effective permission keys, lower-cased, and whether u is a full administrator.
+func (a *Admin) heldBy(u *auth.User) (held []string, full bool) {
+	if isAdminRoleName(u.Role) {
+		return nil, true
+	}
+	held = append(held, u.Abilities...)
+	if pm := a.perms(); pm != nil {
+		held = append(held, pm.EffectivePermissionsForUser(u)...)
+	}
+	for i, k := range held {
+		held[i] = strings.ToLower(strings.TrimSpace(k))
+		if held[i] == "*" {
+			return nil, true
+		}
+	}
+	return held, false
+}
+
 // rbacActor is the person changing roles, groups and permissions. Being allowed into the console is
 // not being allowed everything: somebody who is not a full administrator can only hand out, change or
 // take away what they hold themselves, or the RBAC screens would be a way to become one.
@@ -34,25 +61,24 @@ type rbacActor struct {
 
 func (a *Admin) rbacActor(r *http.Request) rbacActor {
 	u := a.activeAdminUser(r)
+	if _, ended := a.adminSessionUser(r); ended {
+		return rbacActor{}
+	}
 	if u == nil {
 		// Only a Guard function or the localhost-only development mode lets a request without an
 		// account get here, and both stand for the administrator.
 		return rbacActor{full: true}
 	}
-	if isAdminRoleName(u.Role) {
-		return rbacActor{full: true}
+	held, full := a.heldBy(u)
+	return rbacActor{full: full, held: held}
+}
+
+// mayManageRbac reports whether r may use the Access Control endpoints at all.
+func (a *Admin) mayManageRbac(r *http.Request) bool {
+	if a.rbacActor(r).full {
+		return true
 	}
-	held := append([]string(nil), u.Abilities...)
-	if pm := a.perms(); pm != nil {
-		held = append(held, pm.EffectivePermissionsForUser(u)...)
-	}
-	for i, k := range held {
-		held[i] = strings.ToLower(strings.TrimSpace(k))
-		if held[i] == "*" {
-			return rbacActor{full: true}
-		}
-	}
-	return rbacActor{held: held}
+	return a.userCan(a.activeAdminUser(r), adminRbacAbility)
 }
 
 // lacks returns the first of keys the actor does not hold, or "".

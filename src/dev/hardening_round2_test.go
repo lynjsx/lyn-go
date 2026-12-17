@@ -92,7 +92,7 @@ func TestH45AdminFunctionGuardsRunWithoutAnEnforcer(t *testing.T) {
 func TestH45LimitedAdminCannotEscalateThroughRbac(t *testing.T) {
 	ctx := context.Background()
 	a, _ := r2Console(t, AdminOptions{Ability: "console"},
-		&auth.User{ID: "1", Email: "support@example.com", Role: "support", Abilities: []string{"console", "orders.*"}})
+		&auth.User{ID: "1", Email: "support@example.com", Role: "support", Abilities: []string{"console", "admin.rbac", "orders.*"}})
 	pm := a.perms()
 	super, err := pm.CreateRole(ctx, "Everything", "everything", "", []string{"*"})
 	if err != nil {
@@ -175,7 +175,7 @@ func TestH45ConsoleSessionFollowsTheAccount(t *testing.T) {
 	}
 
 	a, p, c := newAdmin()
-	p.Add(&auth.User{ID: "1", Email: "a@example.com"}) // same id, no abilities any more
+	p.Add(&auth.User{ID: "1", Email: "a@example.com", PasswordHash: r2Hash(t, p, "1")}) // same id, no abilities any more
 	if code := schema(a, c); code != http.StatusForbidden {
 		t.Errorf("demoted account: status %d, want 403", code)
 	}
@@ -286,4 +286,98 @@ func TestH44CsvExportNeutralisesFormulas(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("csvCell:\n got %q\nwant %q", got, want)
 	}
+}
+
+// H-45: without an Ability, Guard or Authenticate only administrators get in, not every account of the app.
+func TestH45OnlyAdministratorsEnterAnUnconfiguredConsole(t *testing.T) {
+	a, p := r2Console(t, AdminOptions{},
+		&auth.User{ID: "1", Email: "customer@example.com", Role: "customer"},
+		&auth.User{ID: "2", Email: "boss@example.com", Role: "admin"},
+		&auth.User{ID: "3", Email: "root@example.com"})
+	root, err := a.perms().CreateRole(context.Background(), "Root", "root", "", []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.perms().CreateUserGroup(context.Background(), "Roots", "roots", "", []int64{root.ID}, []string{"3"}); err != nil {
+		t.Fatal(err)
+	}
+	login := func(email string) *httptest.ResponseRecorder {
+		return r2Do(a, mkAdminReq(http.MethodPost, a.Prefix()+"/api/login", map[string]any{"email": email, "password": r2Password}, true), nil)
+	}
+	schema := func(c []*http.Cookie) int {
+		return r2Do(a, mkAdminReq(http.MethodGet, a.Prefix()+"/api/schema", nil, true), c).Code
+	}
+	w := login("customer@example.com")
+	if w.Code != http.StatusForbidden || schema(w.Result().Cookies()) == http.StatusOK {
+		t.Errorf("an ordinary account signed in to the console: login %d, schema %d", w.Code, schema(w.Result().Cookies()))
+	}
+	if code := schema(r2Login(t, a, "root@example.com")); code != http.StatusOK {
+		t.Errorf("account holding *: status %d, want 200", code)
+	}
+	boss := r2Login(t, a, "boss@example.com")
+	if code := schema(boss); code != http.StatusOK {
+		t.Errorf("admin role: status %d, want 200", code)
+	}
+	p.Add(&auth.User{ID: "2", Email: "boss@example.com", Role: "customer", PasswordHash: r2Hash(t, p, "2")})
+	if code := schema(boss); code != http.StatusForbidden {
+		t.Errorf("demoted administrator: status %d, want 403", code)
+	}
+}
+
+// H-45: entering the console is not managing access: that takes an administrator or admin.rbac.
+func TestH45RbacNeedsAnAdministratorOrAdminRbac(t *testing.T) {
+	for _, tc := range []struct {
+		abilities []string
+		want      int
+	}{
+		{[]string{"console", "orders.*"}, http.StatusForbidden},
+		{[]string{"console", "admin.rbac"}, http.StatusOK},
+		{[]string{"console", "admin.*"}, http.StatusOK},
+	} {
+		a, _ := r2Console(t, AdminOptions{Ability: "console"}, &auth.User{ID: "1", Email: "s@example.com", Role: "support", Abilities: tc.abilities})
+		c := r2Login(t, a, "s@example.com")
+		for _, path := range []string{"rbac", "rbac/inspect?userId=1"} {
+			if w := r2Do(a, mkAdminReq(http.MethodGet, a.Prefix()+"/api/"+path, nil, true), c); w.Code != tc.want {
+				t.Errorf("%v %s: status %d, want %d", tc.abilities, path, w.Code, tc.want)
+			}
+		}
+		if w := r2Do(a, mkAdminReq(http.MethodPost, a.Prefix()+"/api/rbac/roles", map[string]any{"name": "Empty"}, true), c); w.Code != tc.want {
+			t.Errorf("%v create a role: status %d, want %d", tc.abilities, w.Code, tc.want)
+		}
+	}
+}
+
+// H-45: where a Guard decides who enters, a console session that has ended doesn't count as "no account,
+// so the administrator".
+func TestH45EndedSessionBehindAGuardIsNotAnAdministrator(t *testing.T) {
+	a, _ := r2Console(t, AdminOptions{Guard: func(*http.Request) bool { return true }}, &auth.User{ID: "1", Email: "s@example.com", Role: "support"})
+	c := r2Login(t, a, "s@example.com")
+	a.Auth.Provider = auth.NewMemoryUserProvider() // the account is deleted
+	w := r2Do(a, mkAdminReq(http.MethodPost, a.Prefix()+"/api/rbac/roles", map[string]any{"name": "Mine", "permissions": []string{"*"}}, true), c)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", w.Code)
+	}
+}
+
+// H-53: changing the password signs the console out everywhere.
+func TestH53PasswordChangeEndsConsoleSessions(t *testing.T) {
+	a, p := r2Console(t, AdminOptions{Ability: "console"}, &auth.User{ID: "1", Email: "a@example.com", Abilities: []string{"console"}})
+	c := r2Login(t, a, "a@example.com")
+	hash, err := auth.HashPassword("another password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Add(&auth.User{ID: "1", Email: "a@example.com", Abilities: []string{"console"}, PasswordHash: hash})
+	if w := r2Do(a, mkAdminReq(http.MethodGet, a.Prefix()+"/api/schema", nil, true), c); w.Code != http.StatusUnauthorized {
+		t.Fatalf("session from before the password change: status %d, want 401", w.Code)
+	}
+}
+
+func r2Hash(t *testing.T, p *auth.MemoryUserProvider, id string) string {
+	t.Helper()
+	u, err := p.FindByID(id)
+	if err != nil || u == nil {
+		t.Fatalf("user %s: %v", id, err)
+	}
+	return u.PasswordHash
 }
