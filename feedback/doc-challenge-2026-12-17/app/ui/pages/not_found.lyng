@@ -1,0 +1,13 @@
+package pages
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func NotFound() lyn.Node {
+	lyn.PageTitle("Not found")
+	return (
+		<section>
+			<h1>Nothing here</h1>
+			<p>There is no page at {lyn.PagePath()}. <a href="/">Go home</a></p>
+		</section>
+	)
+}

@@ -1,0 +1,63 @@
+package lib
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+
+	"lyn-go-app/users"
+)
+
+//lyn:ratelimit 5 60
+func SignUp(ctx context.Context, name string, email string, password string) (string, error) {
+	u, err := users.Default.Create(email, name, password)
+	if err != nil {
+		return "", lyn.NewRpcError(err.Error(), http.StatusUnprocessableEntity)
+	}
+	auth.Default.Login(lyn.ResponseWriter(ctx), lyn.Request(ctx), u)
+	return u.Name, nil
+}
+
+//lyn:ratelimit 10 60
+func SignIn(ctx context.Context, email string, password string) (string, error) {
+	u, err := auth.Default.Attempt(lyn.ResponseWriter(ctx), lyn.Request(ctx), email, password)
+	if err != nil {
+		return "", err
+	}
+	return u.Name, nil
+}
+
+func SignOut(ctx context.Context) bool {
+	auth.Default.Logout(lyn.ResponseWriter(ctx), lyn.Request(ctx))
+	return true
+}
+
+var (
+	notesMu sync.Mutex
+	notes   = map[string][]string{}
+)
+
+//lyn:auth
+func SaveNote(ctx context.Context, text string) ([]string, error) {
+	u := auth.Default.User(lyn.Request(ctx))
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, lyn.NewRpcError("Write something first", http.StatusUnprocessableEntity)
+	}
+	notesMu.Lock()
+	defer notesMu.Unlock()
+	notes[u.ID] = append(notes[u.ID], text)
+	return append([]string(nil), notes[u.ID]...), nil
+}
+
+//lyn:auth
+func CountNotes(ctx context.Context) int {
+	u := auth.Default.User(lyn.Request(ctx))
+	notesMu.Lock()
+	defer notesMu.Unlock()
+	return len(notes[u.ID])
+}

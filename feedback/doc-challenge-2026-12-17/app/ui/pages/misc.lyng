@@ -1,0 +1,62 @@
+package pages
+
+import (
+	"fmt"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"lyn-go-app/ui/lib"
+)
+
+type UploadInfo struct {
+	Name string `json:"name"`
+	MIME string `json:"mime"`
+	Size int64  `json:"size"`
+	Hash string `json:"hash"`
+	Ext  string `json:"ext"`
+	Rows int    `json:"rows"`
+}
+
+type QueryEcho struct {
+	Keys   []string `json:"keys"`
+	Tags   []string `json:"tags"`
+	First  string   `json:"first"`
+	Raw    string   `json:"raw"`
+	Joined string   `json:"joined"`
+}
+
+func Misc() lyn.Node {
+	lyn.PageTitle("Misc")
+	out := lyn.State("")
+	bigN := lyn.State(int64(9223372036854775807))
+	big := lyn.State(map[string]any{})
+	uploaded, upStatus, upErr, uploading, upload, progress := lyn.Call[UploadInfo]("/api/upload", lyn.CallMethod("POST"))
+	q, qStatus, qErr, _, reloadQ := lyn.Call[QueryEcho]("/api/query?tag=a&tag=b&tag=%3Cc%3E&x=1&x=&tag=")
+	return (
+		<main>
+			<button id="variadic" onClick={() => {
+				a := lib.SumVariadic("none")
+				b := lib.SumVariadic("three", 1, 2, 3)
+				xs := []int64{10, 20}
+				c := lib.SumVariadic("spread", xs...)
+				out = a + " | " + b + " | " + c
+			}}>variadic</button>
+			<button id="big" onClick={() => big = lib.Big(bigN)}>big</button>
+			<button id="bigInc" onClick={() => bigN++}>bigN++</button>
+			<p id="bigN">{bigN}</p>
+			<p id="out">{out}</p>
+			<p id="bigout">{fmt.Sprint(big["n"])} / {fmt.Sprint(big["plus1"])} / {fmt.Sprint(big["f"])} / {fmt.Sprint(big["neg0"])} / {fmt.Sprint(big["u"])}</p>
+			<input id="file" type="file" onChange={(e) => {
+				if e.target.files.length > 0 {
+					upload(e.target.files[0])
+				}
+			}} />
+			<p id="progress">{uploading ? "uploading " + lyn.Str(progress) : "idle " + lyn.Str(progress)}</p>
+			<p id="upstatus">{upStatus}</p>
+			{upStatus == "success" ? <p id="upok">{uploaded.Name} {uploaded.MIME} {uploaded.Size} {uploaded.Ext} rows={uploaded.Rows} {uploaded.Hash}</p> : nil}
+			{upErr != "" ? <p id="uperr">{upErr}</p> : nil}
+			<button id="reloadq" onClick={reloadQ}>reload q</button>
+			<p id="q">{qStatus}: keys={len(q.Keys)} tags={len(q.Tags)} first=[{q.First}] joined=[{q.Joined}] raw=[{q.Raw}] {qErr}</p>
+		</main>
+	)
+}

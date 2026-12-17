@@ -1,0 +1,29 @@
+package pages
+
+import (
+	"strings"
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func SaveName(name string) string {
+	return "Saved " + strings.ToUpper(name)
+}
+
+func Index() lyn.Node {
+	lyn.PageTitle("Home — lyn-go-app")
+	name := lyn.State("")
+	status := lyn.State("")
+
+	return (
+		<section>
+			<h1>Hello, {name == "" ? "stranger" : name}!</h1>
+			<p>Edit <code>ui/pages/index.lyng</code> and save to see hot reloading.</p>
+			<p>
+				<input value={name} onInput={(e) => name = e.target.value} placeholder="Your name" />
+				{" "}
+				<button onClick={() => status = SaveName(name)}>Save</button>
+			</p>
+			{status != "" ? <p>{status}</p> : nil}
+		</section>
+	)
+}

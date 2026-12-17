@@ -1,0 +1,19 @@
+package pages
+
+import (
+	"math"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func Nan() lyn.Node {
+	ratio := lyn.State(math.Inf(1))
+	n := lyn.State(0)
+	return (
+		<main>
+			<button id="inc" onClick={() => n++}>+</button>
+			<p id="n">{n}</p>
+			<p id="ratio">{ratio}</p>
+		</main>
+	)
+}

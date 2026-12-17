@@ -1,0 +1,23 @@
+package pages
+
+import (
+	"net/http"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func Boom() lyn.Node {
+	mode := lyn.Query("mode", "")
+	if mode == "panic" {
+		var xs []int
+		_ = xs[3]
+	}
+	if mode == "status" {
+		lyn.PageStatus(http.StatusTeapot)
+	}
+	if mode == "notfound" {
+		lyn.PageNotFound()
+		return nil
+	}
+	return <p id="boom">mode={mode}</p>
+}

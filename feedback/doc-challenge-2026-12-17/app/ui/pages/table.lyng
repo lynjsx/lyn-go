@@ -1,0 +1,157 @@
+package pages
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+type Row struct {
+	ID    int     `json:"id"`
+	Name  string  `json:"name"`
+	City  string  `json:"city"`
+	Price float64 `json:"price"`
+	Qty   int     `json:"qty"`
+}
+
+var cities = []string{"Manila", "Cebu", "Davao", "Zürich", "東京", "São Paulo", "القاهرة", "Kraków"}
+
+var allRows = func() []Row {
+	rows := make([]Row, 10000)
+	for i := range rows {
+		id := i + 1
+		rows[i] = Row{
+			ID:    id,
+			Name:  fmt.Sprintf("Item %05d %s", id, []string{"alpha", "beta", "gamma", "delta", "épsilon"}[id%5]),
+			City:  cities[(id*7)%len(cities)],
+			Price: float64((id*7919)%100000) / 100,
+			Qty:   (id*31)%200 - 50,
+		}
+	}
+	return rows
+}()
+
+func queryRows(q, city, sortBy, dir string, minQty int) []Row {
+	q = strings.ToLower(strings.TrimSpace(q))
+	out := make([]Row, 0, len(allRows))
+	for _, r := range allRows {
+		if q != "" && !strings.Contains(strings.ToLower(r.Name), q) {
+			continue
+		}
+		if city != "" && r.City != city {
+			continue
+		}
+		if r.Qty < minQty {
+			continue
+		}
+		out = append(out, r)
+	}
+	less := func(i, j int) bool { return out[i].ID < out[j].ID }
+	switch sortBy {
+	case "name":
+		less = func(i, j int) bool { return out[i].Name < out[j].Name }
+	case "city":
+		less = func(i, j int) bool {
+			if out[i].City == out[j].City {
+				return out[i].ID < out[j].ID
+			}
+			return out[i].City < out[j].City
+		}
+	case "price":
+		less = func(i, j int) bool {
+			if out[i].Price == out[j].Price {
+				return out[i].ID < out[j].ID
+			}
+			return out[i].Price < out[j].Price
+		}
+	case "qty":
+		less = func(i, j int) bool {
+			if out[i].Qty == out[j].Qty {
+				return out[i].ID < out[j].ID
+			}
+			return out[i].Qty < out[j].Qty
+		}
+	}
+	if dir == "desc" {
+		orig := less
+		less = func(i, j int) bool { return orig(j, i) }
+	}
+	sort.SliceStable(out, less)
+	return out
+}
+
+func Table() lyn.Node {
+	start := time.Now()
+	lyn.PageTitle("10k table")
+	q := lyn.Query("q", "")
+	city := lyn.Query("city", "")
+	sortBy := lyn.Query("sort", "id")
+	dir := lyn.Query("dir", "asc")
+	per := lyn.QueryInt("per", 50)
+	page := lyn.QueryInt("page", 1)
+	minQty := lyn.QueryInt("minqty", -1000)
+	if per < 1 {
+		per = 1
+	}
+	if per > 10000 {
+		per = 10000
+	}
+	rows := queryRows(q, city, sortBy, dir, minQty)
+	pages := (len(rows) + per - 1) / per
+	if page < 1 {
+		page = 1
+	}
+	if pages > 0 && page > pages {
+		page = pages
+	}
+	lo := (page - 1) * per
+	hi := lo + per
+	if lo > len(rows) {
+		lo = len(rows)
+	}
+	if hi > len(rows) {
+		hi = len(rows)
+	}
+	visible := rows[lo:hi]
+	total := 0.0
+	for _, r := range visible {
+		total += r.Price * float64(r.Qty)
+	}
+	elapsed := time.Since(start)
+
+	return (
+		<main>
+			<h1>10k table</h1>
+			<form method="get" action="/table">
+				<input name="q" value={q} />
+				<select name="city" value={city}>
+					<option value="">any city</option>
+					{lyn.Map(cities, func(c string) lyn.Node { return <option key={c} value={c}>{c}</option> })}
+				</select>
+				<input name="per" value={per} />
+				<button type="submit">Go</button>
+			</form>
+			<p id="summary">matches={len(rows)} page={page}/{pages} showing={len(visible)} sum={fmt.Sprintf("%.2f", total)} q=[{q}]</p>
+			<table id="rows">
+				<thead><tr>
+					{lyn.Map([]string{"id", "name", "city", "price", "qty"}, func(col string) lyn.Node {
+						return <th key={col}><a href={"/table?sort=" + col + "&dir=" + lyn.If(sortBy == col && dir == "asc", "desc", "asc") + "&q=" + q}>{col}{sortBy == col ? lyn.If(dir == "asc", " ▲", " ▼") : ""}</a></th>
+					})}
+				</tr></thead>
+				<tbody>
+					{lyn.Map(visible, func(r Row) lyn.Node {
+						return (
+							<tr key={r.ID} class={r.Qty < 0 ? "neg" : (r.Qty == 0 ? "zero" : "")}>
+								<td>{r.ID}</td><td>{r.Name}</td><td>{r.City}</td><td>{fmt.Sprintf("%.2f", r.Price)}</td><td>{r.Qty}</td>
+							</tr>
+						)
+					})}
+				</tbody>
+			</table>
+			<p id="timing">server render {elapsed.Microseconds()}µs (before markup)</p>
+		</main>
+	)
+}

@@ -1,0 +1,169 @@
+package pages
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+
+	"github.com/lynjsx/lyn-go/lyn"
+
+	"lyn-go-app/ui/components"
+)
+
+type Item struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Score int    `json:"score"`
+}
+
+type Section struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+	Items []Item `json:"items"`
+}
+
+type Group struct {
+	ID       int       `json:"id"`
+	Name     string    `json:"name"`
+	Sections []Section `json:"sections"`
+}
+
+func classify(n int) string {
+	if n < -100 {
+		return "very negative"
+	} else if n < 0 {
+		return "negative"
+	} else if n == 0 {
+		return "zero"
+	} else if n%15 == 0 {
+		return "fizzbuzz"
+	} else if n%5 == 0 {
+		return "buzz"
+	} else if n%3 == 0 {
+		return "fizz"
+	} else if n < 10 {
+		return "small"
+	} else if n < 100 {
+		return "medium"
+	} else if n < 1000 {
+		return "large"
+	} else if n < 1_000_000 {
+		return "huge"
+	} else {
+		return "astronomical"
+	}
+}
+
+func buildGroups() []Group {
+	var gs []Group
+	id := 0
+	for g := 1; g <= 4; g++ {
+		grp := Group{ID: g, Name: "G" + strconv.Itoa(g)}
+		for s := 1; s <= 4; s++ {
+			if s == 3 && g == 2 {
+				continue // skip a section
+			}
+			sec := Section{ID: g*100 + s, Title: fmt.Sprintf("S%d.%d", g, s)}
+			for i := 1; i <= 6; i++ {
+				id++
+				if i == 5 && s == 2 {
+					break // early exit
+				}
+				sec.Items = append(sec.Items, Item{ID: id, Name: fmt.Sprintf("i%d", id), Score: (id*37)%41 - 20})
+			}
+			grp.Sections = append(grp.Sections, sec)
+		}
+		gs = append(gs, grp)
+	}
+	return gs
+}
+
+func Deep() lyn.Node {
+	lyn.PageTitle("Deep render")
+	tree := components.BuildTree(60, 32)
+	groups := buildGroups()
+	var empty []Item
+	var nilPtr *int
+	negZero := math.Copysign(0, -1)
+	a, b := 0.1, 0.2
+	big := int64(9007199254740993)
+	maxI := int64(math.MaxInt64)
+	minI := int64(math.MinInt64)
+	nums := []int{-1000, -5, 0, 3, 5, 15, 7, 42, 999, 123456, 99999999}
+	sel := lyn.State(0)
+	bigState := lyn.State(int64(9007199254740993))
+	floatState := lyn.State(0.1)
+
+	return (
+		<main>
+			<h1>Deep render</h1>
+			<p id="tree-stats">nodes={components.CountTree(tree)} depth={components.MaxDepth(tree)}</p>
+			<components.L1 label="root">
+				<p id="deep-child">deep child with {len(groups)} groups</p>
+			</components.L1>
+
+			<h2>Classify</h2>
+			<ul id="classify">
+				{lyn.Map(nums, func(n int) lyn.Node {
+					return <li key={n}>{n}: {classify(n)}{n > 100 && n < 1000 ? <b> (3 digits)</b> : nil}{n == 0 && <i> zero!</i>}</li>
+				})}
+			</ul>
+
+			<h2>Nested loops</h2>
+			<div id="groups">
+				{lyn.Map(groups, func(g Group) lyn.Node {
+					return (
+						<div key={g.ID} class="group">
+							<h3>{g.Name} ({len(g.Sections)} sections)</h3>
+							{lyn.Map(g.Sections, func(s Section) lyn.Node {
+								return (
+									<section key={s.ID}>
+										<h4>{s.Title}</h4>
+										{len(s.Items) == 0 ? <p>no items</p> : (
+											<ol>
+												{lyn.Map(s.Items, func(it Item) lyn.Node {
+													return <li key={it.ID} class={it.Score < 0 ? "neg" : (it.Score == 0 ? "zero" : "pos")}>{it.Name}={it.Score}</li>
+												})}
+											</ol>
+										)}
+									</section>
+								)
+							})}
+						</div>
+					)
+				})}
+			</div>
+
+			<h2>Empty and edge values</h2>
+			<ul id="edges">
+				<li id="e-empty">empty len={len(empty)} [{lyn.Map(empty, func(it Item) lyn.Node { return <span>{it.Name}</span> })}]</li>
+				<li id="e-nilptr">nil ptr: [{nilPtr}]</li>
+				<li id="e-nil">nil: [{nil}]</li>
+				<li id="e-zero">zero: {0}</li>
+				<li id="e-negzero">negzero: {negZero} sprint={fmt.Sprint(negZero)} 1/x={1 / negZero}</li>
+				<li id="e-sum">0.1+0.2 vars: {a + b}</li>
+				<li id="e-sumconst">0.1+0.2 const: {0.1 + 0.2}</li>
+				<li id="e-big">2^53+1: {big} plus1={big + 1}</li>
+				<li id="e-max">maxint64: {maxI} minint64: {minI}</li>
+				<li id="e-nan">nan: {math.NaN()} inf: {math.Inf(1)} -inf: {math.Inf(-1)}</li>
+				<li id="e-float">1e21: {1e21} 1e-7: {1e-7} 123456789.0: {123456789.0}</li>
+				<li id="e-bool">bools: {true} {false}</li>
+			</ul>
+
+			<h2>Island with edge state</h2>
+			<div id="edge-island">
+				<button id="sel-next" onClick={() => sel = (sel + 1) % len(nums)}>next</button>
+				<span id="sel-out">{nums[sel]} → {classify(nums[sel])}</span>
+				<button id="big-inc" onClick={() => bigState++}>big++</button>
+				<span id="big-out">{bigState}</span>
+				<span id="big-mul">{bigState * 2}</span>
+				<button id="float-add" onClick={() => floatState = floatState + 0.2}>f+0.2</button>
+				<span id="float-out">{floatState}</span>
+				<span id="float-fmt">{fmt.Sprintf("%.17g|%v|%.2f", floatState, floatState, floatState)}</span>
+			</div>
+
+			<h2>Tree</h2>
+			<ul id="tree"><components.Tree node={tree} depth={1} /></ul>
+		</main>
+	)
+}

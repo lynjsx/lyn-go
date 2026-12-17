@@ -1,0 +1,48 @@
+package pages
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+
+	"lyn-go-app/ui/lib"
+)
+
+//lyn:auth redirect=/login
+func Secure() lyn.Node {
+	lyn.PageTitle("Secure")
+	list := lyn.State([]string{})
+	draft := lyn.State("")
+	msg := lyn.State("")
+	count := lyn.State(0)
+	u := auth.Default.User(lyn.Request(lyn.PageContext()))
+	if u == nil {
+		lyn.PageRedirect("/login")
+		return nil
+	}
+	name := u.Name
+
+	return (
+		<main>
+			<h1 id="welcome">Welcome, {name}!</h1>
+			<input id="note" value={draft} onInput={(e) => draft = e.target.value} />
+			<button id="save" onClick={() => {
+				saved, err := lib.SaveNote(draft)
+				if err != nil {
+					msg = err.Error()
+					return
+				}
+				list = saved
+				draft = ""
+				msg = ""
+				count = lib.CountNotes()
+			}}>Save</button>
+			<p id="count">{count} notes</p>
+			{msg != "" ? <p id="msg" role="alert">{msg}</p> : nil}
+			<ul id="notes">{lyn.MapIndexed(list, func(i int, n string) lyn.Node { return <li key={i}>{n}</li> })}</ul>
+			<button id="logout" onClick={() => {
+				lib.SignOut()
+				lyn.Navigate("/login")
+			}}>Sign out</button>
+		</main>
+	)
+}

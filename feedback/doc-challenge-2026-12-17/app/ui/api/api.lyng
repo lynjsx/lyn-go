@@ -1,0 +1,141 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/validate"
+
+	"lyn-go-app/parse"
+)
+
+type CSVIn struct {
+	Text string `json:"text" validate:"required"`
+}
+
+//lyn:route POST /api/csv
+func PostCSV(ctx context.Context, in CSVIn) (parse.CSVResult, error) {
+	if err := validate.Struct(in); err != nil {
+		return parse.CSVResult{}, err
+	}
+	res, err := parse.CSV(in.Text)
+	if err != nil {
+		return parse.CSVResult{}, lyn.NewRpcError(err.Error(), http.StatusUnprocessableEntity)
+	}
+	return res, nil
+}
+
+//lyn:route POST /api/expr
+func PostExpr(ctx context.Context, expr string) (map[string]any, error) {
+	v, err := parse.Eval(expr)
+	if err != nil {
+		return nil, lyn.NewRpcError(err.Error(), http.StatusUnprocessableEntity)
+	}
+	return map[string]any{"expr": expr, "value": v}, nil
+}
+
+// PostJSON receives a raw JSON document as a string field and inspects it.
+//
+//lyn:route POST /api/json
+func PostJSON(ctx context.Context, doc string) (parse.JSONInfo, error) {
+	info, err := parse.InspectJSON(doc)
+	if err != nil {
+		return parse.JSONInfo{}, lyn.NewRpcError("bad json: "+err.Error(), http.StatusBadRequest)
+	}
+	return info, nil
+}
+
+type Deep struct {
+	Name  string `json:"name"`
+	Child *Deep  `json:"child"`
+}
+
+func depthOf(d *Deep) int {
+	n := 0
+	for d != nil {
+		n++
+		d = d.Child
+	}
+	return n
+}
+
+// PostDeep takes a deeply nested struct directly as the body.
+//
+//lyn:route POST /api/deep
+func PostDeep(ctx context.Context, d Deep) map[string]any {
+	return map[string]any{"depth": depthOf(&d), "name": d.Name}
+}
+
+// GetQuery echoes repeated query keys.
+//
+//lyn:route GET /api/query
+func GetQuery(ctx context.Context) map[string]any {
+	r := lyn.Request(ctx)
+	vals := r.URL.Query()
+	keys := make([]string, 0, len(vals))
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return map[string]any{"keys": keys, "values": vals, "tags": vals["tag"], "first": lyn.Query("tag", "none"), "raw": r.URL.RawQuery, "joined": strings.Join(vals["tag"], "|")}
+}
+
+type Order struct {
+	Email string      `json:"email" validate:"required|email|max:120"`
+	Lines []OrderLine `json:"lines" validate:"required|array|max:20"`
+	Note  *string     `json:"note" validate:"nullable|max:10"`
+}
+
+type OrderLine struct {
+	SKU string `json:"sku" validate:"required|alpha_num|max:20"`
+	Qty int    `json:"qty" validate:"int|min:1|max:99"`
+}
+
+//lyn:route POST /api/order
+func PostOrder(ctx context.Context, o Order) (map[string]any, error) {
+	if err := validate.Struct(o); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "lines": len(o.Lines)}, nil
+}
+
+type UploadInfo struct {
+	Name string `json:"name"`
+	MIME string `json:"mime"`
+	Size int64  `json:"size"`
+	Hash string `json:"hash"`
+	Ext  string `json:"ext"`
+	Rows int    `json:"rows"`
+}
+
+//lyn:route POST /api/upload
+func Upload(ctx context.Context, file *lyn.UploadedFile) (UploadInfo, error) {
+	if err := file.Validate(lyn.UploadRules{MaxBytes: 4 << 20, AllowedExtensions: []string{"csv", "txt"}}); err != nil {
+		return UploadInfo{}, err
+	}
+	b, err := file.Bytes()
+	if err != nil {
+		return UploadInfo{}, err
+	}
+	res, perr := parse.CSV(string(b))
+	rows := -1
+	if perr == nil {
+		rows = res.NumRows
+	}
+	return UploadInfo{Name: file.Name, MIME: file.MIME, Size: file.Size, Hash: file.Hash(), Ext: file.Extension(), Rows: rows}, nil
+}
+
+//lyn:route GET /api/panic
+func Panic(ctx context.Context) string {
+	var m map[string]int
+	m["boom"] = 1
+	return "unreachable"
+}
+
+//lyn:route POST /api/echo
+func Echo(ctx context.Context, text string) map[string]any {
+	return map[string]any{"len": len(text), "text": text}
+}

@@ -1,0 +1,62 @@
+package pages
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+// Each line is computed on the server for the first HTML and again in the browser after "bump".
+// EchoFloat takes a float64 back from the browser.
+func EchoFloat(x float64) (string, error) { return strconv.FormatFloat(x, 102, -1, 64), nil }
+
+func Mini() lyn.Node {
+	bump := lyn.State(0)
+	n := 255 + bump*0
+	s := "Zoë café" + strings.Repeat("", bump)
+	f := 0.125 + float64(bump)*0
+	h := -2.5 + float64(bump)*0
+	whole := []float64{9007199254740993.0}
+	w := whole[0] + float64(bump)*0
+	atoi, atoiErr := strconv.Atoi("9007199254740993" + strings.Repeat("", bump))
+	atoiText := strconv.Itoa(atoi)
+	if atoiErr != nil {
+		atoiText = atoiErr.Error()
+	}
+	b64 := int64(n) * 1000003
+	sq := b64 * b64
+	var i8 int8 = int8(n)
+	echoed := lyn.State("")
+	bytes := ""
+	for i := 0; i < len(s); i++ {
+		bytes += s[i : i+1]
+	}
+	return (
+		<main>
+			<button id="bump" onClick={() => bump++}>bump</button>
+			<button id="echo" onClick={() => {
+				r, err := EchoFloat(whole[0])
+				if err != nil {
+					echoed = "error: " + err.Error()
+					return
+				}
+				echoed = r
+			}}>echo</button>
+			<p id="echoed">{echoed}</p>
+			<ol id="mini">
+				<li>sprintf %.2f of 0.125: {fmt.Sprintf("%.2f", f)}</li>
+				<li>math.Round(-2.5): {strconv.FormatFloat(math.Round(h), 'f', -1, 64)}</li>
+				<li>whole float 2^53+1 plus 0: {strconv.FormatFloat(w, 'f', -1, 64)}</li>
+				<li>Atoi 2^53+1: {atoiText}</li>
+				<li>int64 255*1000003 squared: {strconv.FormatInt(sq, 10)}</li>
+				<li>int8(255): {strconv.Itoa(int(i8))}</li>
+				<li>Index of é in "Zoë café": {strconv.Itoa(strings.Index(s, "é"))}</li>
+				<li>rebuilt from byte slices: {bytes}</li>
+				<li>FormatFloat(0.3,'e',3): {strconv.FormatFloat(0.3, 'e', 3, 64)}</li>
+			</ol>
+		</main>
+	)
+}

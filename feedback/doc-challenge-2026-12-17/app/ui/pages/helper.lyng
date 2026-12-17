@@ -1,0 +1,24 @@
+package pages
+
+import (
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+)
+
+func shout(s string) string { return strings.ToUpper(s) + "!" }
+
+func label(s string) string { return "label:" + shout(s) }
+
+func Helper() lyn.Node {
+	text := lyn.State("hi")
+	last := lyn.State("")
+	return (
+		<main>
+			<input id="t" value={text} onInput={(e) => text = e.target.value} />
+			<p id="live">{label(text)}</p>
+			<button id="go" onClick={() => last = shout(text)}>go</button>
+			<p id="last">{last}</p>
+		</main>
+	)
+}

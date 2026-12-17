@@ -1,0 +1,63 @@
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+type TreeNode struct {
+	ID    int        `json:"id"`
+	Label string     `json:"label"`
+	Kids  []TreeNode `json:"kids"`
+}
+
+// Tree renders itself recursively.
+func Tree(node TreeNode, depth int) lyn.Node {
+	return (
+		<li class={depth%2 == 0 ? "even" : "odd"} data-id={node.ID} data-depth={depth}>
+			<span>{node.Label}</span>
+			{len(node.Kids) > 0 ? (
+				<ul>
+					{lyn.Map(node.Kids, func(k TreeNode) lyn.Node {
+						return <Tree key={k.ID} node={k} depth={depth + 1} />
+					})}
+				</ul>
+			) : nil}
+		</li>
+	)
+}
+
+// BuildTree makes a spine of `depth` nodes, each with `fan` leaves.
+func BuildTree(depth int, fan int) TreeNode {
+	id := 0
+	var build func(d int) TreeNode
+	build = func(d int) TreeNode {
+		id++
+		n := TreeNode{ID: id, Label: "n" + lyn.Str(id) + "@" + lyn.Str(d)}
+		if d >= depth {
+			return n
+		}
+		for i := 0; i < fan; i++ {
+			id++
+			n.Kids = append(n.Kids, TreeNode{ID: id, Label: "leaf" + lyn.Str(id)})
+		}
+		n.Kids = append(n.Kids, build(d+1))
+		return n
+	}
+	return build(1)
+}
+
+func CountTree(n TreeNode) int {
+	c := 1
+	for _, k := range n.Kids {
+		c += CountTree(k)
+	}
+	return c
+}
+
+func MaxDepth(n TreeNode) int {
+	m := 0
+	for _, k := range n.Kids {
+		if d := MaxDepth(k); d > m {
+			m = d
+		}
+	}
+	return m + 1
+}

@@ -1,0 +1,68 @@
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+// Ten levels of nesting, each passing children down.
+
+func L1(label string, children lyn.Node) lyn.Node {
+	return <div class="l1" data-level="1"><L2 label={label + "/1"}>{children}</L2></div>
+}
+
+func L2(label string, children lyn.Node) lyn.Node {
+	return <div class="l2" data-level="2"><L3 label={label + "/2"}>{children}</L3></div>
+}
+
+func L3(label string, children lyn.Node) lyn.Node {
+	return <section class="l3"><L4 label={label + "/3"}>{children}</L4></section>
+}
+
+func L4(label string, children lyn.Node) lyn.Node {
+	return <article class="l4"><L5 label={label + "/4"}>{children}</L5></article>
+}
+
+func L5(label string, children lyn.Node) lyn.Node {
+	return <div class="l5"><L6 label={label + "/5"}>{children}</L6></div>
+}
+
+func L6(label string, children lyn.Node) lyn.Node {
+	return <div class="l6"><L7 label={label + "/6"}>{children}</L7></div>
+}
+
+func L7(label string, children lyn.Node) lyn.Node {
+	return <div class="l7"><L8 label={label + "/7"}>{children}</L8></div>
+}
+
+func L8(label string, children lyn.Node) lyn.Node {
+	return <div class="l8"><L9 label={label + "/8"}>{children}</L9></div>
+}
+
+func L9(label string, children lyn.Node) lyn.Node {
+	return <div class="l9"><L10 label={label + "/9"}>{children}</L10></div>
+}
+
+func L10(label string, children lyn.Node) lyn.Node {
+	return (
+		<div class="l10">
+			<p class="path">{label + "/10"}</p>
+			<DeepCounter start={3} />
+			<div class="kids">{children}</div>
+		</div>
+	)
+}
+
+// DeepCounter is an island nested ten components deep.
+func DeepCounter(start int) lyn.Node {
+	n := lyn.State(start)
+	parity := "even"
+	if n%2 != 0 {
+		parity = "odd"
+	}
+	return (
+		<span class="deep-counter">
+			<button id="deep-inc" onClick={() => n++}>+</button>
+			<button id="deep-dec" onClick={() => n--}>-</button>
+			<b id="deep-n">{n}</b> <i id="deep-parity">{parity}</i>
+			{n < 0 && <em id="deep-neg">negative</em>}
+		</span>
+	)
+}
