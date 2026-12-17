@@ -405,7 +405,7 @@ func TestAdminServeHTTPMethodsGuardsSecurityAndAbilities(t *testing.T) {
 	if bare.activeAdminUser(mkAdminReq(http.MethodGet, "/", nil, false)) != nil {
 		t.Fatal("expected nil activeAdminUser on bare Admin")
 	}
-	bare.establishAdminSession(httptest.NewRecorder(), mkAdminReq(http.MethodPost, "/", nil, false), &auth.User{ID: "1"})
+	bare.establishAdminSession(httptest.NewRecorder(), mkAdminReq(http.MethodPost, "/", nil, false), &auth.User{ID: "1"}, adminFromLogin)
 }
 
 // -----------------------------------------------------------------------------
@@ -854,7 +854,7 @@ func TestAdminDiscoveryInferenceAndInvokeBranches(t *testing.T) {
 	if wPolDeny.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 from App.Enforcer, got %d", wPolDeny.Code)
 	}
-	app.Enforcer = nil
+	app.Enforcer = stubAdminPolicyEnforcer{} // without one, the console's own auth manager enforces //lyn:auth
 
 	lyn.SetPermissionEnforcer(stubAdminPermEnforcer{err: lyn.NewRpcError("perm denied", http.StatusForbidden)})
 	wPermDeny := httptest.NewRecorder()
