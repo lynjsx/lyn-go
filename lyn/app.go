@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -168,6 +169,13 @@ func (a *App) devPages() bool {
 
 // ServeHTTP dispatches all Lyn HTTP routes through the middleware pipeline.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "" {
+		// "GET http://host" asks for "/"; middleware that compares paths must see that.
+		r2, u := *r, *r.URL
+		u.Path = "/"
+		r2.URL = &u
+		r = &r2
+	}
 	var handler http.Handler = http.HandlerFunc(a.dispatch)
 	for i := len(a.middlewares) - 1; i >= 0; i-- {
 		handler = a.middlewares[i](handler)
@@ -333,11 +341,13 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. Trailing slash canonicalization (308). The target is built from the
+	// 6. Trailing and repeated leading slash canonicalization (308). Routes ignore extra slashes but
+	// middleware that compares r.URL.Path does not, so "//admin" is redirected, never served as
+	// "/admin". The target is built from the
 	// escaped path and always starts with exactly one "/" so it can never become
 	// a scheme-relative ("//evil.com") or backslash ("/\evil.com") open redirect.
 	esc := r.URL.EscapedPath()
-	if len(esc) > 1 && strings.HasSuffix(esc, "/") {
+	if len(esc) > 1 && (strings.HasSuffix(esc, "/") || strings.HasPrefix(esc, "//")) {
 		target := canonicalRedirectPath(esc)
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
@@ -588,6 +598,14 @@ func (a *App) servePublicFile(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if !withinRealRoot(pub, full) {
 		return false
+	}
+	// One path per file: middleware that guards "/private/" saw what was asked for ("//private/x"),
+	// not the cleaned path that is served.
+	if plain := "/" + strings.TrimLeft(filepath.ToSlash(cleaned), "/"); r.URL.Path != plain {
+		target := (&url.URL{Path: plain, RawQuery: r.URL.RawQuery}).String()
+		w.Header().Set("Location", target)
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return true
 	}
 	http.ServeFile(w, r, full)
 	return true

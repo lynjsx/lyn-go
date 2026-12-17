@@ -1,6 +1,7 @@
 package lyn
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -249,5 +252,94 @@ func TestH48ElementTagNamesAreChecked(t *testing.T) {
 		if out := Render(Element(tag, nil)); out != "<"+tag+"></"+tag+">" {
 			t.Errorf("Element(%q) = %s", tag, out)
 		}
+	}
+}
+
+// H-38: a guard in App.Use compares r.URL.Path, so no other spelling of a path may be served as that path:
+// "//admin" reached the page while the guard saw something that does not start with "/admin".
+func TestH38PathSpellingsDoNotPassAGuard(t *testing.T) {
+	a := r2App()
+	a.BaseDir = t.TempDir()
+	for _, f := range []string{"private/a.txt", "open.txt"} {
+		p := filepath.Join(a.BaseDir, "public", filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("SECRET"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := func(*RenderContext, map[string]string) Node { return RawHTML("SECRET") }
+	for _, p := range []string{"/", "/admin", "/admin/users"} {
+		a.Routes.RegisterPage(PageRoute{Component: "p" + p, Pattern: p, Render: secret})
+	}
+	a.Routes.RegisterEndpoint(EndpointRoute{Name: "e", Method: "POST", Pattern: "/admin/api",
+		Handle: func(context.Context, map[string]string, url.Values, []byte) (any, error) { return "SECRET", nil }})
+	a.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if p := r.URL.Path; p == "/" || p == "/admin" || strings.HasPrefix(p, "/admin/") || strings.HasPrefix(p, "/private/") {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	srv := httptest.NewServer(a)
+	defer srv.Close()
+	// Raw requests: Go's client would tidy the paths first.
+	send := func(method, target string) (int, string, string) {
+		c, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		fmt.Fprintf(c, "%s %s HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", method, target)
+		res, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, res.Header.Get("Location"), string(b)
+	}
+	for _, target := range []string{
+		"/", "/admin", "/admin/", "//admin", "///admin", "//admin/", "//admin/users", "/admin//users", "/%61dmin", "/%2Fadmin",
+		"/admin%0A", "/admin%20", "/admin%00", "/admin%2F", "/admin;x", "/./admin", "/x/../admin", "/%2e/admin", "/%5Cadmin",
+		"http://h", "http://h?x=1", "http://h//admin", "http://h/",
+		"//private/a.txt", "/private//a.txt", "/%2Fprivate/a.txt", "/private/a.txt/", "/./private/a.txt", "/x/../private/a.txt",
+	} {
+		if code, _, body := send("GET", target); code == 200 || strings.Contains(body, "SECRET") {
+			t.Errorf("GET %s passed the guard: %d %.40q", target, code, body)
+		}
+	}
+	if code, _, body := send("POST", "//admin/api"); code == 200 || strings.Contains(body, "SECRET") {
+		t.Errorf("POST //admin/api passed the guard: %d %.40q", code, body)
+	}
+	// The other spellings lead to the plain path, on this host.
+	for target, want := range map[string]string{
+		"//admin?a=1&b=%2F": "/admin?a=1&b=%2F", "//open.txt?v=2": "/open.txt?v=2", "//evil.com/%2e%2e": "/evil.com/%2e%2e",
+		"//evil.com": "/evil.com", "///evil.com/x": "/evil.com/x", "//%5Cevil.com": "/%5Cevil.com",
+	} {
+		if code, loc, _ := send("GET", target); code != http.StatusPermanentRedirect || loc != want {
+			t.Errorf("GET %s = %d to %q, want 308 to %q", target, code, loc, want)
+		}
+	}
+	if code, _, body := send("GET", "/open.txt"); code != 200 || body != "SECRET" {
+		t.Errorf("a plain static file: %d %q", code, body)
+	}
+}
+
+// CORS adds Vary: Origin before the handler runs; a handler's own Vary must not replace it.
+func TestH39HandlerVaryKeepsTheMiddlewares(t *testing.T) {
+	a := r2App()
+	a.Routes.RegisterEndpoint(EndpointRoute{Name: "e", Method: "GET", Pattern: "/api/x",
+		Handle: func(context.Context, map[string]string, url.Values, []byte) (any, error) {
+			return &Response{Headers: http.Header{"Vary": {"Accept"}}, Body: []byte("x")}, nil
+		}})
+	w := httptest.NewRecorder()
+	w.Header().Add("Vary", "Origin")
+	a.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/x", nil))
+	if v := strings.Join(w.Header().Values("Vary"), ", "); !strings.Contains(v, "Origin") || !strings.Contains(v, "Accept") {
+		t.Errorf("Vary = %q", v)
 	}
 }
