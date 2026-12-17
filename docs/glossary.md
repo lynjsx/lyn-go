@@ -218,7 +218,7 @@ The rule that connects a URL (and HTTP method) to the code that answers it. Lyn 
 
 ### Server function (RPC)
 
-RPC means Remote Procedure Call: calling a function that runs on another machine as if it were local. In Lyn, a plain Go function (one that does not return `lyn.Node`) that an event handler calls becomes a server function: the browser sends the arguments as JSON to `POST /_lyn/rpc`, Go runs the function, and the result comes back. You write a normal function call. Lyn generates the endpoint and the fetch code.
+RPC means Remote Procedure Call: calling a function that runs on another machine as if it were local. In Lyn, an **exported** plain Go function (one that does not return `lyn.Node`, such as `Save`) that browser code calls becomes a server function, as does one with a guard (`//lyn:auth`, `//lyn:permission`, ...) or `//lyn:service`: the browser sends the arguments as JSON to `POST /_lyn/rpc`, Go runs the function, and the result comes back. You write a normal function call. Lyn generates the endpoint and the fetch code. Anyone can call a server function over HTTP, so guard it when it needs a signed-in user. An unexported function (`slugify`) is never a server function: browser code runs a JavaScript copy of it, or `lyn check` reports that it can't.
 
 See USERGUIDE §5.
 

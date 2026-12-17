@@ -430,7 +430,7 @@ Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, 
 Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools to see it, and put a `debugger` statement in an event handler to stop there.
 
 **What happens when a page panics in production?**
-The visitor gets a plain 500 (`{"error":"Internal server error"}` or a short HTML message). Outside development Lyn does not write the panic to the log today, so reproduce the problem locally under `lyn serve`, where the panic page and Studio show the details.
+The visitor gets a plain 500 (`{"error":"Internal server error"}` or a short HTML message), without details. The server writes the panic and its stack to the log (`lyn: panic serving GET /path: ...`, through Go's `log` package, so on stderr unless you call `log.SetOutput`). Under `lyn serve` the panic page and Studio show the details instead.
 
 ## Reference
 
