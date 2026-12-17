@@ -301,13 +301,17 @@ func TestAdminDiscoveryAndInvokeIncluding422AndAdminOnlyIsolation(t *testing.T) 
 	// 2. Public RPC
 	app.Server.Register("ui.CatalogKPIs", lyn.ServerFuncMeta{
 		Admin: &lyn.AdminMeta{Group: "Catalog", Type: lyn.AdminStats, Title: "Catalog KPIs", Order: 5},
-		Call:  func(context.Context, []json.RawMessage, map[string]json.RawMessage) (any, error) { return map[string]any{"total": 5}, nil },
+		Call: func(context.Context, []json.RawMessage, map[string]json.RawMessage) (any, error) {
+			return map[string]any{"total": 5}, nil
+		},
 	})
 
 	// 3. Admin-only function (NOT registered on app.Server!)
 	lyn.RegisterAdminFunc("ui.FlushCache", lyn.ServerFuncMeta{
 		Admin: &lyn.AdminMeta{Group: "Operations", Type: lyn.AdminAction, Title: "Flush Cache", Danger: true, Confirm: "Clear all?"},
-		Call:  func(context.Context, []json.RawMessage, map[string]json.RawMessage) (any, error) { return map[string]any{"flushed": true}, nil },
+		Call: func(context.Context, []json.RawMessage, map[string]json.RawMessage) (any, error) {
+			return map[string]any{"flushed": true}, nil
+		},
 	})
 
 	// 4. Programmatic lyn.AdminRegister with validate.ValidationError 422

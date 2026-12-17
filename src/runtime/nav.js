@@ -137,18 +137,60 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
     return !nonces || nonces.indexOf(script.nonce || script.getAttribute('nonce') || '') >= 0;
   }
 
-  /** Runs a script from a fetched page (component registrations) with this page's CSP nonce. */
-  function runScript(code) {
+  /**
+   * The component a script's code is for, when it holds the code of just one: the name in its one
+   * __lyn.guard("pkg.Name", ...), or else in its one __lyn.register("pkg.Name", ...). Otherwise null.
+   */
+  function scriptComponent(code) {
+    for (const call of ['guard', 'register']) {
+      const re = new RegExp('__lyn\\.' + call + '\\(\\s*("(?:[^"\\\\\\n]|\\\\.)*")', 'g');
+      const first = re.exec(code);
+      if (!first) continue;
+      if (re.exec(code)) return null;
+      try {
+        return JSON.parse(first[1]);
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Runs a script from a fetched page (component registrations) with this page's CSP nonce. Like the page's own
+   * scripts on a first load, each runs on its own: one that throws is reported (where: 'navigating', 'hot reload')
+   * and the scripts after it still run, so one broken island never takes down the others.
+   */
+  function runScript(code, where) {
+    const failed = (err) => report(err, scriptComponent(code), where || 'navigating');
     if (typeof lyn.evalScript === 'function') {
-      lyn.evalScript(code);
+      try {
+        lyn.evalScript(code);
+      } catch (err) {
+        failed(err);
+      }
       return;
     }
     const el = document.createElement('script');
     const nonce = scriptNonce();
     if (nonce) el.setAttribute('nonce', nonce);
     el.textContent = code;
-    document.body.appendChild(el);
-    el.parentNode.removeChild(el);
+    // A browser doesn't throw an added script's error to the code that added it: it fires "error" on the window
+    // while the script runs. Taken there, it is reported like the others, once (not also as uncaught).
+    const onError = (event) => {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      failed(event && event.error !== undefined && event.error !== null ? event.error : new Error((event && event.message) || 'the script failed'));
+    };
+    const listen = typeof global.addEventListener === 'function' && typeof global.removeEventListener === 'function';
+    if (listen) global.addEventListener('error', onError);
+    try {
+      document.body.appendChild(el);
+    } catch (err) {
+      failed(err);
+    } finally {
+      if (listen) global.removeEventListener('error', onError);
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }
   }
 
   /** Adds the new page's <head> elements this document doesn't have yet (stylesheets, meta tags). */
@@ -210,7 +252,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
 
     // One script, or while debugging, the runtime's part and then each component's
     for (const script of Array.from(next.querySelectorAll('script[data-lyn-components]'))) {
-      if (allowedBy(nonces, script)) runScript(script.textContent);
+      if (allowedBy(nonces, script)) runScript(script.textContent, 'navigating');
     }
     hydrateAll();
     return oldSlot;
@@ -322,7 +364,9 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
     }
     if (seq !== nav.seq) return; // a newer navigation started
 
-    if (!page || page.html === null) {
+    // Where the request ended up, after redirects: another site's page is never swapped into this one
+    const finalUrl = page ? new URL(page.url, global.location.href) : null;
+    if (!page || page.html === null || finalUrl.origin !== global.location.origin) {
       fullLoad(page ? page.url : url.href);
       return;
     }
@@ -332,7 +376,6 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
       return;
     }
 
-    const finalUrl = new URL(page.url, global.location.href);
     if (!finalUrl.hash && url.hash) finalUrl.hash = url.hash;
     if (!opts.pop) {
       saveScroll();

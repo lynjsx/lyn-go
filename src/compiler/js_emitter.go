@@ -225,7 +225,9 @@ func assembleComponentJS(b *IslandBindings) string {
 		reg = "(()=>{" + deriveDecl(b.Derive) + reg + "})();"
 	}
 	out.WriteString(reg)
-	return out.String()
+	// In lyn.guard(): an exception in this component's code (its helpers, its registration) is reported with its
+	// name, and the components after it in the same script still register and hydrate
+	return "window.__lyn&&window.__lyn.guard(" + string(compJSON) + ",()=>{\n" + out.String() + "\n});"
 }
 
 // deriveDecl declares the memoised derive function __D for a component's bindings (plain when the core runtime
