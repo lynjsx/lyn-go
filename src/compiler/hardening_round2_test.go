@@ -104,3 +104,52 @@ func TestH13RateLimitKeyMayComeFirst(t *testing.T) {
 		t.Fatalf("rate limit = %+v, want 5 per 600 s", rl)
 	}
 }
+
+// H-48: a server function with a guard must stay on the server, even when the browser could run its body.
+func TestH48GuardedFunctionsAreNotCompiledIntoTheBrowser(t *testing.T) {
+	for _, guard := range []string{"//lyn:auth admin", "//lyn:permission pricing.view", "//lyn:ratelimit 5 60", "//lyn:middleware audit", "//lyn:service pricing", "//lyn:admin group=Pricing"} {
+		src := `package ui
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+` + guard + `
+func Margin(n int) string {
+	if n > 3 {
+		return "SECRET-MARGIN-42"
+	}
+	return "none"
+}
+
+func Counter() lyn.Node {
+	n := lyn.State(0)
+	return <button onClick={func() { n++ }}>{Margin(n)}</button>
+}
+`
+		dir := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(dir, "ui"), 0o755)
+		for name, content := range map[string]string{"go.mod": "module shop\n\ngo 1.24\n", "lyn.json": `{"sources":{"ui":""}}`, "ui/counter.lyng": src} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := CompileProject(dir, false)
+		if err != nil {
+			t.Fatalf("%s: %v", guard, err)
+		}
+		found := false
+		for _, f := range res.Compiled {
+			for _, js := range f.ComponentJS {
+				found = true
+				if strings.Contains(js, "SECRET-MARGIN-42") {
+					t.Errorf("%s: the function's body was sent to the browser", guard)
+				}
+				if !strings.Contains(js, "serverValue(") {
+					t.Errorf("%s: the browser does not ask the server:\n%s", guard, js)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("no browser code")
+		}
+	}
+}
