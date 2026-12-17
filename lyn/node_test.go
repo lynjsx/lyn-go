@@ -305,6 +305,11 @@ func TestCollectionAndFormattingHelpers(t *testing.T) {
 		{1234567.89, 2, "1,234,567.89"},
 		{-123456.5, 1, "-123,456.5"},
 		{1000000, -3, "1,000,000"},
+		// DC-20 (feedback/doc-challenge-2026-12-17.md): not "+,Inf" and "-+,Inf"
+		{math.Inf(1), 2, "+Inf"},
+		{math.Inf(-1), 2, "-Inf"},
+		{math.NaN(), 2, "NaN"},
+		{0.125, 2, "0.12"}, // Go rounds the exact value half to even; the browser does the same (parity test)
 	}
 	for _, tc := range fmtCases {
 		if got := lyn.FormatNumber(tc.val, tc.dec); got != tc.want {
@@ -386,6 +391,28 @@ func TestCollectionAndFormattingHelpers(t *testing.T) {
 	for _, tc := range substrCases {
 		if got := lyn.Substr(tc.s, tc.start, tc.len); got != tc.want {
 			t.Errorf("Substr(%q, %d, %d) = %q, want %q", tc.s, tc.start, tc.len, got, tc.want)
+		}
+	}
+}
+
+// DC-22: text children as the browser shows them: booleans and nil pointers render nothing, other pointers
+// their value (not an address).
+func TestTextOfBoolsAndPointers(t *testing.T) {
+	var nilInt *int
+	n := 7
+	s := "hi"
+	cases := []struct {
+		val  any
+		want string
+	}{
+		{true, ""}, {false, ""}, {nil, ""}, {nilInt, ""}, {&n, "7"}, {&s, "hi"}, {&customStringer{"str"}, "str"},
+	}
+	for _, tc := range cases {
+		if got := lyn.TextString(tc.val); got != tc.want {
+			t.Errorf("TextString(%#v) = %q, want %q", tc.val, got, tc.want)
+		}
+		if got := lyn.ChildHTML(tc.val); got != tc.want {
+			t.Errorf("ChildHTML(%#v) = %q, want %q", tc.val, got, tc.want)
 		}
 	}
 }

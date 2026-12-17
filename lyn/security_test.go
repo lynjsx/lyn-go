@@ -483,6 +483,21 @@ func TestSafeURLAndURLAttributes(t *testing.T) {
 	if got := render("img", lyn.Attr{Name: "srcset", Value: "a.png 1x, b.png 2x"}); !strings.Contains(got, `srcset="a.png 1x, b.png 2x"`) {
 		t.Fatalf("safe srcset changed: %s", got)
 	}
+	// DC-18: a srcset candidate with whitespace inside its scheme is refused, as one URL would be
+	if got := render("img", lyn.Attr{Name: "srcset", Value: " jav\tascript:alert(5)"}); !strings.Contains(got, `srcset="about:invalid#lyn-unsafe-url"`) {
+		t.Fatalf("srcset with an embedded tab not sanitised: %s", got)
+	}
+	// DC-19: data:image/* only where it loads as an image, never in a frame, where an SVG runs its script
+	for _, tag := range []string{"iframe", "embed", "frame", "audio", "script"} {
+		if got := render(tag, lyn.Attr{Name: "src", Value: "data:image/svg+xml,<svg onload=alert(1)>"}); !strings.Contains(got, `src="about:invalid#lyn-unsafe-url"`) {
+			t.Errorf("data:image/svg+xml allowed in <%s src>: %s", tag, got)
+		}
+	}
+	for _, tc := range [][2]string{{"img", "src"}, {"source", "srcset"}, {"input", "src"}, {"video", "poster"}} {
+		if got := render(tc[0], lyn.Attr{Name: tc[1], Value: "data:image/png;base64,AAAA"}); !strings.Contains(got, `="data:image/png;base64,AAAA"`) {
+			t.Errorf("data:image refused in <%s %s>: %s", tc[0], tc[1], got)
+		}
+	}
 	if got := render("a", lyn.Attr{Name: "ping", Value: "/track javascript:x"}); !strings.Contains(got, "about:invalid") {
 		t.Fatalf("ping not sanitised: %s", got)
 	}
