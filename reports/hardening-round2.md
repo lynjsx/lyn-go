@@ -43,6 +43,11 @@ only check that a fix doesn't go too far or leave a gap of its own (`TestH45Full
 | Webhook guard | 6to4, Teredo, IPv4-compatible and site-local IPv6 addresses counted as public. | Blocked. Whether such an address reaches an internal host depends on the network; this was not tried. | `TestPublicIPRejectsTunnelledAddresses` |
 | H-43 UI kit | Registry downloads followed redirects to any host, files over 2 MiB were cut off without an error, and `--force` wrote through a symbolic link. | Same host only; an error; the link is replaced (`src/ui/uikit.go`). | `TestH43RemoteFetchStaysOnItsHost`, `TestH43OversizedRemoteFileIsAnError`, `TestH43ForceDoesNotWriteThroughASymlink` |
 | H-47 Race | Concurrent failures of one shared `*RpcError` raced and changed its status. | It is copied. | `TestH47SharedRpcErrorIsNotModified` |
+| **H-48 HTML content** | Markers inside `html={...}` were taken for Lyn's own, whether the server or the browser put the HTML in: a click on a planted `data-pe-e` or `data-pe-h` ran the component's handler, and a planted `data-pe-id` became a working component. Sanitizers often keep `data-*`. `<form><input name="closest"></form>` there stopped every island of the page. Seen in Chrome. | Server and browser mark the element with `data-pe-html`, and nothing in it is hydrated (`lyn/node.go`, `lyn.js`, `blocks.js`). | `TestH48HTMLContentCannotUseIslandMarkers`, `...CannotUseForwardedHandlers`, `...CannotSteerRowHandlers`, `TestH48HTMLSetInTheBrowserCannotUseIslandMarkers`, `TestH48HTMLInListsCannotUseIslandMarkers`, `TestH48FormControlNamesDoNotStopIslands`, `TestH48TrustedHTMLIsMarked` (need node, except the last) |
+| **H-48 Navigation** | SPA navigation swapped in a download or a sandboxed page that copies a page of the site, and ran its scripts. Scripts that the new page's CSP nonces would block ran with this page's nonce. A `<lyn-slot>` in `html={...}` could take the page's place. | Those responses are left to the browser; only scripts with a nonce of the new page run; such slots are skipped (`nav.js`). | `TestNavigationSwapsInOnlyPages` (node) |
+| H-48 Styles | A style map value such as `red; position: fixed` added a declaration of its own, on the server and in the browser. Seen in Chrome. | `;`, `{` and `}` are escaped on both sides, with the same text (`cssEscape`). | `TestH48StyleMapValuesStayInTheirProperty`, `TestClassStyleMapParity` |
+| H-48 `data` | `<object data={url}>` accepted `javascript:` URLs. | Checked like `href`, on both sides. | `TestH48ObjectDataIsAURL`, `TestH48ObjectDataIsAURLInTheBrowser` |
+| H-48 `__lynZ` | An element with `id="__lynZ"` took the place of the z-index store and broke `lyn.ZIndex` in the browser. | Only a plain object is trusted (`go.js`). | `TestClobberedZIndexState` (node) |
 | H-48 Element | `lyn.Element(tag, ...)` with a tag from data could open other markup. | Invalid names become `span` (`lyn/node.go`). | `TestH48ElementTagNamesAreChecked` |
 | H-52 CI | Actions were pinned to tags, and checkout kept its token. | Pinned to commits, `persist-credentials: false`. | none |
 
@@ -94,13 +99,21 @@ and a 60 KB boundary are refused. Forms with more fields than the Go version's l
     paths that start with `//` redirect first and then answer 404.
 15. **Mail addresses** with spaces, control characters or angle brackets in the address itself are `ErrInvalidHeader`,
     quoted ones (`"a b"@x.com`) included.
-16. **Studio SQL** refuses nested comments, backslashes in double quotes, `$$` strings on PostgreSQL, and `#` and `--x`
+16. **`html={...}`** elements carry `data-pe-html=""`, and components inside the HTML are no longer hydrated. Write such a
+    component in the markup instead of passing its rendered HTML.
+17. **Style maps** escape `;`, `{` and `}` in names and values. If you passed several declarations in one value, give
+    each its own key, or pass the whole style as a string. Empty values are left out of `map[string]any` too.
+18. **`data` attributes** (`<object data>`) refuse `javascript:`, `vbscript:` and `data:` URLs; `lyn.TrustedURL` still
+    passes.
+19. **SPA navigation** loads downloads and sandboxed pages as a normal page load. If a page's CSP header has nonces, its
+    inline scripts need one of them, as on a full load.
+20. **Studio SQL** refuses nested comments, backslashes in double quotes, `$$` strings on PostgreSQL, and `#` and `--x`
     comments on MySQL.
 
 ## Left open
 
-- Style maps: a value with `;` adds further CSS declarations (`formatStyle` in `lyn/node.go` and `applyAttr` in the shared
-  `lyn.js`). Both sides have to change together, so this waits for the shared runtime.
+- `lyn.RawHTML(s)` among an element's children has no element to mark, and rendered components pass through it, so
+  markers in it still work. Its doc comment and `docs/components.md` say to use `html={...}` for HTML from users.
 - Sessions, rate limits and the service mesh's replay cache are kept per process. With several processes, each counts for
   itself. A shared store needs an atomic "increment with expiry", which `cache.Store` doesn't have.
 - App sessions (not the console's) go on after a password change unless the app calls `RevokeUserTokens`, as documented.
@@ -115,11 +128,13 @@ and a 60 KB boundary are refused. Forms with more fields than the Go version's l
 
 ## Verification
 
-- `go build ./... && go vet ./... && go test -race -count=1 ./...` with Go 1.27.5: all 25 packages pass, 672 top-level
+- `go build ./... && go vet ./... && go test -race -count=1 ./...` with Go 1.27.5: all 25 packages pass, 684 top-level
   tests, no skips, no races. `go vet` and `go test ./...` also pass with Go 1.24.13.
 - Examples with the `lyn` CLI of this branch: `site`, `bank`, `coop` pass `lyn check` and `lyn build`; `bank` and `coop`
   pass `lyn test -race`; `roster` and `taskboard` pass `lyn check` and `lyn test`.
 - `govulncheck ./...`: no vulnerabilities (round 1's six toolchain findings are fixed in Go 1.27.5).
 - Integration tests (`integration/`) against PostgreSQL 17 and MariaDB 12.3 servers started for this: all 15 pass with
   `-race`, no skips.
+- Browser runtime: the tests run the built files in node on a small fake DOM (`src/runtime/testdata`). Markers in HTML, form
+  controls and style values were also tried in headless Chrome, before and after. Navigation was only tested in node.
 - Not run: the changed workflow file on GitHub, and the Studio SQL test on Oracle's MySQL (only MariaDB here).
