@@ -224,8 +224,12 @@ func TestCompileExampleSiteProject(t *testing.T) {
 			t.Errorf("expected endpoint %q, got %+v", want, epPatterns)
 		}
 	}
-	if len(res.RPCFuncs) != 1 || res.RPCFuncs[0].Name != "AddToCart" {
-		t.Errorf("expected 1 RPC func AddToCart, got %+v", res.RPCFuncs)
+	var rpcNames []string
+	for _, fn := range res.RPCFuncs {
+		rpcNames = append(rpcNames, fn.Name)
+	}
+	if got := strings.Join(rpcNames, ","); got != "AddToCart,QuoteDelivery" && got != "QuoteDelivery,AddToCart" {
+		t.Errorf("expected the server functions AddToCart and QuoteDelivery, got %s", got)
 	}
 	if res.NotFound == nil {
 		t.Errorf("expected NotFound page to be discovered")

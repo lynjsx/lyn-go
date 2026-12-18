@@ -6,6 +6,8 @@ import (
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"site/ui"
+
+	"site/ui/components"
 )
 
 // /products?sort=price&q=tea
@@ -56,6 +58,7 @@ func Index() lyn.Node {
 				})}
 			</ul>
 			{len(items) == 0 ? <p>No products match "{q}".</p> : nil}
+			<components.DeliveryQuote />
 		</section>
 	)
 }

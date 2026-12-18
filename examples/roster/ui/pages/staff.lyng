@@ -8,6 +8,8 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"roster/store"
+
+	"roster/ui/components"
 )
 
 func Staff() lyn.Node {
@@ -213,6 +215,7 @@ func Staff() lyn.Node {
 					})}
 				</section>
 			)}
+			<components.ShiftCheck />
 		</div>
 	)
 }

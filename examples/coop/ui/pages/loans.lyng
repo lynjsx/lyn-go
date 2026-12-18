@@ -19,6 +19,7 @@ func Loans() lyn.Node {
 	return (
 		<components.Shell title="Loans & Co-Makers" subtitle="Configurable Loan Products, Live Amortization Quote, Co-Maker Guarantees & Repayments" activePath="/loans" member={view.Member} badges={data.GetNavBadges(m.ID)}>
 			<components.LoansPortal initial={view} initialQuote={initQuote} />
+			<components.CoMakerCheck />
 		</components.Shell>
 	)
 }
