@@ -73,6 +73,9 @@ type Manager struct {
 	Sessions    *SessionStore
 	RateLimiter *RateLimiter
 	TokenSecret []byte
+	// TokenAudience names this app or API in the tokens IssueToken makes ("aud"). VerifyToken then refuses tokens
+	// made for another one that shares TokenSecret, and those made before it was set.
+	TokenAudience string
 	// Revocations stores per-user "not before" cut-offs used by RevokeUserTokens. Defaults to an
 	// in-memory store; plug a persistent implementation in for multi-process deployments.
 	Revocations RevocationStore
@@ -571,6 +574,10 @@ func (m *Manager) StopImpersonatingSession(_ http.ResponseWriter, r *http.Reques
 // TokenTypeAccess is the `typ` claim of bearer tokens issued by IssueToken.
 const TokenTypeAccess = "access"
 
+// TokenLeeway is how far the clocks of the servers that issue and check tokens may be apart: a token is
+// accepted this long after it expires, and when it was issued this far in the future.
+const TokenLeeway = 30 * time.Second
+
 // tokenMACDomain domain-separates bearer-token MACs from every other HMAC computed with the same
 // key (OAuth state cookies, service tokens, signed URLs...).
 const tokenMACDomain = "lyn-auth-token.v1."
@@ -578,6 +585,7 @@ const tokenMACDomain = "lyn-auth-token.v1."
 // TokenClaims is the payload of a stateless HMAC-SHA256 bearer token.
 type TokenClaims struct {
 	Typ       string   `json:"typ"`
+	Aud       string   `json:"aud,omitempty"` // the app or API the token is for
 	Sub       string   `json:"sub"`
 	Email     string   `json:"email,omitempty"`
 	Role      string   `json:"role,omitempty"`
@@ -593,8 +601,18 @@ func macToken(secret []byte, domain, payload string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// IssueToken creates a signed stateless HMAC-SHA256 token valid for ttl.
+// IssueToken creates a signed stateless HMAC-SHA256 bearer token valid for ttl (<= 0 means 24 hours), for
+// m.TokenAudience.
 func (m *Manager) IssueToken(u *User, ttl time.Duration) (string, error) {
+	return m.IssueTokenFor(u, ttl, TokenTypeAccess, m.TokenAudience)
+}
+
+// IssueTokenFor creates a token of another type (typ, e.g. "download") or for another app or API (aud; "" for
+// none). Only VerifyTokenFor with the same typ and aud accepts it, so it doesn't sign anybody in.
+func (m *Manager) IssueTokenFor(u *User, ttl time.Duration, typ, aud string) (string, error) {
+	if typ == "" {
+		return "", errors.New("auth: a token needs a type")
+	}
 	if u == nil || u.ID == "" {
 		return "", errors.New("auth: IssueToken requires a user with a non-empty ID")
 	}
@@ -603,7 +621,8 @@ func (m *Manager) IssueToken(u *User, ttl time.Duration) (string, error) {
 	}
 	now := time.Now()
 	claims := TokenClaims{
-		Typ:       TokenTypeAccess,
+		Typ:       typ,
+		Aud:       aud,
 		Sub:       u.ID,
 		Email:     u.Email,
 		Role:      u.Role,
@@ -623,8 +642,14 @@ func (m *Manager) IssueToken(u *User, ttl time.Duration) (string, error) {
 	return payload + "." + macToken(key, tokenMACDomain, payload), nil
 }
 
-// VerifyToken validates signature, type, subject, expiry and revocation of a token issued by IssueToken.
+// VerifyToken validates signature, type, audience, subject, expiry and revocation of a token issued by IssueToken.
 func (m *Manager) VerifyToken(token string) (*TokenClaims, error) {
+	return m.VerifyTokenFor(token, TokenTypeAccess, m.TokenAudience)
+}
+
+// VerifyTokenFor validates a token issued by IssueTokenFor with the same typ and aud. A token that names an
+// audience is refused when aud is "".
+func (m *Manager) VerifyTokenFor(token, typ, aud string) (*TokenClaims, error) {
 	payload, sig, ok := strings.Cut(token, ".")
 	if !ok {
 		return nil, errors.New("malformed token")
@@ -645,14 +670,21 @@ func (m *Manager) VerifyToken(token string) (*TokenClaims, error) {
 	if err := json.Unmarshal(raw, &claims); err != nil {
 		return nil, err
 	}
-	if claims.Typ != TokenTypeAccess {
+	if typ == "" || claims.Typ != typ {
 		return nil, errors.New("invalid token type")
+	}
+	if claims.Aud != aud {
+		return nil, errors.New("token is for another audience")
 	}
 	if claims.Sub == "" {
 		return nil, errors.New("token has no subject")
 	}
-	if time.Now().Unix() > claims.Exp {
+	now := time.Now()
+	if now.Add(-TokenLeeway).Unix() > claims.Exp {
 		return nil, errors.New("token expired")
+	}
+	if claims.IssuedAt > now.Add(TokenLeeway).UnixMilli() {
+		return nil, errors.New("token issued in the future")
 	}
 	if m.revoked(claims.Sub, claims.IssuedAt) {
 		return nil, errors.New("token revoked")

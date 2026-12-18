@@ -445,16 +445,15 @@ func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	if sess == nil {
 		return nil, false
 	}
-	v, ok := sess.GetValue(adminSessionKey)
-	if !ok {
+	if _, ok := sess.GetValue(adminSessionKey); !ok {
 		return nil, false
 	}
-	s, ok := v.(adminSession)
+	s, ok := auth.SessionValue[adminSession](sess, adminSessionKey) // a stored session holds it as JSON
 	if !ok || s.User == nil || a.Auth.Revoked(s.User.ID, s.At) {
 		return nil, true
 	}
 	u = a.currentAdminUser(r.Context(), s)
-	if u == nil || u.PasswordHash != s.PasswordHash {
+	if u == nil || (s.Source != adminFromLogin && passwordMark(u) != s.PasswordMark) {
 		return nil, true
 	}
 	return u, false
@@ -465,8 +464,13 @@ type adminSession struct {
 	User   *auth.User
 	At     time.Time
 	Source adminUserSource
-	// PasswordHash is the account's at sign-in, as currentAdminUser read it.
-	PasswordHash string
+	// PasswordMark is a digest of the account's password hash at sign-in, as currentAdminUser read it.
+	PasswordMark string
+}
+
+func passwordMark(u *auth.User) string {
+	sum := sha256.Sum256([]byte("lyn-admin-session:" + u.PasswordHash))
+	return hex.EncodeToString(sum[:])
 }
 
 // adminUserSource says where a console account came from, and so where to look it up again.
@@ -874,7 +878,7 @@ func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u 
 		if sess := a.Auth.Sessions.Lookup(req2); sess != nil {
 			s := adminSession{User: u, At: time.Now(), Source: source}
 			if cur := a.currentAdminUser(r.Context(), s); cur != nil {
-				s.PasswordHash = cur.PasswordHash
+				s.PasswordMark = passwordMark(cur)
 			}
 			sess.Set(adminSessionKey, s)
 		}

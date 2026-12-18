@@ -1,15 +1,18 @@
 package auth
 
 import (
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/cache"
 )
 
 // Session represents a per-browser HTTP session with CSRF protection and flash data.
@@ -23,6 +26,11 @@ type Session struct {
 	ExpiresAt time.Time
 	createdAt time.Time // when the session ID was issued; MaxLifetime counts from here
 	secure    bool      // whether the session was created over HTTPS (used when no request is at hand)
+
+	// Of a session that lives in a Backend or cookie: where to save it, and the request that read it.
+	store *SessionStore
+	w     http.ResponseWriter
+	r     *http.Request
 }
 
 // CookieSecureMode selects how the session cookie's Secure attribute is decided.
@@ -38,7 +46,8 @@ const (
 	SecureNever
 )
 
-// SessionStore manages HTTP cookie sessions in memory (thread-safe).
+// SessionStore manages HTTP cookie sessions (thread-safe): in memory, or in Backend, or in the cookie itself
+// (UseCookies).
 type SessionStore struct {
 	mu         sync.RWMutex
 	sessions   map[string]*Session
@@ -52,6 +61,14 @@ type SessionStore struct {
 	Secure bool
 	// SecureMode decides the Secure attribute when Secure is false (default SecureAuto).
 	SecureMode CookieSecureMode
+	// Backend keeps sessions in a store that outlives the process and that several processes can share, such as
+	// cache.NewDatabaseStore(conn, "_lyn_sessions"), cache.NewRedisStore(...) or cache.NewFileStore(dir). nil:
+	// in memory. Set it before the app starts, and change sessions with Set, Delete and Flash (a change made in
+	// the Values map directly isn't saved).
+	Backend cache.Store
+
+	cookieAEAD cipher.AEAD // set by UseCookies
+	locks      sessionLocks
 
 	pruneAt   int
 	lastPrune time.Time
@@ -130,11 +147,18 @@ func (s *SessionStore) Lookup(r *http.Request) *Session {
 	if r == nil {
 		return nil
 	}
+	now := time.Now()
+	if !s.inMemory() {
+		sess, err := s.load(nil, r, s.cookieValue(nil, r), now)
+		if err != nil {
+			log.Printf("[lyn] session: %v", err) // nobody is signed in while the Backend can't tell
+		}
+		return sess
+	}
 	c, err := r.Cookie(s.CookieName)
 	if err != nil || c.Value == "" {
 		return nil
 	}
-	now := time.Now()
 	s.mu.RLock()
 	sess, ok := s.sessions[c.Value]
 	s.mu.RUnlock()
@@ -185,6 +209,9 @@ func (s *SessionStore) Get(w http.ResponseWriter, r *http.Request) *Session {
 }
 
 func (s *SessionStore) getAt(w http.ResponseWriter, r *http.Request, now time.Time) *Session {
+	if !s.inMemory() {
+		return s.getSaved(w, r, now)
+	}
 	var sid string
 	if r != nil {
 		if c, err := r.Cookie(s.CookieName); err == nil && c.Value != "" {
@@ -215,7 +242,16 @@ func (s *SessionStore) getAt(w http.ResponseWriter, r *http.Request, now time.Ti
 		s.pruneExpiredLocked(now)
 	}
 
-	sess := &Session{
+	sess := s.newSession(r, now)
+	s.sessions[sess.ID] = sess
+	if w != nil {
+		s.writeCookie(w, sess.ID, int(s.TTL.Seconds()), s.cookieSecure(r, sess.secure))
+	}
+	return sess
+}
+
+func (s *SessionStore) newSession(r *http.Request, now time.Time) *Session {
+	return &Session{
 		ID:        randomHex(32),
 		Values:    make(map[string]any),
 		FlashNext: make(map[string]any),
@@ -225,11 +261,6 @@ func (s *SessionStore) getAt(w http.ResponseWriter, r *http.Request, now time.Ti
 		createdAt: now,
 		secure:    isHTTPS(r),
 	}
-	s.sessions[sess.ID] = sess
-	if w != nil {
-		s.writeCookie(w, sess.ID, int(s.TTL.Seconds()), s.cookieSecure(r, sess.secure))
-	}
-	return sess
 }
 
 // Regenerate rotates the session ID (mitigating session fixation on login).
@@ -238,6 +269,23 @@ func (s *SessionStore) Regenerate(w http.ResponseWriter, sess *Session) {
 }
 
 func (s *SessionStore) regenerate(w http.ResponseWriter, r *http.Request, sess *Session) {
+	if !s.inMemory() {
+		defer s.lockSession(sess)()
+		oldID := sess.ID
+		sess.ID, sess.CSRF, sess.createdAt = randomHex(32), randomHex(24), time.Now()
+		sess.ExpiresAt = s.expiry(sess.createdAt, sess.createdAt)
+		if r != nil {
+			sess.secure = isHTTPS(r)
+		}
+		if sess.store == nil {
+			return // read while the Backend was down: nothing to rotate
+		}
+		s.regenerateSaved(w, r, sess, oldID)
+		if w != nil && s.cookieAEAD == nil {
+			s.writeCookie(w, sess.ID, int(s.TTL.Seconds()), s.cookieSecure(r, sess.secure))
+		}
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess.mu.Lock()
@@ -261,7 +309,15 @@ func (s *SessionStore) regenerate(w http.ResponseWriter, r *http.Request, sess *
 // Destroy deletes the session and clears the browser cookie.
 func (s *SessionStore) Destroy(w http.ResponseWriter, sess *Session) {
 	hint := false
-	if sess != nil {
+	if sess != nil && !s.inMemory() {
+		unlock := s.lockSession(sess)
+		hint = sess.secure
+		if sess.store != nil && s.cookieAEAD == nil {
+			s.deleteSaved(sess.r, sess.ID)
+		}
+		sess.store = nil // a later Set must not bring it back
+		unlock()
+	} else if sess != nil {
 		s.mu.Lock()
 		sess.mu.RLock()
 		id := sess.ID
@@ -276,6 +332,21 @@ func (s *SessionStore) Destroy(w http.ResponseWriter, sess *Session) {
 }
 
 func (s *SessionStore) writeCookie(w http.ResponseWriter, val string, maxAge int, secure bool) {
+	if s.cookieAEAD != nil {
+		// One answer may change the session several times: only the last cookie counts
+		set := w.Header()["Set-Cookie"]
+		kept := make([]string, 0, len(set)+1)
+		for _, c := range set {
+			if !strings.HasPrefix(c, s.CookieName+"=") {
+				kept = append(kept, c)
+			}
+		}
+		if len(kept) == 0 {
+			w.Header().Del("Set-Cookie")
+		} else {
+			w.Header()["Set-Cookie"] = kept
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.CookieName,
 		Value:    val,
@@ -292,12 +363,12 @@ func (sess *Session) Set(k string, v any) {
 	if sess == nil {
 		return
 	}
-	sess.mu.Lock()
-	if sess.Values == nil {
-		sess.Values = make(map[string]any)
-	}
-	sess.Values[k] = v
-	sess.mu.Unlock()
+	sess.change(func() {
+		if sess.Values == nil {
+			sess.Values = make(map[string]any)
+		}
+		sess.Values[k] = v
+	})
 }
 
 // GetValue retrieves a value from the session in a thread-safe manner.
@@ -313,11 +384,11 @@ func (sess *Session) GetValue(k string) (any, bool) {
 
 // clear drops every stored and flashed value.
 func (sess *Session) clear() {
-	sess.mu.Lock()
-	sess.Values = make(map[string]any)
-	sess.FlashNext = make(map[string]any)
-	sess.FlashNow = make(map[string]any)
-	sess.mu.Unlock()
+	sess.change(func() {
+		sess.Values = make(map[string]any)
+		sess.FlashNext = make(map[string]any)
+		sess.FlashNow = make(map[string]any)
+	})
 }
 
 // Delete removes a key from the session in a thread-safe manner.
@@ -325,9 +396,12 @@ func (sess *Session) Delete(k string) {
 	if sess == nil {
 		return
 	}
-	sess.mu.Lock()
-	delete(sess.Values, k)
-	sess.mu.Unlock()
+	if sess.store != nil {
+		if _, ok := sess.GetValue(k); !ok {
+			return // nothing to save
+		}
+	}
+	sess.change(func() { delete(sess.Values, k) })
 }
 
 // VerifyCSRF checks token against the session CSRF token in constant time.
@@ -346,25 +420,35 @@ func (sess *Session) VerifyCSRF(token string) bool {
 
 // Flash stores a one-request message for the next request.
 func (sess *Session) Flash(key string, val any) {
-	sess.mu.Lock()
-	if sess.FlashNext == nil {
-		sess.FlashNext = make(map[string]any)
-	}
-	sess.FlashNext[key] = val
-	sess.mu.Unlock()
+	sess.change(func() {
+		if sess.FlashNext == nil {
+			sess.FlashNext = make(map[string]any)
+		}
+		sess.FlashNext[key] = val
+	})
 }
 
 // PullFlash reads and consumes a flashed value.
 func (sess *Session) PullFlash(key string) (any, bool) {
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	if v, ok := sess.FlashNow[key]; ok {
-		delete(sess.FlashNow, key)
-		return v, true
+	if sess.store != nil {
+		sess.mu.RLock()
+		_, now := sess.FlashNow[key]
+		_, next := sess.FlashNext[key]
+		sess.mu.RUnlock()
+		if !now && !next {
+			return nil, false // nothing to save
+		}
 	}
-	if v, ok := sess.FlashNext[key]; ok {
-		delete(sess.FlashNext, key)
-		return v, true
-	}
-	return nil, false
+	var val any
+	found := false
+	sess.change(func() {
+		for _, from := range []map[string]any{sess.FlashNow, sess.FlashNext} {
+			if v, ok := from[key]; ok {
+				delete(from, key)
+				val, found = v, true
+				return
+			}
+		}
+	})
+	return val, found
 }
