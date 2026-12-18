@@ -481,6 +481,74 @@ undone, err := migrator.Rollback(ctx, 1) // undoes the last batch (all files app
 status, err := migrator.Status(ctx)      // []db.MigrationStatus{{Name, Applied, Batch}, ...}
 ```
 
+Or from a terminal, with your app's own connection:
+
+```bash
+lyn migrate                      # runs what has not run yet
+lyn migrate:rollback --step=1    # undoes the last batch
+lyn migrate:status --json
+./app migrate                    # the same, with the built binary on the server
+```
+
+They run `database/migrations/*.sql` and the migrations your app registers, on the connection `main` opens before
+`app.MustRun()`; `--database=<name>` picks another one.
+
+### Write a migration in Go
+
+**File: `database/migrations/20261201_100000_create_invoices.go`**
+
+```go
+package migrations
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+func init() {
+	db.RegisterMigrations(db.Migration{
+		Name: "20261201_100000_create_invoices",
+		Up: func(ctx context.Context, c *db.Connection) error {
+			return c.CreateTable(ctx, "invoices", func(t *db.TableBlueprint) {
+				t.ID()
+				t.ForeignID("order_id", "orders").OnDelete("cascade")
+				t.Decimal("total", 10, 2)
+				t.Enum("status", "open", "paid")
+				t.Date("due_on").SetNullable()
+				t.Timestamps()
+			})
+		},
+		Down: func(ctx context.Context, c *db.Connection) error {
+			return c.DropTableIfExists(ctx, "invoices")
+		},
+	})
+}
+```
+
+It runs the same on every database, and is part of the binary. Import the folder once, in `main.go`:
+`_ "app/database/migrations"`.
+
+### Make a page to edit a table: `lyn make:crud`
+
+```bash
+lyn make:crud Task --fields='title:string,notes:text:nullable,status:enum(open|closed),due_on:date:nullable,done:boolean'
+lyn migrate
+```
+
+This writes `ui/pages/tasks/index.lyng` (search, sort, pages, create, edit and delete at `/tasks`) and the table's
+migration. The code is yours to change.
+
+```bash
+lyn make:crud BlogPost                        # the table blog_posts exists: read its columns
+lyn make:crud Task --ability=manage-tasks     # only users with this ability (//lyn:auth manage-tasks)
+lyn make:crud Task --public                   # no sign-in: anyone can edit the rows
+```
+
+The page and its three server functions [ask for sign-in](auth.md) unless you pass `--public`. Columns that look like
+secrets or rights (`password`, `token`, `role`, `is_admin`) are left out; field types are `string`, `text`, `integer`,
+`float`, `boolean`, `email`, `date`, `datetime` and `enum(a|b)`.
+
 Each migration runs in its own transaction. SQLite and PostgreSQL can roll back `CREATE TABLE`;
 MySQL commits DDL statements immediately, so a half-failed MySQL migration needs a manual fix.
 Never edit a migration that already ran somewhere: add a new one instead.
@@ -655,10 +723,47 @@ func OrdersWithItems(ctx context.Context) ([]*Order, error) {
 `EagerLoadBelongsToMany` (through a pivot table) work the same way; see the
 [Reference](#typed-repot--eager-loaders).
 
+### Count, sum and group
+
+**File: `store/totals.go`**
+
+```go
+package store
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+// BusySkus lists products sold more than min times: [{"sku": "A1", "units": 12}, ...]
+func BusySkus(ctx context.Context, min int) ([]map[string]any, error) {
+	return db.Table("order_items").
+		Select("sku", "SUM(qty) AS units").
+		GroupBy("sku").
+		Having("units", ">", min).
+		OrderBy("units", "desc").
+		Get(ctx)
+}
+
+func Figures(ctx context.Context) (units float64, dearest any, skus []string, err error) {
+	if units, err = db.Table("order_items").Sum(ctx, "qty"); err != nil {
+		return
+	}
+	if dearest, err = db.Table("order_items").Max(ctx, "price_cents"); err != nil {
+		return
+	}
+	skus, err = db.PluckAs[string](ctx, db.Table("order_items").OrderBy("sku", "asc"), "sku")
+	return
+}
+```
+
+`Count`, `Sum`, `Avg`, `Min` and `Max` use the query's conditions and joins. `Pluck` returns one column as a list.
+
 ### Run a hand-written SQL report
 
-Use `QueryRows` and `Exec` when the query builder can't express what you need (`GROUP BY`,
-`SUM`, sub-queries).
+Use `QueryRows` and `Exec` when the query builder can't express what you need (arithmetic in an
+aggregate, sub-queries).
 
 **File: `store/report.go`**
 
@@ -910,6 +1015,8 @@ func (c *Connection) AddQueryHook(fn func(QueryLogEntry)) (remove func()) // add
 func (c *Connection) QueryLog() []QueryLogEntry
 func (c *Connection) ClearQueryLog()
 func (c *Connection) Tables(ctx context.Context) ([]string, error)
+func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, error) // none when there is no such table
+func (c *Connection) TimeValue(t time.Time) string // a time as this database's timestamp columns want it, in UTC
 func (c *Connection) Seed(ctx context.Context, seeders ...Seeder) error
 func RedactArgs(args []any) []any
 func SplitSQL(script string, d Dialect) []string
@@ -954,8 +1061,11 @@ func (q *Query) OrWhere(col, op string, val any) *Query
 func (q *Query) WhereIn(col string, vals []any) *Query // empty vals → matches nothing (1 = 0)
 func (q *Query) WhereNull(col string) *Query
 func (q *Query) WhereNotNull(col string) *Query
+func (q *Query) WhereGroup(fn func(q *Query) *Query) *Query // its conditions, in parentheses
 func (q *Query) Join(table, left, right string) *Query // INNER JOIN table ON left = right
 func (q *Query) LeftJoin(table, left, right string) *Query
+func (q *Query) GroupBy(cols ...string) *Query
+func (q *Query) Having(col, op string, val any) *Query // an aggregate, its alias, or a grouped column
 func (q *Query) OrderBy(col, dir string) *Query // dir "DESC"; anything else = ASC
 func (q *Query) Limit(n int) *Query
 func (q *Query) Offset(n int) *Query
@@ -963,7 +1073,11 @@ func (q *Query) LockForUpdate() *Query // FOR UPDATE (Postgres/MySQL) / WITH (UP
 func (q *Query) ToSelectSQL() (string, []any, error)
 func (q *Query) Get(ctx context.Context) ([]map[string]any, error)
 func (q *Query) First(ctx context.Context) (map[string]any, error) // (nil, nil) when no row matches
-func (q *Query) Count(ctx context.Context) (int64, error)          // uses only the Where conditions
+func (q *Query) Count(ctx context.Context) (int64, error)          // rows, with Join; groups, with GroupBy; ignores Limit
+func (q *Query) Sum(ctx context.Context, col string) (float64, error) // 0 when nothing matches; also Avg
+func (q *Query) Max(ctx context.Context, col string) (any, error)     // nil when nothing matches; also Min
+func (q *Query) Pluck(ctx context.Context, col string) ([]any, error)
+func PluckAs[T any](ctx context.Context, q *Query, col string) ([]T, error)
 func (q *Query) Insert(ctx context.Context, values map[string]any) (sql.Result, error)
 func (q *Query) Upsert(ctx context.Context, values map[string]any, conflictCols []string, updateCols []string) (sql.Result, error)
 func (q *Query) Update(ctx context.Context, values map[string]any) (sql.Result, error)
@@ -973,7 +1087,8 @@ func (q *Query) Delete(ctx context.Context) (sql.Result, error)
 - Every method returns a new `*Query`; the original never changes, so a base query can be reused.
 - Table and column names are validated (`[A-Za-z_][A-Za-z0-9_]*`, optionally `table.col`) and
   quoted; values are always bound arguments. An operator outside the list above is an error.
-- Conditions are joined left to right with `AND`/`OR` and no parentheses.
+- Conditions are joined left to right with `AND`/`OR` and no parentheses; `WhereGroup` adds them.
+- `Select` also takes `COUNT(*) AS n` and `SUM|AVG|MIN|MAX|COUNT(col) AS alias`; other expressions are errors.
 - `Update` and `Delete` with no `Where` affect **every row** of the table.
 - `Upsert` emits `ON CONFLICT (...) DO UPDATE SET ...` (or `DO NOTHING` when `updateCols` is empty `[]string{}`) on SQLite/Postgres, `ON DUPLICATE KEY UPDATE` on MySQL, and `MERGE INTO ... WITH (HOLDLOCK)` on SQL Server. Passing `updateCols == nil` updates all non-conflict columns.
 - `DialectSQLServer` (`sqlsrv` / `mssql` / `sqlserver`) uses `[ident]` quoting, `@p1` placeholders, `TOP N` / `OFFSET ... FETCH NEXT`, `WITH (UPDLOCK, ROWLOCK)`, and `SAVE TRANSACTION` / `ROLLBACK TRANSACTION`.
@@ -1066,6 +1181,9 @@ func NewMigrator(conn *Connection, dir string, codeMigrations ...Migration) *Mig
 func (m *Migrator) Migrate(ctx context.Context) ([]string, error)            // all pending ones, as one batch
 func (m *Migrator) Rollback(ctx context.Context, steps int) ([]string, error) // the last `steps` batches (<= 0 means 1)
 func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error)
+func RegisterMigrations(ms ...Migration)            // for lyn migrate and DefaultMigrator
+func DefaultMigrator(conn *Connection) *Migrator    // what lyn migrate runs: MigrationsDir and the registered ones
+var MigrationsDir = "database/migrations"
 
 type Seeder interface {
     Name() string
@@ -1111,6 +1229,11 @@ PostgreSQL and MySQL/MariaDB servers by the integration suite in [`integration/`
 | `BigInteger(name)` | `INTEGER` | `BIGINT` | `BIGINT` | `BIGINT` |
 | `Float(name)` | `REAL` | `DOUBLE PRECISION` | `REAL` | `FLOAT` |
 | `Boolean(name)` | `INTEGER` | `BOOLEAN` | `BOOLEAN` | `BIT` |
+| `Decimal(name, p, s)` | `NUMERIC` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` |
+| `Date(name)` | `TEXT` | `DATE` | `DATE` | `DATE` |
+| `JSON(name)` | `TEXT` | `JSONB` | `JSON` | `NVARCHAR(MAX)` |
+| `Enum(name, values...)` | `TEXT` + `CHECK` | `VARCHAR(255)` + `CHECK` | `VARCHAR(255)` + `CHECK` | `NVARCHAR(255)` + `CHECK` |
+| `ForeignID(name, table)`, `Foreign(col, table, refCol)`; `.OnDelete(action)` | `FOREIGN KEY` | `FOREIGN KEY` | `FOREIGN KEY` | `FOREIGN KEY` |
 | `Timestamp(name)` | `TEXT` | `TIMESTAMP` | `TIMESTAMP` | `DATETIME2` |
 
 `Timestamps()` adds nullable `created_at` and `updated_at`; `SoftDeletes()` adds a nullable

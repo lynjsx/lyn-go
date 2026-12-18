@@ -909,7 +909,7 @@ clean, err := validate.Validate(
 )
 ```
 
-Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `numeric`, `bool`/`boolean`, `email`, `url`, `alpha_num`, `uuid`, `min:n`, `max:n`, `array`, `in:a,b,c`, `regex:pat`, `confirmed`.
+Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `numeric`, `bool`/`boolean`, `email`, `url`, `date`, `alpha_num`, `uuid`, `min:n`, `max:n`, `array`, `in:a,b,c`, `regex:pat`, `confirmed`.
 
 Validation fails closed:
 - An unknown rule (including a typo like `requried`) or a bad parameter (`min:abc`) makes `Validate`/`Struct` return a `*validate.RuleError` instead of validating; RPCs and endpoints report it as HTTP 500, so the mistake shows up at once.
@@ -1685,6 +1685,8 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | Run tests / coverage | `lyn test ./...`, `lyn test -coverprofile=cover.out ./...`, `lyn cover -func=cover.out`, `lyn cover -html=cover.out -o cover.html` |
 | Run & inspect queues | `lyn queue:status`, `lyn queue:failed`, `lyn queue:retry --all`, `lyn queue:work --queue=default,emails --stop-when-empty` |
 | Run & inspect cron schedules | `lyn schedule:list`, `lyn schedule:run`, `lyn schedule:work` |
+| Run migrations | `lyn migrate`, `lyn migrate:rollback --step=1`, `lyn migrate:status` |
+| Make a page to edit a table | `lyn make:crud Task --fields=title:string,done:boolean` (asks for sign-in; `--ability=x`, `--public`) |
 | Scaffold a page/island/backend file | `lyn make pages/About --island`, `lyn make:model Order`, `lyn make:migration create_orders`, `lyn make:job SendEmail`, `lyn make:workflow Checkout`, `lyn make:mail Welcome` |
 | Install UI Kit component | `lyn ui:list`, `lyn ui:add DataTable .` |
 | Clear build cache | `lyn clear` |

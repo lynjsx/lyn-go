@@ -191,12 +191,9 @@ receipt for order 1 sent to ada@example.com
 Open http://127.0.0.1:3000/_lyn/studio and choose **Jobs & Queue** to see pending, delayed and failed
 jobs, progress, and a retry button for failed jobs.
 
-> **The worker runs inside your app.** `queue.Worker` must run in a process that has your handlers
-> registered and uses the same driver as the code that dispatches. The `lyn queue:work`,
-> `lyn queue:status`, `lyn queue:failed` and `lyn queue:retry` commands of the `lyn` CLI currently run
-> in the CLI's own process, which has none of your handlers and an empty in-memory queue, so they
-> don't see your app's jobs. Start workers from your own `main.go` as above, or give your binary a
-> `worker` mode ([use case 7](#run-workers-in-their-own-process-with-the-database-driver)).
+> **The worker runs your app.** `lyn queue:work` builds your app and runs its binary as a worker, so it has your
+> handlers and your driver. With the default in-memory driver each process has a queue of its own: use
+> [a database driver](#run-workers-in-their-own-process-with-the-database-driver) to see the web server's jobs.
 
 ## Use cases
 
@@ -694,6 +691,7 @@ Build once, run the same binary in different modes:
 
 ```bash
 lyn build --out=./app
+./app queue:work --queue=default,emails --concurrency=4   # built in: needs no mode of your own
 ./app web        # the web server: dispatches jobs
 ./app worker     # a worker: runs jobs (start as many as you need)
 ./app            # both in one process, handy in development (`lyn serve` runs this mode)
@@ -733,7 +731,7 @@ func WatchForGiveUps() {
 }
 
 // RetryAllFailed puts every failed job back on its queue with a fresh set of tries.
-// This is what `lyn queue:retry --all` is meant to do, run inside your app.
+// `lyn queue:retry --all` does the same from a terminal.
 func RetryAllFailed(ctx context.Context) (int, error) {
 	drv := queue.Default.Driver()
 	failed, err := drv.Failed(ctx)
@@ -813,11 +811,9 @@ worker has `Queues: []string{"default"}`).
 Fix: start a `queue.Worker` in your app and list every queue name you use. `queue.Default.Stats(ctx)`
 (or Studio) shows the jobs piling up as `Pending`.
 
-**`lyn queue:work` (or `queue:status`, `queue:failed`) shows nothing.**
-Cause: those CLI commands run in the `lyn` tool's own process, not in your app, so they see an empty
-in-memory queue with no handlers.
-Fix: run workers from your binary (`./app worker` as in [use case 7](#run-workers-in-their-own-process-with-the-database-driver)),
-and use Studio or `queue.Default.Driver().Failed(ctx)` to inspect jobs.
+**`lyn queue:status` says there are no jobs, but the app has some.**
+Cause: the app uses the default `MemoryDriver`, whose jobs live in the web server's memory.
+Fix: use `queue.NewDatabaseDriver(conn)`, opened in `main` before `app.MustRun()`.
 
 **The worker process never sees the jobs the web server dispatched.**
 Cause: both use the default `MemoryDriver`, which lives in one process's memory.
@@ -1091,16 +1087,27 @@ index, a warning is logged and the queue keeps working. Run it once with a privi
 ### CLI commands
 
 ```bash
-lyn queue:work [--queue=default,emails] [--stop-when-empty]
+lyn queue:work [--queue=default,emails] [--concurrency=4] [--stop-when-empty]
 lyn queue:status [--json]
 lyn queue:failed [--json]
 lyn queue:retry [--all|<id>]
+./app queue:work --queue=emails        # the same commands, on the server, without the lyn tool or Go
 ```
 
-> **Known limitation:** these commands act on `queue.Default` inside the `lyn` CLI process. That process
-> does not load your app, so it has no registered handlers and an empty `MemoryDriver`: `queue:work`
-> processes nothing and the others report an empty queue. Until this changes, run workers from your own
-> binary and inspect jobs in Studio (**Jobs & Queue**) or with `Driver().Failed` / `RetryFailed`.
+The `lyn` tool builds the app in the current folder (or `--app=<folder>`) and runs the command in its binary,
+once `main` reaches `app.MustRun()`; no web server starts. An app with an `http.Server` of its own calls
+`lyn.RunConsole()` before it listens:
+
+```go
+func main() {
+	queue.UseDriver(queue.NewDatabaseDriver(conn))
+	app := lyn.FromConfig("lyn.json")
+	lyn.RunConsole() // runs the command and exits when there is one, else returns
+	log.Fatal(http.ListenAndServe(":3000", app))
+}
+```
+
+In such a process, workers and schedulers that `main` starts itself stay idle, so no job runs twice.
 
 ### Example
 

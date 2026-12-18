@@ -386,6 +386,7 @@ Write rules joined with `|` in `validate:"..."` tags or in the `rules` map of `V
 | `array` | is a slice, array or map | `array` |
 | `email` | is a plain address such as `ada@example.com` (no display name) | `email` |
 | `url` | is an `http://` or `https://` URL with a host | `url` |
+| `date` | is a date or a date and time: `2026-12-18`, `2026-12-18T09:30`, RFC 3339 | `date` |
 | `alpha_num` | contains only ASCII letters and digits (no spaces, `_` or accents) | `alpha_num` |
 | `uuid` | looks like `123e4567-e89b-12d3-a456-426614174000` | `uuid` |
 | `min:<n>` / `max:<n>` | is at least / at most `n`. Compares the **number** for Go number fields and for fields that also have `int`/`numeric`; otherwise the string length in characters, or the list length | `min:8`, `int\|max:99` |
@@ -465,7 +466,7 @@ non-struct, and `nil` when the struct has no `validate` tags at all.
 ### Supported rules
 
 Pipe-separated strings in `rules` or `validate:"..."` struct tags:
-`required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `numeric`, `bool`/`boolean`, `array`, `email`, `url`, `alpha_num`, `uuid`, `min:<n>`, `max:<n>`, `in:a,b,c`, `regex:<pattern>`, `confirmed`.
+`required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `numeric`, `bool`/`boolean`, `array`, `email`, `url`, `date`, `alpha_num`, `uuid`, `min:<n>`, `max:<n>`, `in:a,b,c`, `regex:<pattern>`, `confirmed`.
 
 ### Semantics
 

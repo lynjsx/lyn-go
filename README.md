@@ -128,8 +128,10 @@ lyn serve
 | `lyn list [target]` | List pages, JSON endpoints, components, and server RPC functions (`--json`) |
 | `lyn compile <file\|dir>` | Compile `.lyng` to Go & JS (`--out-go`, `--out-js`) |
 | `lyn build [target]` | Compile all `.lyng` files and produce a single native Go binary (`--out`) |
-| `lyn queue:status` / `queue:failed` / `queue:retry` / `queue:work` | Inspect queue stats & dead-lettered jobs, retry failed jobs (`--all\|<id>`), or run background worker(s) (`--queue=a,b`, `--stop-when-empty`) |
-| `lyn schedule:list` / `schedule:run` / `schedule:work` | List registered cron tasks (`--json`), run due tasks once, or start the foreground scheduler loop |
+| `lyn queue:status` / `queue:failed` / `queue:retry` / `queue:work` | Inspect queue stats & dead-lettered jobs, retry failed jobs (`--all\|<id>`), or run background worker(s) (`--queue=a,b`, `--concurrency=N`, `--stop-when-empty`), in your app's own binary |
+| `lyn schedule:list` / `schedule:run` / `schedule:work` | List registered cron tasks (`--json`), run due tasks once, or start the foreground scheduler loop, in your app's own binary |
+| `lyn migrate` / `migrate:rollback` / `migrate:status` | Run, undo or list migrations with your app's connection (`--database=name`, `--step=N`, `--json`) |
+| `lyn make:crud <Model>` | Write a page to search, create, edit and delete a table's rows, behind sign-in, and the table's migration (`--fields=title:string,done:boolean`, `--ability=x`, `--public`) |
 | `lyn make <Folder/Name>` | Scaffold a static or `--island` `.lyng` component |
 | `lyn make:model` / `make:migration` / `make:seeder` / `make:job` / `make:workflow` / `make:mail` | Generate typed models, SQL migrations, seeders, queue jobs, durable workflows, and mailers (`--force` to overwrite) |
 | `lyn ui:list` / `ui:add` / `ui:export` / `ui:install` | Browse, install, and bundle shareable `.lyng` UI Kit components |
