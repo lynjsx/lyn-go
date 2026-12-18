@@ -1,0 +1,33 @@
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func CheckCoMaker(amount int) string {
+	if amount >= 5000 {
+		return "This loan needs a co-maker"
+	}
+	return "No co-maker needed"
+}
+
+// CoMakerCheck: asks the server with CheckCoMaker() and shows the answer: the if follows the state in the browser.
+func CoMakerCheck() lyn.Node {
+	amount := lyn.State(1000)
+	answer := lyn.State("")
+
+	if answer != "" {
+		return (
+			<div class="card" style="display:block;margin-top:16px;padding:16px">
+				<strong>{answer}</strong>
+				{" "}<button type="button" class="btn btn-sm" onClick={() => answer = ""}>Change</button>
+			</div>
+		)
+	}
+	return (
+		<div class="card" style="display:block;margin-top:16px;padding:16px">
+			<strong>Co-maker check:</strong> {amount} to borrow
+			{" "}<button type="button" class="btn btn-sm" disabled={amount <= 1000} onClick={() => amount = amount - 1000}>Less</button>
+			{" "}<button type="button" class="btn btn-sm" onClick={() => amount = amount + 1000}>More</button>
+			{" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => answer = CheckCoMaker(amount)}>Ask the co-op</button>
+		</div>
+	)
+}

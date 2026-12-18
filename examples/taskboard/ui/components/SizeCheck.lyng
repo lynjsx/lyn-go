@@ -1,0 +1,33 @@
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func CheckTaskSize(points int) string {
+	if points >= 8 {
+		return "Split this task"
+	}
+	return "Fits in one sprint"
+}
+
+// SizeCheck: asks the server with CheckTaskSize() and shows the answer: the if follows the state in the browser.
+func SizeCheck() lyn.Node {
+	points := lyn.State(1)
+	answer := lyn.State("")
+
+	if answer != "" {
+		return (
+			<div class="card" style="display:block;margin-top:16px;padding:16px">
+				<strong>{answer}</strong>
+				{" "}<button type="button" class="btn btn-sm" onClick={() => answer = ""}>Change</button>
+			</div>
+		)
+	}
+	return (
+		<div class="card" style="display:block;margin-top:16px;padding:16px">
+			<strong>Task size:</strong> {points} points
+			{" "}<button type="button" class="btn btn-sm" disabled={points <= 1} onClick={() => points = points - 1}>Less</button>
+			{" "}<button type="button" class="btn btn-sm" onClick={() => points = points + 1}>More</button>
+			{" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => answer = CheckTaskSize(points)}>Check the size</button>
+		</div>
+	)
+}
