@@ -534,6 +534,7 @@ JSON APIs under `/_lyn/studio/api/` (the `POST` ones answer `405 POST required` 
 - `GET queues`: `stats` (`queue.QueueStats`), live job `progress` (`queue.Default.AllProgress()`), `pending`, `failed`, `schedules` and `workflows`, plus `POST queues/retry`.
 - `GET live`: realtime subscription diagnostics from `live.Default.Stats()` (`transport`, registered `channels`, `watchedTables`, active SSE `subscribers`, `published` count, `cursor`, `hubUrl`, `retentionSeconds`), plus `POST live/notify` to publish a test payload to a channel.
 - `GET db/tables`, `GET db/rows`, `POST db/query`: read-only SQL browser (see the rules above).
+- `POST db/crud` (`model`, `fields`, `ability`, `public`): writes the page of `lyn make:crud` into the project; never over a page that exists.
 - `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (needs `studio.Migrator`).
 - `GET profiler`, `POST profiler/clear`: the request and SQL waterfall (last 80 of each).
 - `GET traces`, `POST traces/clear`: OTel traces.

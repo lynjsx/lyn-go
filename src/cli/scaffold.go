@@ -1,15 +1,15 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"go/token"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/lynjsx/lyn-go/src/scaffold"
 )
 
 // ScaffoldOptions tweaks scaffolding behaviour.
@@ -19,7 +19,12 @@ type ScaffoldOptions struct {
 }
 
 // ErrFileExists is returned (wrapped) when a scaffold target already exists and Force is off.
-var ErrFileExists = errors.New("file already exists (use --force to overwrite)")
+var ErrFileExists = scaffold.ErrFileExists
+
+var (
+	confinedPath = scaffold.ConfinedPath
+	writeNewFile = scaffold.WriteNewFile
+)
 
 func forceOpt(opts []ScaffoldOptions) bool {
 	for _, o := range opts {
@@ -30,26 +35,6 @@ func forceOpt(opts []ScaffoldOptions) bool {
 	return false
 }
 
-// writeNewFile creates path exclusively (O_CREATE|O_EXCL) unless force is set.
-func writeNewFile(path string, content []byte, force bool) error {
-	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
-	if force {
-		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-	}
-	f, err := os.OpenFile(path, flags, 0o644)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%s: %w", path, ErrFileExists)
-		}
-		return err
-	}
-	_, werr := f.Write(content)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	return werr
-}
-
 // validateGoIdent rejects anything that is not a plain Go identifier (so names can never
 // carry path separators, "..", or break the generated Go source).
 func validateGoIdent(kind, name string) error {
@@ -57,20 +42,6 @@ func validateGoIdent(kind, name string) error {
 		return fmt.Errorf("invalid %s name %q: must be a Go identifier (letters, digits, _; no paths)", kind, name)
 	}
 	return nil
-}
-
-// confinedPath joins rel onto root and guarantees the result stays inside root.
-func confinedPath(root string, rel ...string) (string, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	full := filepath.Join(append([]string{absRoot}, rel...)...)
-	r, err := filepath.Rel(absRoot, full)
-	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
-		return "", fmt.Errorf("refusing to write outside the project: %s", full)
-	}
-	return full, nil
 }
 
 // ScaffoldApp creates a new Lyn Go application in dir. Existing files are never overwritten
@@ -335,7 +306,7 @@ func scaffoldGoFile(projectDir, kind, name string, subdir []string, content stri
 
 // ScaffoldModel generates a Go model + Repo[T] file under models/.
 func ScaffoldModel(projectDir, name string, opts ...ScaffoldOptions) (string, error) {
-	table := tableName(name)
+	table := scaffold.TableName(name)
 	content := fmt.Sprintf(`package models
 
 import "github.com/lynjsx/lyn-go/src/db"

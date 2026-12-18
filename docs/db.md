@@ -549,6 +549,8 @@ The page and its three server functions [ask for sign-in](auth.md) unless you pa
 secrets or rights (`password`, `token`, `role`, `is_admin`) are left out; field types are `string`, `text`, `integer`,
 `float`, `boolean`, `email`, `date`, `datetime` and `enum(a|b)`.
 
+[Lyn Studio](dev.md) has the same as a form: **Database → New CRUD Page**.
+
 Each migration runs in its own transaction. SQLite and PostgreSQL can roll back `CREATE TABLE`;
 MySQL commits DDL statements immediately, so a half-failed MySQL migration needs a manual fix.
 Never edit a migration that already ran somewhere: add a new one instead.
