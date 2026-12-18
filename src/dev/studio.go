@@ -3,6 +3,7 @@ package dev
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"net/http"
 	"runtime"
 	"strings"
@@ -143,7 +144,12 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	if p == "/_lyn/studio" || p == "/_lyn/studio/" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(studioHTML))
+		page := studioHTML
+		if lyn.BasePath() != "" {
+			page = strings.NewReplacer(`"/_lyn/admin"`, jsonForInlineScript(lyn.URL("/_lyn/admin")),
+				"'/_lyn/", "'"+html.EscapeString(lyn.BasePath())+"/_lyn/").Replace(page)
+		}
+		_, _ = w.Write([]byte(page))
 		return
 	}
 

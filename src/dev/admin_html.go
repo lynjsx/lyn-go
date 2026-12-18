@@ -6,6 +6,8 @@ import (
 	"html"
 	"net/http"
 	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 //go:embed admin_ui.html
@@ -27,9 +29,9 @@ func jsonForInlineScript(v any) string {
 
 func (a *Admin) renderAdminHTML() string {
 	repl := strings.NewReplacer(
-		"__BASE_JSON__", jsonForInlineScript(a.prefix),
+		"__BASE_JSON__", jsonForInlineScript(lyn.URL(a.prefix)),
 		"__ADMIN_TITLE__", html.EscapeString(a.Title),
-		"__ADMIN_PREFIX__", html.EscapeString(a.prefix),
+		"__ADMIN_PREFIX__", html.EscapeString(lyn.URL(a.prefix)),
 	)
 	return repl.Replace(adminUIHTML)
 }
@@ -38,7 +40,7 @@ func (a *Admin) renderLoginHTML(r *http.Request) string {
 	extSVG := `<svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`
 	studioLink := ""
 	if strings.TrimSpace(a.StudioURL) != "" {
-		studioLink = `<a class="pill" href="` + html.EscapeString(a.StudioURL) + `"><span>Studio</span>` + extSVG + `</a>`
+		studioLink = `<a class="pill" href="` + html.EscapeString(lyn.URL(a.StudioURL)) + `"><span>Studio</span>` + extSVG + `</a>`
 	}
 
 	devPickerHTML := ""
@@ -71,9 +73,9 @@ func (a *Admin) renderLoginHTML(r *http.Request) string {
 	}
 
 	repl := strings.NewReplacer(
-		"__BASE_JSON__", jsonForInlineScript(a.prefix),
+		"__BASE_JSON__", jsonForInlineScript(lyn.URL(a.prefix)),
 		"__ADMIN_TITLE__", html.EscapeString(a.Title),
-		"__ADMIN_PREFIX__", html.EscapeString(a.prefix),
+		"__ADMIN_PREFIX__", html.EscapeString(lyn.URL(a.prefix)),
 		"__STUDIO_LINK__", studioLink,
 		"__DEV_PICKER__", devPickerHTML,
 	)
@@ -82,7 +84,7 @@ func (a *Admin) renderLoginHTML(r *http.Request) string {
 
 func (a *Admin) renderForbiddenHTML(reason string) string {
 	repl := strings.NewReplacer(
-		"__BASE_JSON__", jsonForInlineScript(a.prefix),
+		"__BASE_JSON__", jsonForInlineScript(lyn.URL(a.prefix)),
 		"__ADMIN_TITLE__", html.EscapeString(a.Title),
 		"__REASON__", html.EscapeString(reason),
 	)

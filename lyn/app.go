@@ -25,6 +25,7 @@ type ProjectConfig struct {
 	Pages      string            `json:"pages,omitempty"`
 	Navigation string            `json:"navigation,omitempty"` // "spa" or "ssr"
 	PublicDir  string            `json:"public,omitempty"`     // defaults to "public"
+	BasePath   string            `json:"basePath,omitempty"`   // see App.Mount
 }
 
 // Middleware wraps an http.Handler in the App pipeline.
@@ -96,6 +97,7 @@ type App struct {
 	// to any other absolute or scheme-relative URL are refused with 400 (open-redirect defence).
 	AllowedRedirectHosts []string
 	middlewares          []Middleware
+	basePath             string // set by Mount
 }
 
 // NewApp creates a new App backed by the global Default* registries.
@@ -138,6 +140,9 @@ func FromConfig(path string) *App {
 	if app.Config.PublicDir == "" {
 		app.Config.PublicDir = "public"
 	}
+	if app.Config.BasePath != "" {
+		app.Mount(app.Config.BasePath)
+	}
 	return app
 }
 
@@ -176,6 +181,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r2.URL = &u
 		r = &r2
 	}
+	if r = a.stripBase(r); r == nil {
+		http.Error(w, "404 page not found", http.StatusNotFound)
+		return
+	}
 	var handler http.Handler = http.HandlerFunc(a.dispatch)
 	for i := len(a.middlewares) - 1; i >= 0; i-- {
 		handler = a.middlewares[i](handler)
@@ -187,6 +196,7 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	hijacked    bool
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
@@ -198,19 +208,21 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.ResponseWriter.WriteHeader(code)
 }
 
-func (sr *statusRecorder) Write(b []byte) (int, error) {
-	if !sr.wroteHeader {
-		sr.wroteHeader = true
-		sanitizeHeaders(sr.ResponseWriter.Header())
+// ok sends status 200 when nothing chose one. net/http would do the same, but the writer of a router around
+// the app may have another default: Gin's NoRoute answers 404 unless the status is written.
+func (sr *statusRecorder) ok() {
+	if !sr.wroteHeader && !sr.hijacked {
+		sr.WriteHeader(http.StatusOK)
 	}
+}
+
+func (sr *statusRecorder) Write(b []byte) (int, error) {
+	sr.ok()
 	return sr.ResponseWriter.Write(b)
 }
 
 func (sr *statusRecorder) Flush() {
-	if !sr.wroteHeader {
-		sr.wroteHeader = true
-		sanitizeHeaders(sr.ResponseWriter.Header())
-	}
+	sr.ok()
 	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -218,6 +230,7 @@ func (sr *statusRecorder) Flush() {
 
 func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if h, ok := sr.ResponseWriter.(http.Hijacker); ok {
+		sr.hijacked = true
 		return h.Hijack()
 	}
 	return nil, nil, fmt.Errorf("lyn: underlying ResponseWriter does not support hijacking")
@@ -261,6 +274,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 			writeGenericServerError(sr, r)
 			return
 		}
+		sr.ok()
 		if a.OnRequest != nil && !strings.HasPrefix(r.URL.Path, "/_lyn/studio") && r.URL.Path != "/_lyn/hmr" {
 			a.OnRequest(RequestRecord{
 				Method:     r.Method,
@@ -348,7 +362,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	// a scheme-relative ("//evil.com") or backslash ("/\evil.com") open redirect.
 	esc := r.URL.EscapedPath()
 	if len(esc) > 1 && (strings.HasSuffix(esc, "/") || strings.HasPrefix(esc, "//")) {
-		target := canonicalRedirectPath(esc)
+		target := a.basePath + canonicalRedirectPath(esc)
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
 		}
@@ -395,7 +409,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		if err := enforcePolicy(a.Enforcer, sr, r, route.Component, route.Auth, route.RateLimit, route.Middleware); err != nil {
 			status, msg := errorStatusAndMessage(err, debug)
 			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
-				http.Redirect(sr, r, route.Auth.Redirect, http.StatusFound)
+				http.Redirect(sr, r, a.routeURL(route.Auth.Redirect), http.StatusFound)
 				return
 			}
 			if acceptsHTML(r.Header.Get("Accept")) {
@@ -410,7 +424,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		if err := EnforcePermissions(sr, r, route.Component, route.Permissions); err != nil {
 			status, msg := errorStatusAndMessage(err, debug)
 			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
-				http.Redirect(sr, r, route.Auth.Redirect, http.StatusFound)
+				http.Redirect(sr, r, a.routeURL(route.Auth.Redirect), http.StatusFound)
 				return
 			}
 			if acceptsHTML(r.Header.Get("Accept")) {
@@ -602,7 +616,7 @@ func (a *App) servePublicFile(w http.ResponseWriter, r *http.Request) bool {
 	// One path per file: middleware that guards "/private/" saw what was asked for ("//private/x"),
 	// not the cleaned path that is served.
 	if plain := "/" + strings.TrimLeft(filepath.ToSlash(cleaned), "/"); r.URL.Path != plain {
-		target := (&url.URL{Path: plain, RawQuery: r.URL.RawQuery}).String()
+		target := a.basePath + (&url.URL{Path: plain, RawQuery: r.URL.RawQuery}).String()
 		w.Header().Set("Location", target)
 		w.WriteHeader(http.StatusPermanentRedirect)
 		return true
@@ -652,16 +666,21 @@ func withinRealRoot(root, full string) bool {
 	return strings.HasPrefix(realFull, realRoot+string(filepath.Separator))
 }
 
+// Addr is the address to listen on: LYN_ADDR, which `lyn serve` sets, else "127.0.0.1:8080".
+func Addr() string {
+	if addr := os.Getenv("LYN_ADDR"); addr != "" {
+		return addr
+	}
+	return "127.0.0.1:8080"
+}
+
 // ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or "127.0.0.1:8080") with the
 // limits HardenServer describes. In a process started for a console command (see RunConsole) it runs
 // that command and exits instead.
 func (a *App) ListenAndServe(addr string) error {
 	RunConsole()
 	if addr == "" {
-		addr = os.Getenv("LYN_ADDR")
-	}
-	if addr == "" {
-		addr = "127.0.0.1:8080"
+		addr = Addr()
 	}
 	return HardenServer(&http.Server{Addr: addr, Handler: a}).ListenAndServe()
 }
@@ -670,10 +689,7 @@ func (a *App) ListenAndServe(addr string) error {
 // (see RunConsole) it runs that command and exits instead.
 func (a *App) MustRun() {
 	RunConsole()
-	addr := os.Getenv("LYN_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
-	}
+	addr := Addr()
 	log.Printf("Lyn listening on http://%s", addr)
 	if err := a.ListenAndServe(addr); err != nil {
 		log.Fatal(err)

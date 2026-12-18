@@ -579,7 +579,7 @@ func Demo(site string) lyn.Node {
 		`{kind:"head",fn:(__s,__p)=>`,
 		`{kind:"redirect",fn:(__s,__p)=>`,
 		`nav:true`,
-		`window.location.pathname`,
+		`window.__lyn.path()`,
 		`window.__lyn.head("\u003cmeta name=\"dyn\" content=\"1\"\u003e")`,
 		`(document.title=__pe.go.strval(__pe.go.add("Manual ",__s.tab)))`,
 		`window.__lyn.navigate("/bye",{replace:true})`,

@@ -166,7 +166,7 @@ __lyn.extend('live', ({ lyn, go, report, rpcUrl }) => {
     polling = true;
     try {
       const channels = Array.from(new Set(subs.map((s) => s.channel)));
-      const url = '/_lyn/live?channels=' + encodeURIComponent(channels.join(',')) + '&since=' + encodeURIComponent(String(cursor));
+      const url = rpcUrl().replace(/\/rpc$/, '/live') + '?channels=' + encodeURIComponent(channels.join(',')) + '&since=' + encodeURIComponent(String(cursor));
       const headers = { Accept: 'application/json' };
       if (etag) headers['If-None-Match'] = etag;
       const res = await fetch(url, { headers, cache: 'no-store' });

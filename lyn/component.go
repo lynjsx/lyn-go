@@ -649,9 +649,9 @@ func (rc *RenderContext) PageURL(component string, params ...map[string]any) str
 		p = params[0]
 	}
 	if rc != nil && rc.Session != nil && rc.Session.Routes != nil {
-		return rc.Session.Routes.URL(component, p)
+		return addBase(rc.Session.Routes.URL(component, p))
 	}
-	return DefaultRoutes.URL(component, p)
+	return addBase(DefaultRoutes.URL(component, p))
 }
 
 func (rc *RenderContext) Query(name string, defaultVal ...string) string {

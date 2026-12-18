@@ -82,6 +82,7 @@ That's the whole feature:
   - `src/trace` — automatic **OpenTelemetry-compatible tracing** (W3C `traceparent`, HTTP/DB/Cache/Queue/Workflow spans, zero-dep OTLP/HTTP JSON exporter, live span viewer in Lyn Studio) ([`docs/trace.md`](docs/trace.md))
   - `src/lyntest` — feature testing toolkit (`lyntest.New(t, app)`, `ActingAs`, `Guest`, `WithCookie`, `PostMultipart`, `Live`, `RPC`, `AssertRPCOk`, `AssertHeaderContains`, `FakeAll`, `RefreshDatabase`, plus pure-Go headless **`BrowserSession`** via `c.Browser(...)`) ([`docs/lyntest.md`](docs/lyntest.md))
   - `src/service` — zero-dependency **Microservice RPC Mesh** (`//lyn:service`, multi-replica `URLs []string` round-robin & failover, `X-Lyn-Hops` `508` loop protection, `BootFromEnv`, `SplitPlan`, `lyn serve --split --replicas=N`, `lyn split:plan`) & short-lived HMAC-SHA256 service auth ([`docs/service.md`](docs/service.md))
+  - `app.Mount("/shop")` & `lyn.URL` — Lyn behind or inside a chi, Gin, Echo or `net/http` router ([`docs/host-app.md`](docs/host-app.md))
   - `src/ui` & `lyn.ZIndex*` — semantic Z-Index stacking manager (`base`..`tooltip`) + shareable **UI Component Kit** (`DataTable`, `Pagination`, `Modal`, `CrudPanel`, `VirtualList`, `.lyn-ui.json` bundles, `lyn ui:*`) ([`docs/ui.md`](docs/ui.md), [`docs/ui-kit.md`](docs/ui-kit.md))
 
 ## Quickstart

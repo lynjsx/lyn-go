@@ -872,7 +872,17 @@ func (c *ClientCompileContext) emitCall(n *cCall) (string, error) {
 					return "", NewError(c.Unit.File, c.Unit.Original, n.Offset, "lyn.PagePath() takes no arguments")
 				}
 				c.markPagePath()
-				return "window.location.pathname", nil
+				return "window.__lyn.path()", nil
+			}
+			if qual == "lyn.URL" {
+				args, err := c.emitArgs(n.Args)
+				if err != nil {
+					return "", err
+				}
+				if len(args) != 1 {
+					return "", NewError(c.Unit.File, c.Unit.Original, n.Offset, "lyn.URL() takes 1 argument")
+				}
+				return "window.__lyn.url(" + args[0] + ")", nil
 			}
 			if qual == "lyn.PageHead" {
 				if c.Mode != ModeHandler {

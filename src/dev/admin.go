@@ -653,7 +653,7 @@ func (a *Admin) writeUnauthenticated(w http.ResponseWriter, r *http.Request, isA
 			_, _ = w.Write([]byte(a.renderLoginHTML(r)))
 			return
 		}
-		http.Redirect(w, r, "/login", http.StatusFound)
+		http.Redirect(w, r, lyn.URL("/login"), http.StatusFound)
 		return
 	}
 	writeAdminJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthenticated"})
@@ -1011,11 +1011,11 @@ func (a *Admin) apiSchema(w http.ResponseWriter, r *http.Request) {
 	writeAdminJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"title":          a.Title,
-		"prefix":         a.prefix,
+		"prefix":         lyn.URL(a.prefix),
 		"framework":      "lyn-go",
 		"goVersion":      runtime.Version(),
-		"rpcPath":        a.RPCPath,
-		"studioUrl":      a.StudioURL,
+		"rpcPath":        lyn.URL(a.RPCPath),
+		"studioUrl":      lyn.URL(a.StudioURL),
 		"mode":           mode,
 		"loggedIn":       user != nil,
 		"loginAvailable": a.hasAuthBackend(),

@@ -82,7 +82,7 @@ func PageURL(component string, params ...map[string]any) string {
 	if len(params) > 0 {
 		p = params[0]
 	}
-	return DefaultRoutes.URL(component, p)
+	return addBase(DefaultRoutes.URL(component, p))
 }
 func Query(name string, defaultVal ...string) string {
 	if len(defaultVal) > 0 {
