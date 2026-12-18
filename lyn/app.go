@@ -653,8 +653,10 @@ func withinRealRoot(root, full string) bool {
 }
 
 // ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or "127.0.0.1:8080") with the
-// limits HardenServer describes.
+// limits HardenServer describes. In a process started for a console command (see RunConsole) it runs
+// that command and exits instead.
 func (a *App) ListenAndServe(addr string) error {
+	RunConsole()
 	if addr == "" {
 		addr = os.Getenv("LYN_ADDR")
 	}
@@ -664,8 +666,10 @@ func (a *App) ListenAndServe(addr string) error {
 	return HardenServer(&http.Server{Addr: addr, Handler: a}).ListenAndServe()
 }
 
-// MustRun starts ListenAndServe and exits fatally on error.
+// MustRun starts ListenAndServe and exits fatally on error. In a process started for a console command
+// (see RunConsole) it runs that command and exits instead.
 func (a *App) MustRun() {
+	RunConsole()
 	addr := os.Getenv("LYN_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8080"

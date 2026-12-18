@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/queue"
 )
 
@@ -456,7 +457,19 @@ var tickDelay = func(now time.Time) time.Duration {
 // tasks detached (see Tick) and catching up minutes missed while the process
 // was stalled. It logs tasks with invalid schedules once, and on cancellation
 // waits for running tasks (which observe the canceled ctx) before returning.
+//
+// In a process started for a console command (lyn.InConsole) it only waits for ctx: a scheduler that main
+// starts next to the web server must not run tasks a second time while `schedule:work` runs.
 func (s *Scheduler) Start(ctx context.Context) {
+	if lyn.InConsole() {
+		logf("schedule: not started: this process runs %s", lyn.ConsoleArgs()[0])
+		<-ctx.Done()
+		return
+	}
+	s.run(ctx)
+}
+
+func (s *Scheduler) run(ctx context.Context) {
 	for name, err := range s.Errors() {
 		logf("schedule: task %q disabled: %v", name, err)
 	}

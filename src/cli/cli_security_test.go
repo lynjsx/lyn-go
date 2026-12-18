@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/schedule"
 )
@@ -155,12 +156,12 @@ func TestScheduleListShowsInvalidTasks(t *testing.T) {
 	t.Cleanup(func() { schedule.Default = orig })
 	schedule.Default.Call("broken", func(context.Context) error { return nil }).DailyAt("25:99")
 	var out bytes.Buffer
-	runScheduleList(nil, &out)
+	lyn.RunConsoleCommand(context.Background(), "schedule:list", nil, &out, &out)
 	if !strings.Contains(out.String(), "DISABLED") {
 		t.Fatalf("expected disabled marker, got %s", out.String())
 	}
 	out.Reset()
-	runScheduleList([]string{"--json"}, &out)
+	lyn.RunConsoleCommand(context.Background(), "schedule:list", []string{"--json"}, &out, &out)
 	if !strings.Contains(out.String(), `"configError"`) {
 		t.Fatalf("expected configError in JSON, got %s", out.String())
 	}

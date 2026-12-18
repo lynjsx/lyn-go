@@ -842,7 +842,19 @@ type Worker struct {
 }
 
 // Start runs concurrent worker goroutines until ctx is canceled.
+//
+// In a process started for a console command (lyn.InConsole) it only waits for ctx: a worker that main
+// starts next to the web server must not take jobs while `queue:status` or `migrate` runs.
 func (w *Worker) Start(ctx context.Context) {
+	if lyn.InConsole() {
+		log.Printf("lyn/queue: worker not started: this process runs %s", lyn.ConsoleArgs()[0])
+		<-ctx.Done()
+		return
+	}
+	w.run(ctx)
+}
+
+func (w *Worker) run(ctx context.Context) {
 	mgr := w.Manager
 	if mgr == nil {
 		mgr = Default

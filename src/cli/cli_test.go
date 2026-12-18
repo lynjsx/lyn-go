@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/lsp"
 	"github.com/lynjsx/lyn-go/src/queue"
@@ -1164,8 +1165,17 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 	schedule.Default = schedule.New()
 	t.Cleanup(func() { schedule.Default = origSched })
 
-	origSigCtx := newSignalContext
-	t.Cleanup(func() { newSignalContext = origSigCtx })
+	// The commands as the app's own binary runs them (app_console_test.go goes through `lyn` and a build)
+	consoleCtx := func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) }
+	inProcess := func(args []string, stdout, stderr *bytes.Buffer) int {
+		cctx, cancel := consoleCtx()
+		defer cancel()
+		code, ok := lyn.RunConsoleCommand(cctx, args[0], args[1:], stdout, stderr)
+		if !ok {
+			t.Fatalf("no console command %s", args[0])
+		}
+		return code
+	}
 
 	type cliJob struct {
 		ID   string `json:"id"`
@@ -1182,11 +1192,11 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 
 	// Empty queue:failed (text & json)
 	var out, errBuf bytes.Buffer
-	if code := Run([]string{"queue:failed"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No failed jobs") {
+	if code := inProcess([]string{"queue:failed"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No failed jobs") {
 		t.Fatalf("empty queue:failed text unexpected: %d %s", code, out.String())
 	}
 	out.Reset()
-	if code := Run([]string{"queue:failed", "--json"}, &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "[]" {
+	if code := inProcess([]string{"queue:failed", "--json"}, &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "[]" {
 		t.Fatalf("empty queue:failed json unexpected: %d %s", code, out.String())
 	}
 
@@ -1201,11 +1211,11 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 
 	// queue:status (text & --json)
 	out.Reset()
-	if code := Run([]string{"queue:status"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Pending:") || !strings.Contains(out.String(), "Tracked Progress:") {
+	if code := inProcess([]string{"queue:status"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Pending:") || !strings.Contains(out.String(), "Tracked Progress:") {
 		t.Fatalf("queue:status text failed: %d %s", code, out.String())
 	}
 	out.Reset()
-	if code := Run([]string{"queue:status", "--json"}, &out, &errBuf); code != 0 {
+	if code := inProcess([]string{"queue:status", "--json"}, &out, &errBuf); code != 0 {
 		t.Fatalf("queue:status --json failed: %d", code)
 	}
 	var st queue.QueueStats
@@ -1215,40 +1225,40 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 
 	// queue:failed (populated text & --json)
 	out.Reset()
-	if code := Run([]string{"queue:failed"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "dead_1") {
+	if code := inProcess([]string{"queue:failed"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "dead_1") {
 		t.Fatalf("queue:failed text failed: %d %s", code, out.String())
 	}
 	out.Reset()
-	if code := Run([]string{"queue:failed", "--json"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "dead_2") {
+	if code := inProcess([]string{"queue:failed", "--json"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "dead_2") {
 		t.Fatalf("queue:failed json failed: %d %s", code, out.String())
 	}
 
 	// queue:retry: missing arg, unknown ID, single ID, --all
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:retry"}, &out, &errBuf); code != 1 {
+	if code := inProcess([]string{"queue:retry"}, &out, &errBuf); code != 1 {
 		t.Fatalf("queue:retry no args expected 1, got %d", code)
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:retry", "nope"}, &out, &errBuf); code != 1 {
+	if code := inProcess([]string{"queue:retry", "nope"}, &out, &errBuf); code != 1 {
 		t.Fatalf("queue:retry unknown expected 1, got %d", code)
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:retry", "dead_1"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "dead_1") {
+	if code := inProcess([]string{"queue:retry", "dead_1"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "dead_1") {
 		t.Fatalf("queue:retry dead_1 failed: %d %s %s", code, out.String(), errBuf.String())
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:retry", "--all"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Re-queued 1 failed job") {
+	if code := inProcess([]string{"queue:retry", "--all"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Re-queued 1 failed job") {
 		t.Fatalf("queue:retry --all failed: %d %s %s", code, out.String(), errBuf.String())
 	}
 
 	// queue:work --queue high,default --stop-when-empty
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:work", "--queue", "high,default", "--stop-when-empty"}, &out, &errBuf); code != 0 {
+	if code := inProcess([]string{"queue:work", "--queue", "high,default", "--stop-when-empty"}, &out, &errBuf); code != 0 {
 		t.Fatalf("queue:work stop-when-empty failed: %d %s", code, errBuf.String())
 	}
 	if !strings.Contains(out.String(), "Processed ") || !strings.Contains(errBuf.String(), "intentional job error") {
@@ -1257,17 +1267,17 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 	// queue:work with empty comma list falls back to default queue
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:work", "--queue= , ", "--stop-when-empty"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "default") {
+	if code := inProcess([]string{"queue:work", "--queue= , ", "--stop-when-empty"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "default") {
 		t.Fatalf("queue:work fallback default failed: %d %s", code, out.String())
 	}
 
 	// queue:work continuous mode exited via context cancel
-	newSignalContext = func() (context.Context, context.CancelFunc) {
+	consoleCtx = func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 25*time.Millisecond)
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:work", "--queue=default"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Starting Lyn queue worker") {
+	if code := inProcess([]string{"queue:work", "--queue=default"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Starting Lyn queue worker") {
 		t.Fatalf("queue:work continuous failed: %d %s", code, out.String())
 	}
 
@@ -1276,12 +1286,12 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 	queue.Default.UseDriver(badDrv)
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:failed"}, &out, &errBuf); code != 1 {
+	if code := inProcess([]string{"queue:failed"}, &out, &errBuf); code != 1 {
 		t.Fatalf("expected 1 on driver Failed() error, got %d", code)
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:retry", "--all"}, &out, &errBuf); code != 1 {
+	if code := inProcess([]string{"queue:retry", "--all"}, &out, &errBuf); code != 1 {
 		t.Fatalf("expected 1 on retry --all Failed() error, got %d", code)
 	}
 	badDrv.failList = false
@@ -1289,29 +1299,29 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 	_ = memDrv.Fail(ctx, queue.Envelope{ID: "dead_3", Name: "CLIJob", Queue: "default"}, errors.New("boom 3"))
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"queue:retry", "--all"}, &out, &errBuf); code != 1 {
+	if code := inProcess([]string{"queue:retry", "--all"}, &out, &errBuf); code != 1 {
 		t.Fatalf("expected 1 on retry --all RetryFailed() error, got %d", code)
 	}
 
 	// Also cover nil slice returned from SyncDriver in queue:failed --json
 	queue.Default.UseDriver(queue.NewSyncDriver())
 	out.Reset()
-	if code := Run([]string{"queue:failed", "--json"}, &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "[]" {
+	if code := inProcess([]string{"queue:failed", "--json"}, &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "[]" {
 		t.Fatalf("expected [] for nil failed slice, got %d %s", code, out.String())
 	}
 
 	// --- Schedule commands ---
 	// Empty schedule:list (text & --json) and schedule:run
 	out.Reset()
-	if code := Run([]string{"schedule:list"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No scheduled tasks") {
+	if code := inProcess([]string{"schedule:list"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No scheduled tasks") {
 		t.Fatalf("empty schedule:list failed: %d %s", code, out.String())
 	}
 	out.Reset()
-	if code := Run([]string{"schedule:list", "--json"}, &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "[]" {
+	if code := inProcess([]string{"schedule:list", "--json"}, &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "[]" {
 		t.Fatalf("empty schedule:list --json failed: %d %s", code, out.String())
 	}
 	out.Reset()
-	if code := Run([]string{"schedule:run"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No scheduled tasks are due") {
+	if code := inProcess([]string{"schedule:run"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "No scheduled tasks are due") {
 		t.Fatalf("empty schedule:run failed: %d %s", code, out.String())
 	}
 
@@ -1323,16 +1333,16 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 	}).EveryMinute().WithoutOverlapping().Describe("Ping check")
 
 	out.Reset()
-	if code := Run([]string{"schedule:list"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "heartbeat") || !strings.Contains(out.String(), "[no-overlap]") || !strings.Contains(out.String(), "Ping check") {
+	if code := inProcess([]string{"schedule:list"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "heartbeat") || !strings.Contains(out.String(), "[no-overlap]") || !strings.Contains(out.String(), "Ping check") {
 		t.Fatalf("schedule:list text failed: %d %s", code, out.String())
 	}
 	out.Reset()
-	if code := Run([]string{"schedule:list", "--json"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"heartbeat"`) {
+	if code := inProcess([]string{"schedule:list", "--json"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"heartbeat"`) {
 		t.Fatalf("schedule:list --json failed: %d %s", code, out.String())
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"schedule:run"}, &out, &errBuf); code != 0 || !ranTask || !strings.Contains(out.String(), "[OK]") {
+	if code := inProcess([]string{"schedule:run"}, &out, &errBuf); code != 0 || !ranTask || !strings.Contains(out.String(), "[OK]") {
 		t.Fatalf("schedule:run ok failed: code=%d ran=%v out=%s err=%s", code, ranTask, out.String(), errBuf.String())
 	}
 
@@ -1342,17 +1352,17 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 	}).EveryMinute()
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"schedule:run"}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "[FAIL] broken-task") {
+	if code := inProcess([]string{"schedule:run"}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "[FAIL] broken-task") {
 		t.Fatalf("schedule:run failing expected 1, got code=%d out=%s err=%s", code, out.String(), errBuf.String())
 	}
 
 	// schedule:work exited cleanly via signal context cancel
-	newSignalContext = func() (context.Context, context.CancelFunc) {
+	consoleCtx = func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 20*time.Millisecond)
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"schedule:work"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Starting Lyn scheduler") {
+	if code := inProcess([]string{"schedule:work"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Starting Lyn scheduler") {
 		t.Fatalf("schedule:work failed: %d %s", code, out.String())
 	}
 }
