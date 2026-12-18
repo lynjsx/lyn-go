@@ -1,0 +1,33 @@
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func CheckShiftLength(hours int) string {
+	if hours >= 9 {
+		return "Too long: split this shift"
+	}
+	return "Allowed, with a 30-minute break"
+}
+
+// ShiftCheck: asks the server with CheckShiftLength() and shows the answer: the if follows the state in the browser.
+func ShiftCheck() lyn.Node {
+	hours := lyn.State(4)
+	answer := lyn.State("")
+
+	if answer != "" {
+		return (
+			<div class="card" style="display:block;margin-top:16px;padding:16px">
+				<strong>{answer}</strong>
+				{" "}<button type="button" class="btn btn-sm" onClick={() => answer = ""}>Change</button>
+			</div>
+		)
+	}
+	return (
+		<div class="card" style="display:block;margin-top:16px;padding:16px">
+			<strong>Shift length:</strong> {hours} hours
+			{" "}<button type="button" class="btn btn-sm" disabled={hours <= 4} onClick={() => hours = hours - 1}>Less</button>
+			{" "}<button type="button" class="btn btn-sm" onClick={() => hours = hours + 1}>More</button>
+			{" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => answer = CheckShiftLength(hours)}>Check the rules</button>
+		</div>
+	)
+}

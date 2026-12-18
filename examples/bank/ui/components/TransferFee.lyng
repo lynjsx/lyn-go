@@ -1,0 +1,33 @@
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func QuoteTransferFee(amount int) string {
+	if amount >= 5000 {
+		return "No fee"
+	}
+	return "The fee is 15"
+}
+
+// TransferFee: asks the server with QuoteTransferFee() and shows the answer: the if follows the state in the browser.
+func TransferFee() lyn.Node {
+	amount := lyn.State(1000)
+	answer := lyn.State("")
+
+	if answer != "" {
+		return (
+			<div class="card" style="display:block;margin-top:16px;padding:16px">
+				<strong>{answer}</strong>
+				{" "}<button type="button" class="btn btn-sm" onClick={() => answer = ""}>Change</button>
+			</div>
+		)
+	}
+	return (
+		<div class="card" style="display:block;margin-top:16px;padding:16px">
+			<strong>Transfer fee:</strong> {amount} to send
+			{" "}<button type="button" class="btn btn-sm" disabled={amount <= 1000} onClick={() => amount = amount - 1000}>Less</button>
+			{" "}<button type="button" class="btn btn-sm" onClick={() => amount = amount + 1000}>More</button>
+			{" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => answer = QuoteTransferFee(amount)}>Ask the bank</button>
+		</div>
+	)
+}

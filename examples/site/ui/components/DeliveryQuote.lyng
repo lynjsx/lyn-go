@@ -1,0 +1,33 @@
+package components
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func QuoteDelivery(items int) string {
+	if items >= 5 {
+		return "Free delivery in 2 days"
+	}
+	return "Delivery in 2 days for $4"
+}
+
+// DeliveryQuote: asks the server with QuoteDelivery() and shows the answer: the if follows the state in the browser.
+func DeliveryQuote() lyn.Node {
+	items := lyn.State(1)
+	answer := lyn.State("")
+
+	if answer != "" {
+		return (
+			<div class="card" style="display:block;margin-top:16px;padding:16px">
+				<strong>{answer}</strong>
+				{" "}<button type="button" class="btn btn-sm" onClick={() => answer = ""}>Change</button>
+			</div>
+		)
+	}
+	return (
+		<div class="card" style="display:block;margin-top:16px;padding:16px">
+			<strong>Delivery:</strong> {items} items
+			{" "}<button type="button" class="btn btn-sm" disabled={items <= 1} onClick={() => items = items - 1}>Less</button>
+			{" "}<button type="button" class="btn btn-sm" onClick={() => items = items + 1}>More</button>
+			{" "}<button type="button" class="btn btn-sm btn-primary" onClick={() => answer = QuoteDelivery(items)}>Ask the shop</button>
+		</div>
+	)
+}

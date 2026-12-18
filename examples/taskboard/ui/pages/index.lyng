@@ -396,6 +396,7 @@ func Index() lyn.Node {
 					)
 				})}
 			</section>
+			<components.SizeCheck />
 		</div>
 	)
 }

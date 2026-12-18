@@ -27,6 +27,15 @@ func ProductCard(sku string, name string, price float64) lyn.Node {
 	qty := lyn.State(1)
 	inCart := lyn.State(0)
 
+	if inCart > 0 {
+		return (
+			<article>
+				<h2>{name}</h2>
+				<p>{inCart} in your cart</p>
+				<button onClick={() => inCart = 0}>Add more</button>
+			</article>
+		)
+	}
 	return (
 		<article>
 			<h2>{name}</h2>
@@ -34,7 +43,16 @@ func ProductCard(sku string, name string, price float64) lyn.Node {
 			<button onClick={() => qty = max(1, qty - 1)}>−</button>
 			<button onClick={() => qty++}>+</button>
 			<button onClick={() => inCart = AddToCart(sku, qty)}>Add to cart</button>
-			{inCart > 0 ? <p>{inCart} in your cart</p> : nil}
 		</article>
+	)
+}
+
+// Shelf is made of other components. Nothing on it changes, so it adds no JavaScript of its own.
+func Shelf() lyn.Node {
+	return (
+		<section>
+			<ProductCard sku="green-tea" name="Green tea" price={4.50} />
+			<ProductCard sku="black-tea" name="Black tea" price={3.90} />
+		</section>
 	)
 }
