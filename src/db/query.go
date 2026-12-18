@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +23,13 @@ type whereClause struct {
 	inVals []any
 	isNull bool
 	notNil bool
+	group  []whereClause // conditions in parentheses (WhereGroup)
+}
+
+type havingClause struct {
+	expr string // a grouped column, a selected alias or an aggregate such as COUNT(*)
+	op   string
+	val  any
 }
 
 type joinClause struct {
@@ -41,6 +50,8 @@ type Query struct {
 	table         string
 	columns       []string
 	wheres        []whereClause
+	groups        []string
+	havings       []havingClause
 	joins         []joinClause
 	orders        []orderClause
 	limit         int
@@ -59,11 +70,15 @@ func (q *Query) clone() *Query {
 	cp := *q
 	cp.columns = append([]string(nil), q.columns...)
 	cp.wheres = append([]whereClause(nil), q.wheres...)
+	cp.groups = append([]string(nil), q.groups...)
+	cp.havings = append([]havingClause(nil), q.havings...)
 	cp.joins = append([]joinClause(nil), q.joins...)
 	cp.orders = append([]orderClause(nil), q.orders...)
 	return &cp
 }
 
+// Select names the columns to read (default: all). Besides columns it takes aggregates, with an alias:
+// Select("status", "COUNT(*) AS orders", "SUM(total) AS revenue").
 func (q *Query) Select(cols ...string) *Query {
 	cp := q.clone()
 	cp.columns = append([]string(nil), cols...)
@@ -101,6 +116,35 @@ func (q *Query) WhereNull(col string) *Query {
 func (q *Query) WhereNotNull(col string) *Query {
 	cp := q.clone()
 	cp.wheres = append(cp.wheres, whereClause{boolOp: "AND", col: col, notNil: true})
+	return cp
+}
+
+// WhereGroup adds the conditions fn puts on its query in parentheses, so an OR can't widen the rest:
+//
+//	q.WhereEq("user_id", id).WhereGroup(func(q *db.Query) *db.Query {
+//		return q.Where("title", "LIKE", s).OrWhere("body", "LIKE", s)
+//	}) // user_id = ? AND (title LIKE ? OR body LIKE ?)
+func (q *Query) WhereGroup(fn func(q *Query) *Query) *Query {
+	inner := fn(&Query{conn: q.conn, table: q.table})
+	if inner == nil || len(inner.wheres) == 0 {
+		return q
+	}
+	cp := q.clone()
+	cp.wheres = append(cp.wheres, whereClause{boolOp: "AND", group: inner.wheres})
+	return cp
+}
+
+// GroupBy groups the rows by cols; select the cols and aggregates over each group.
+func (q *Query) GroupBy(cols ...string) *Query {
+	cp := q.clone()
+	cp.groups = append(cp.groups, cols...)
+	return cp
+}
+
+// Having filters groups. expr is an aggregate ("COUNT(*)"), an alias given in Select, or a grouped column.
+func (q *Query) Having(expr, op string, val any) *Query {
+	cp := q.clone()
+	cp.havings = append(cp.havings, havingClause{expr: expr, op: strings.ToUpper(strings.TrimSpace(op)), val: val})
 	return cp
 }
 
@@ -153,16 +197,11 @@ func (q *Query) ToSelectSQL() (string, []any, error) {
 	if q.conn == nil {
 		return "", nil, fmt.Errorf("database connection is nil")
 	}
-	tbl, err := q.conn.QuoteIdent(q.table)
-	if err != nil {
-		return "", nil, err
-	}
-
 	cols := "*"
 	if len(q.columns) > 0 {
 		quoted := make([]string, len(q.columns))
 		for i, c := range q.columns {
-			qc, err := q.conn.QuoteIdent(c)
+			qc, err := q.conn.selectExpr(c)
 			if err != nil {
 				return "", nil, err
 			}
@@ -179,38 +218,11 @@ func (q *Query) ToSelectSQL() (string, []any, error) {
 		b.WriteString(fmt.Sprintf("TOP %d ", q.limit))
 	}
 	b.WriteString(cols)
-	b.WriteString(" FROM ")
-	b.WriteString(tbl)
-	if q.lockForUpdate && q.conn.Dialect == DialectSQLServer {
-		b.WriteString(" WITH (UPDLOCK, ROWLOCK)")
-	}
-
-	for _, j := range q.joins {
-		jt, err := q.conn.QuoteIdent(j.table)
-		if err != nil {
-			return "", nil, err
-		}
-		jl, err := q.conn.QuoteIdent(j.left)
-		if err != nil {
-			return "", nil, err
-		}
-		jr, err := q.conn.QuoteIdent(j.right)
-		if err != nil {
-			return "", nil, err
-		}
-		b.WriteString(fmt.Sprintf(" %s JOIN %s ON %s = %s", j.kind, jt, jl, jr))
-	}
-
-	var args []any
-	whereSQL, whereArgs, err := q.buildWhere(1)
+	from, args, err := q.fromSQL()
 	if err != nil {
 		return "", nil, err
 	}
-	if whereSQL != "" {
-		b.WriteString(" WHERE ")
-		b.WriteString(whereSQL)
-		args = append(args, whereArgs...)
-	}
+	b.WriteString(from)
 
 	if len(q.orders) > 0 {
 		b.WriteString(" ORDER BY ")
@@ -250,16 +262,152 @@ func (q *Query) ToSelectSQL() (string, []any, error) {
 	return b.String(), args, nil
 }
 
+// fromSQL compiles everything from FROM to HAVING, which Get, Count and the aggregates share.
+func (q *Query) fromSQL() (string, []any, error) {
+	tbl, err := q.conn.QuoteIdent(q.table)
+	if err != nil {
+		return "", nil, err
+	}
+	var b strings.Builder
+	b.WriteString(" FROM " + tbl)
+	if q.lockForUpdate && q.conn.Dialect == DialectSQLServer {
+		b.WriteString(" WITH (UPDLOCK, ROWLOCK)")
+	}
+	for _, j := range q.joins {
+		var parts [3]string
+		for i, ident := range []string{j.table, j.left, j.right} {
+			if parts[i], err = q.conn.QuoteIdent(ident); err != nil {
+				return "", nil, err
+			}
+		}
+		b.WriteString(fmt.Sprintf(" %s JOIN %s ON %s = %s", j.kind, parts[0], parts[1], parts[2]))
+	}
+	whereSQL, args, err := q.buildWhere(1)
+	if err != nil {
+		return "", nil, err
+	}
+	if whereSQL != "" {
+		b.WriteString(" WHERE " + whereSQL)
+	}
+	for i, g := range q.groups {
+		qc, err := q.conn.QuoteIdent(g)
+		if err != nil {
+			return "", nil, err
+		}
+		if i == 0 {
+			b.WriteString(" GROUP BY " + qc)
+		} else {
+			b.WriteString(", " + qc)
+		}
+	}
+	for i, h := range q.havings {
+		expr, err := q.havingExpr(h.expr)
+		if err != nil {
+			return "", nil, err
+		}
+		if !allowedOps[h.op] {
+			return "", nil, fmt.Errorf("disallowed SQL operator %q", h.op)
+		}
+		args = append(args, h.val)
+		if i == 0 {
+			b.WriteString(" HAVING ")
+		} else {
+			b.WriteString(" AND ")
+		}
+		b.WriteString(expr + " " + h.op + " " + q.conn.placeholder(len(args)))
+	}
+	return b.String(), args, nil
+}
+
+var (
+	reAggregate = regexp.MustCompile(`(?i)^\s*(COUNT|SUM|AVG|MIN|MAX)\(\s*(DISTINCT\s+)?([A-Za-z0-9_.*]+)\s*\)\s*$`)
+	reAlias     = regexp.MustCompile(`(?i)^(.*\S)\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$`)
+)
+
+// aggregateExpr compiles "SUM(total)"; ok is false when expr isn't an aggregate call.
+func (c *Connection) aggregateExpr(expr string) (sql string, ok bool, err error) {
+	m := reAggregate.FindStringSubmatch(expr)
+	if m == nil {
+		return "", false, nil
+	}
+	fn := strings.ToUpper(m[1])
+	arg, err := c.QuoteIdent(m[3])
+	if err != nil {
+		return "", false, err
+	}
+	if strings.HasSuffix(arg, "*") && (fn != "COUNT" || m[2] != "") {
+		return "", false, fmt.Errorf("%s needs a column, not *", strings.TrimSpace(expr))
+	}
+	if fn == "AVG" && c.Dialect == DialectSQLServer {
+		arg = "CAST(" + arg + " AS FLOAT)" // the average of integers is an integer there
+	}
+	if m[2] != "" {
+		arg = "DISTINCT " + arg
+	}
+	return fn + "(" + arg + ")", true, nil
+}
+
+// selectExpr compiles one Select entry: a column or an aggregate, with an optional alias.
+func (c *Connection) selectExpr(entry string) (string, error) {
+	expr, alias := entry, ""
+	if m := reAlias.FindStringSubmatch(entry); m != nil {
+		expr, alias = m[1], m[2]
+	}
+	out, ok, err := c.aggregateExpr(expr)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		if out, err = c.QuoteIdent(expr); err != nil {
+			return "", err
+		}
+	}
+	if alias == "" {
+		return out, nil
+	}
+	qa, err := c.QuoteIdent(alias)
+	return out + " AS " + qa, err
+}
+
+// havingExpr compiles a Having expression. An alias is replaced by what it names: PostgreSQL and SQL
+// Server don't know aliases in HAVING.
+func (q *Query) havingExpr(expr string) (string, error) {
+	for _, entry := range q.columns {
+		if m := reAlias.FindStringSubmatch(entry); m != nil && m[2] == strings.TrimSpace(expr) {
+			expr = m[1]
+			break
+		}
+	}
+	if out, ok, err := q.conn.aggregateExpr(expr); ok || err != nil {
+		return out, err
+	}
+	return q.conn.QuoteIdent(strings.TrimSpace(expr))
+}
+
 func (q *Query) buildWhere(startIdx int) (string, []any, error) {
-	if len(q.wheres) == 0 {
+	return q.conditions(q.wheres, startIdx)
+}
+
+func (q *Query) conditions(wheres []whereClause, startIdx int) (string, []any, error) {
+	if len(wheres) == 0 {
 		return "", nil, nil
 	}
 	var b strings.Builder
 	var args []any
 	idx := startIdx
-	for i, w := range q.wheres {
+	for i, w := range wheres {
 		if i > 0 {
 			b.WriteString(" " + w.boolOp + " ")
+		}
+		if w.group != nil {
+			inner, innerArgs, err := q.conditions(w.group, idx)
+			if err != nil {
+				return "", nil, err
+			}
+			b.WriteString("(" + inner + ")")
+			args = append(args, innerArgs...)
+			idx += len(innerArgs)
+			continue
 		}
 		qc, err := q.conn.QuoteIdent(w.col)
 		if err != nil {
@@ -374,27 +522,20 @@ func (q *Query) First(ctx context.Context) (map[string]any, error) {
 	return rows[0], nil
 }
 
-// Count returns the number of rows matching the query's WHERE clauses.
+// Count returns the number of matching rows, or of groups after GroupBy. Limit and Offset don't apply.
 func (q *Query) Count(ctx context.Context) (int64, error) {
 	if q.conn == nil {
 		return 0, fmt.Errorf("database connection is nil")
 	}
-	tbl, err := q.conn.QuoteIdent(q.table)
+	from, args, err := q.fromSQL()
 	if err != nil {
 		return 0, err
 	}
-	var b strings.Builder
-	b.WriteString("SELECT COUNT(*) AS cnt FROM ")
-	b.WriteString(tbl)
-	whereSQL, args, err := q.buildWhere(1)
-	if err != nil {
-		return 0, err
+	stmt := "SELECT COUNT(*) AS cnt" + from
+	if len(q.groups) > 0 {
+		stmt = "SELECT COUNT(*) AS cnt FROM (SELECT 1 AS x" + from + ") lyn_groups"
 	}
-	if whereSQL != "" {
-		b.WriteString(" WHERE ")
-		b.WriteString(whereSQL)
-	}
-	rows, err := q.conn.QueryRows(ctx, b.String(), args...)
+	rows, err := q.conn.QueryRows(ctx, stmt, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -402,14 +543,122 @@ func (q *Query) Count(ctx context.Context) (int64, error) {
 	if len(rows) == 0 {
 		return 0, nil
 	}
-	switch v := rows[0]["cnt"].(type) {
-	case int64:
-		return v, nil
-	case int:
-		return int64(v), nil
-	default:
-		return 0, nil
+	n, _ := toFloat(rows[0]["cnt"])
+	return int64(n), nil
+}
+
+// Sum adds up col over the matching rows (0 when there are none).
+func (q *Query) Sum(ctx context.Context, col string) (float64, error) {
+	return q.number(ctx, "SUM", col)
+}
+
+// Avg returns the average of col over the matching rows (0 when there are none).
+func (q *Query) Avg(ctx context.Context, col string) (float64, error) {
+	return q.number(ctx, "AVG", col)
+}
+
+// Max returns the largest value of col as the database gives it, or nil when no row matches.
+func (q *Query) Max(ctx context.Context, col string) (any, error) {
+	return q.aggregate(ctx, "MAX", col)
+}
+
+// Min returns the smallest value of col as the database gives it, or nil when no row matches.
+func (q *Query) Min(ctx context.Context, col string) (any, error) {
+	return q.aggregate(ctx, "MIN", col)
+}
+
+func (q *Query) number(ctx context.Context, fn, col string) (float64, error) {
+	v, err := q.aggregate(ctx, fn, col)
+	if err != nil || v == nil {
+		return 0, err
 	}
+	return toFloat(v)
+}
+
+func (q *Query) aggregate(ctx context.Context, fn, col string) (any, error) {
+	if q.conn == nil {
+		return nil, fmt.Errorf("database connection is nil")
+	}
+	if len(q.groups) > 0 {
+		return nil, fmt.Errorf("%s after GroupBy has one value per group: use Select(\"%s(%s) AS value\").Get", fn, fn, col)
+	}
+	expr, ok, err := q.conn.aggregateExpr(fn + "(" + col + ")")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("invalid SQL identifier %q", col)
+	}
+	from, args, err := q.fromSQL()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.conn.QueryRows(ctx, "SELECT "+expr+" AS agg"+from, args...)
+	if err != nil {
+		return nil, err
+	}
+	q.emitRead(ctx)
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rows[0]["agg"], nil
+}
+
+// toFloat reads a number as drivers return it: an integer, a float, or text for DECIMAL columns.
+func toFloat(v any) (float64, error) {
+	switch n := v.(type) {
+	case int64:
+		return float64(n), nil
+	case int:
+		return float64(n), nil
+	case float64:
+		return n, nil
+	case float32:
+		return float64(n), nil
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v)), 64)
+	if err != nil {
+		return 0, fmt.Errorf("db: %v (%T) is not a number", v, v)
+	}
+	return f, nil
+}
+
+// Pluck returns one column of every matching row, in the query's order.
+func (q *Query) Pluck(ctx context.Context, col string) ([]any, error) {
+	rows, err := q.Select(col).Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(rows))
+	for _, row := range rows {
+		for _, v := range row { // one column, whatever the driver calls it
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+// PluckAs is Pluck with values of type T: PluckAs[string](ctx, db.Table("notes"), "title"). NULL becomes
+// T's zero value, and integers convert between sizes.
+func PluckAs[T any](ctx context.Context, q *Query, col string) ([]T, error) {
+	vals, err := q.Pluck(ctx, col)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]T, len(vals))
+	for i, v := range vals {
+		if v == nil {
+			continue
+		}
+		if t, ok := v.(T); ok {
+			out[i] = t
+			continue
+		}
+		if err := decodeRowGeneric(map[string]any{"v": v}, &struct{ V *T }{&out[i]}); err != nil {
+			return nil, fmt.Errorf("db: %s: %w", col, err)
+		}
+	}
+	return out, nil
 }
 
 // Insert inserts a map of column->value into the table.
