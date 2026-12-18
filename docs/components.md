@@ -645,7 +645,6 @@ Click **Send** (or press Enter in the box): "HI!" appears and the box empties.
 
 - **It can't use the event.** `func(e lyn.Event) { e.PreventDefault() }` builds, but fails in the browser (`e.PreventDefault is not a function`); `e.preventDefault()` doesn't build. Handle the event in an inline arrow (`onSubmit={(e) => { e.preventDefault(); save() }}`) and keep the local handler without parameters.
 - **It can't use browser globals** (`setInterval`, `localStorage`): Go doesn't know them. Use them in inline arrows.
-- **A server function it calls can't take `ctx context.Context`.** `lyn check` passes, then `lyn build` fails with "not enough arguments in call". Call such functions from an inline arrow, as in [Controlled forms](#controlled-forms-text-select-checkbox-submit).
 - **Reassigning a local handler** (`if n > 10 { h = reset }`) is a compile error, because the browser would keep running the first one. Branch inside one handler instead.
 
 ## Derived values
@@ -1535,5 +1534,5 @@ The PHP version of Lyn has a few things the Go version doesn't (yet). Until it d
 - **Sending only the fields browser code reads.** Go sends the whole value; exclude fields with `json:"-"` or pass a smaller struct ([What reaches the browser](#what-reaches-the-browser)).
 - **`key` on a component in a browser-rendered list.** The key is ignored for the component's own state, which then follows the row's position. Keep row data in the parent's list ([Components inside re-rendered markup](#components-inside-re-rendered-markup)).
 - **Automatic `"true"`/`"false"` on `aria-*`, `spellcheck`, `draggable` and `contenteditable`.** Pass `lyn.Str(open)` ([Attribute values](#attribute-values)).
-- **Using the event in a local handler function**, browser globals in one, or calling a server function that takes `ctx` from one. Use an inline arrow handler ([Local handler functions](#local-handler-functions)).
+- **Using the event in a local handler function**, or browser globals in one. Use an inline arrow handler ([Local handler functions](#local-handler-functions)).
 - **Clear errors for some mistakes.** A lowercase `onclick={...}` or a `? :` inside a Go literal is reported as "generated Go code syntax error" followed by generated code; look at the line of your `.lyng` file it names.

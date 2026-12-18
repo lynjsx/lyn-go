@@ -569,6 +569,7 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 
 	edits = append(edits, e.conditionEdits(fl)...)
 	edits = append(edits, e.returnEdits(st, rootSlot)...)
+	edits = append(edits, e.handlerContextEdits(comp)...)
 	expandedBody, err := substituteJSXPlaceholders(applyBodyEdits(bodyInner, bodyBase, edits, e.unit, comp), func(id int) (string, error) {
 		return markup[id], nil
 	})
@@ -628,6 +629,58 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 	out.WriteString("\n" + endMark + "\n}")
 
 	return out.String(), nil
+}
+
+// handlerContextEdits passes the request's context to the server functions a local handler calls without it. Browser code
+// leaves ctx out (`save := func() { Save(draft) }` for `func Save(ctx context.Context, d Draft)`), but the handler is also
+// compiled as ordinary Go, where the call must be complete.
+func (e *goFileEmitter) handlerContextEdits(comp *ComponentInfo) []bodyEdit {
+	if e.symbols == nil {
+		return nil
+	}
+	var edits []bodyEdit
+	fset := e.unit.Fset
+	addContext := func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var fn *FuncInfo
+		switch f := call.Fun.(type) {
+		case *ast.Ident:
+			if f.Obj == nil || f.Obj.Kind == ast.Fun {
+				fn = e.symbols.ResolveFunc(e.unit, "", f.Name)
+			}
+		case *ast.SelectorExpr:
+			if pkg, ok := f.X.(*ast.Ident); ok && pkg.Obj == nil {
+				fn = e.symbols.ResolveFunc(e.unit, pkg.Name, f.Sel.Name)
+			}
+		}
+		if fn == nil || len(fn.Params) == 0 || !fn.Params[0].IsContext || len(call.Args) != len(fn.Params)-1 {
+			return true
+		}
+		rep := "lyn.PageContext()"
+		if len(call.Args) > 0 {
+			rep += ", "
+		}
+		at := fset.Position(call.Lparen).Offset + 1
+		edits = append(edits, bodyEdit{start: at, end: at, rep: rep})
+		return true
+	}
+	for _, stmt := range comp.FuncDecl.Body.List {
+		as, ok := stmt.(*ast.AssignStmt)
+		if !ok {
+			continue
+		}
+		for i, lhs := range as.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && i < len(as.Rhs) && comp.LocalHandlers[id.Name] != "" {
+				if lit, ok := as.Rhs[i].(*ast.FuncLit); ok {
+					ast.Inspect(lit.Body, addContext)
+				}
+			}
+		}
+	}
+	return edits
 }
 
 func (e *goFileEmitter) conditionsError(comp *ComponentInfo) error {
