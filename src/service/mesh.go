@@ -403,6 +403,9 @@ func (m *Mesh) CallRaw(ctx context.Context, serviceName, fn string, args any) (j
 		User:       ForwardUserOf(m.forwardedUser(ctx)),
 		BodySHA256: BodyHash(payloadBytes),
 	}
+	if ctx != nil {
+		claims.Browser, _ = ctx.Value(ctxKeyForBrowser).(bool)
+	}
 	if _, err := SignClaims(claims, cfg.Secret, 60*time.Second); err != nil {
 		return nil, err
 	}
@@ -781,6 +784,9 @@ func (m *Mesh) AttachForwarder(reg *lyn.ServerRegistry) {
 		var argsAny any = []any{}
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
 			_ = json.Unmarshal(rawArgs, &argsAny)
+		}
+		if c, ok := ClaimsFromRequest(r); !ok || c.Browser {
+			ctx = context.WithValue(ctx, ctxKeyForBrowser, true)
 		}
 		rawRes, err := m.CallRaw(ctx, cfg.Name, fn, argsAny)
 		if err != nil {

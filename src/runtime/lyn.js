@@ -1235,6 +1235,24 @@
     return '/_lyn/rpc';
   }
 
+  /** The folder the app lives in (App.Mount): '/shop' when the server functions are at /shop/_lyn/rpc, else ''. */
+  function basePath() {
+    const m = /^(\/.*)\/_lyn\/rpc$/.exec(rpcUrl());
+    return m ? m[1] : '';
+  }
+
+  /** lyn.URL(): the path of one of the app's pages, with the folder the app lives in. */
+  function url(path) {
+    const p = String(path);
+    const base = basePath();
+    if (!base || !/^\/(?![/\\])/.test(p) || inBase(p, base)) return p;
+    return p === '/' ? base : base + p;
+  }
+
+  function inBase(p, base) {
+    return p.startsWith(base) && (p.length === base.length || '/?#'.indexOf(p.charAt(base.length)) >= 0);
+  }
+
   const lyn = {
     rpcUrl: null,
     rendering: null,
@@ -1264,6 +1282,18 @@
     urlIsSafe,
     safeUrl: (u) => (urlIsSafe(String(u), false) ? String(u) : UNSAFE_URL),
     parseJSON,
+    url,
+    /** lyn.PagePath(): the current path, without that folder. */
+    path() {
+      const p = global.location.pathname;
+      const base = basePath();
+      return base && inBase(p, base) ? p.slice(base.length) || '/' : p;
+    },
+    /** Whether the app serves this path: false for a page of the site around it. */
+    owns(pathname) {
+      const base = basePath();
+      return !base || inBase(pathname, base);
+    },
     navigate(href, options) {
       const opts = options || {};
       if (!urlIsSafe(String(href), false)) {

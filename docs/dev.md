@@ -421,7 +421,7 @@ Yes. Outside development it returns a disabled Studio that answers 404 and insta
 No. It rebuilds on file changes and runs extra development tools. Use `lyn build` and run the binary it produces.
 
 **Which Lyn version am I running?**
-Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.5.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
+Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.6.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
 
 **How do I turn hot reload off?**
 `lyn serve --no-hot` serves the app without watching files.
@@ -534,6 +534,7 @@ JSON APIs under `/_lyn/studio/api/` (the `POST` ones answer `405 POST required` 
 - `GET queues`: `stats` (`queue.QueueStats`), live job `progress` (`queue.Default.AllProgress()`), `pending`, `failed`, `schedules` and `workflows`, plus `POST queues/retry`.
 - `GET live`: realtime subscription diagnostics from `live.Default.Stats()` (`transport`, registered `channels`, `watchedTables`, active SSE `subscribers`, `published` count, `cursor`, `hubUrl`, `retentionSeconds`), plus `POST live/notify` to publish a test payload to a channel.
 - `GET db/tables`, `GET db/rows`, `POST db/query`: read-only SQL browser (see the rules above).
+- `POST db/crud` (`model`, `fields`, `ability`, `public`): writes the page of `lyn make:crud` into the project; never over a page that exists.
 - `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (needs `studio.Migrator`).
 - `GET profiler`, `POST profiler/clear`: the request and SQL waterfall (last 80 of each).
 - `GET traces`, `POST traces/clear`: OTel traces.

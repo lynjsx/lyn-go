@@ -406,3 +406,17 @@ func TestStructAndDecodeAndValidate(t *testing.T) {
 		t.Fatalf("expected HTTP 422 RpcError, got %T %v", err, err)
 	}
 }
+
+func TestDateRule(t *testing.T) {
+	type form struct {
+		On string `json:"on" validate:"nullable|date"`
+	}
+	for value, ok := range map[string]bool{
+		"": true, "2026-12-18": true, "2026-12-18T09:30": true, "2026-12-18T09:30:00Z": true, "2026-12-18 09:30:00": true,
+		"2026-02-30": false, "18/12/2026": false, "tomorrow": false,
+	} {
+		if err := validate.Struct(form{On: value}); (err == nil) != ok {
+			t.Errorf("%q: %v", value, err)
+		}
+	}
+}

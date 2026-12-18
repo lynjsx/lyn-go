@@ -230,6 +230,13 @@ var lynBuiltins = []builtinDoc{
 		Kind:      completionKindFunction,
 	},
 	{
+		Name:      "URL",
+		Signature: "func URL(path string) string",
+		Doc:       "The address of one of the app's pages, with the folder App.Mount put the app in.",
+		Snippet:   "URL(${1:\"/cart\"})",
+		Kind:      completionKindFunction,
+	},
+	{
 		Name:      "PageStatus",
 		Signature: "func PageStatus(code int)",
 		Doc:       "Sets the HTTP response status code during server-side rendering.",

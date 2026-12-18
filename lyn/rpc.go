@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/src/jsonx"
@@ -68,8 +69,11 @@ type AuthMeta struct {
 
 // ServerFuncMeta registers a server function exposed to `/_lyn/rpc` (or `/_lyn/admin/api/invoke` for admin-only funcs).
 type ServerFuncMeta struct {
-	Name        string                                                                                                  `json:"name"`
-	Service     string                                                                                                  `json:"service,omitempty"`
+	Name    string `json:"name"`
+	Service string `json:"service,omitempty"`
+	// ServiceOnly marks a //lyn:service function that no browser code calls: it answers other services, and is 404
+	// for everyone else.
+	ServiceOnly bool                                                                                                    `json:"serviceOnly,omitempty"`
 	SourceFile  string                                                                                                  `json:"sourceFile,omitempty"`
 	Description string                                                                                                  `json:"description,omitempty"`
 	Params      []ParamMeta                                                                                             `json:"params"`
@@ -79,6 +83,18 @@ type ServerFuncMeta struct {
 	RateLimit   *RateLimitMeta                                                                                          `json:"rateLimit,omitempty"`
 	Middleware  []string                                                                                                `json:"middleware,omitempty"`
 	Call        func(ctx context.Context, posArgs []json.RawMessage, namedArgs map[string]json.RawMessage) (any, error) `json:"-"`
+}
+
+// serviceCaller tells whether a request was verified as a call from another service (see SetServiceCallerCheck).
+var serviceCaller atomic.Pointer[func(r *http.Request) bool]
+
+// SetServiceCallerCheck installs how a ServiceOnly function recognises a call from another service. src/service
+// sets it: a request whose service token was verified. Without it, no request is one.
+func SetServiceCallerCheck(check func(r *http.Request) bool) { serviceCaller.Store(&check) }
+
+func isServiceCaller(r *http.Request) bool {
+	check := serviceCaller.Load()
+	return check != nil && *check != nil && (*check)(r)
 }
 
 // PolicyEnforcer enforces Auth, RateLimit, and Middleware directives on RPC calls and routes.
@@ -362,8 +378,11 @@ func writeRPCJSON(w http.ResponseWriter, status int, v any) {
 
 func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer PolicyEnforcer, fnName string, rawArgs json.RawMessage) (any, *RpcError) {
 	meta, ok := s.Get(fnName)
+	unknown := func() *RpcError {
+		return NewRpcError(fmt.Sprintf("Unknown server function %q", fnName), http.StatusNotFound)
+	}
 	if !ok && s.Fallback == nil {
-		return nil, NewRpcError(fmt.Sprintf("Unknown server function %q", fnName), http.StatusNotFound)
+		return nil, unknown()
 	}
 
 	if ok && s.ActiveService != "" && meta.Service != s.ActiveService {
@@ -386,6 +405,11 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 		return nil, NewRpcError("Forbidden", http.StatusForbidden)
 	}
 
+	// Guard verifies the service token on a worker. With middleware on the function, that may be what verifies it.
+	if ok && meta.ServiceOnly && len(meta.Middleware) == 0 && !isServiceCaller(r) {
+		return nil, unknown()
+	}
+
 	// Enforcer runs for local functions and for Fallback-forwarded (service mesh)
 	// calls alike; forwarded calls have no local directives, so meta is empty.
 	if err := enforcePolicy(enforcer, w, r, fnName, meta.Auth, meta.RateLimit, meta.Middleware); err != nil {
@@ -399,6 +423,9 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 
 	if !ok {
 		return s.Fallback(r.Context(), r, fnName, rawArgs)
+	}
+	if meta.ServiceOnly && !isServiceCaller(r) {
+		return nil, unknown()
 	}
 
 	res, err := meta.Call(r.Context(), pos, named)

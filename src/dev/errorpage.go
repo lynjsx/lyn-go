@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
@@ -65,7 +66,7 @@ td.k{width:220px;color:#8b949e;font-weight:600}
 .top-links{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
 a{color:#58a6ff;text-decoration:none}
 </style></head><body><div class="wrap">
-<div class="top-links"><span class="muted">Lyn-Go Development Error</span><a href="/_lyn/studio">Open Lyn Studio →</a></div>
+<div class="top-links"><span class="muted">Lyn-Go Development Error</span><a href="`+lyn.URL("/_lyn/studio")+`">Open Lyn Studio →</a></div>
 <div class="banner">
   <span class="badge">%s</span>
   <h1>%s</h1>

@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,6 +31,8 @@ type Repo[T any] struct {
 	Hidden      []string
 	Timestamps  bool
 	SoftDeletes bool
+
+	relations []relation // HasMany, HasOne, BelongsTo, BelongsToMany
 }
 
 // ErrMassAssignment is returned by Repo.Create/Update when the Repo declares neither Fillable
@@ -113,7 +114,7 @@ func (r *Repo[T]) Create(ctx context.Context, attrs map[string]any) (int64, erro
 		return 0, err
 	}
 	if r.Timestamps {
-		now := time.Now().UTC().Format(time.RFC3339)
+		now := r.conn().TimeValue(time.Now())
 		if _, ok := data["created_at"]; !ok {
 			data["created_at"] = now
 		}
@@ -136,7 +137,7 @@ func (r *Repo[T]) Update(ctx context.Context, id any, attrs map[string]any) erro
 		return err
 	}
 	if r.Timestamps {
-		data["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+		data["updated_at"] = r.conn().TimeValue(time.Now())
 	}
 	_, err = r.query().WhereEq(r.PrimaryKey, id).Update(ctx, data)
 	return err
@@ -145,7 +146,7 @@ func (r *Repo[T]) Update(ctx context.Context, id any, attrs map[string]any) erro
 // Delete soft-deletes (if SoftDeletes is true) or hard-deletes a record by primary key.
 func (r *Repo[T]) Delete(ctx context.Context, id any) error {
 	if r.SoftDeletes {
-		now := time.Now().UTC().Format(time.RFC3339)
+		now := r.conn().TimeValue(time.Now())
 		_, err := r.conn().Table(r.TableName).WhereEq(r.PrimaryKey, id).Update(ctx, map[string]any{"deleted_at": now})
 		return err
 	}
@@ -224,9 +225,5 @@ func (r *Repo[T]) decodeRow(row map[string]any, dst *T) error {
 			cleaned[k] = v
 		}
 	}
-	b, err := json.Marshal(cleaned)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, dst)
+	return decodeRowGeneric(cleaned, dst)
 }

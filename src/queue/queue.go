@@ -181,10 +181,14 @@ type Manager struct {
 	ProgressRetention time.Duration
 	// MaxTrackedProgress caps the number of progress entries kept in memory (default 10000; oldest evicted).
 	MaxTrackedProgress int
-	progress           map[string]ProgressInfo
-	lastProgressPrune  time.Time
-	fakeMode           bool
-	fakeDispatched     []Envelope
+	// ProgressStore shares progress between processes: the worker writes it there, and Progress in the web
+	// process finds it. Give both the same cache.DatabaseStore, RedisStore or FileStore. nil keeps progress in
+	// the memory of the process that runs the job.
+	ProgressStore     cache.Store
+	progress          map[string]ProgressInfo
+	lastProgressPrune time.Time
+	fakeMode          bool
+	fakeDispatched    []Envelope
 }
 
 // Default is the global queue Manager (defaults to MemoryDriver).
@@ -622,6 +626,7 @@ func (m *Manager) ReportProgress(jobID string, percent int, message string, resu
 	cb := m.OnProgress
 	m.mu.Unlock()
 
+	m.shareProgress(info)
 	if cb != nil {
 		cb(info)
 	}
@@ -695,6 +700,7 @@ func (m *Manager) finalizeProgress(jobID, status, errText string) {
 	cb := m.OnProgress
 	m.mu.Unlock()
 
+	m.shareProgress(info)
 	if cb != nil {
 		cb(info)
 	}
@@ -703,9 +709,63 @@ func (m *Manager) finalizeProgress(jobID, status, errText string) {
 // Progress returns the recorded ProgressInfo for jobID, if any.
 func (m *Manager) Progress(jobID string) (ProgressInfo, bool) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	info, ok := m.progress[jobID]
+	m.mu.RUnlock()
+	// Another process may have run the job, or run it again since
+	if shared, found := m.sharedProgress(jobID); found && (!ok || shared.UpdatedAt.After(info.UpdatedAt)) {
+		return shared, true
+	}
 	return info, ok
+}
+
+// progressStoreTimeout bounds one read or write of the ProgressStore.
+const progressStoreTimeout = 5 * time.Second
+
+func progressKey(jobID string) string { return "lyn:job-progress:" + jobID }
+
+// shareProgress writes info to the ProgressStore, if there is one. A store that fails doesn't fail the job.
+func (m *Manager) shareProgress(info ProgressInfo) {
+	if m.ProgressStore == nil {
+		return
+	}
+	ttl := 24 * time.Hour
+	if info.Status == "completed" || info.Status == "failed" {
+		ttl = time.Hour
+		if m.ProgressRetention > 0 {
+			ttl = m.ProgressRetention
+		}
+	}
+	type plain ProgressInfo // the whole error text: MarshalJSON hides it from browsers
+	data, err := json.Marshal(plain(info))
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), progressStoreTimeout)
+		defer cancel()
+		err = m.ProgressStore.Put(ctx, progressKey(info.JobID), data, ttl)
+	}
+	if err != nil {
+		m.reportError(fmt.Errorf("queue: progress of job %s is not shared: %w", info.JobID, err))
+	}
+}
+
+func (m *Manager) sharedProgress(jobID string) (ProgressInfo, bool) {
+	if m.ProgressStore == nil || jobID == "" {
+		return ProgressInfo{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), progressStoreTimeout)
+	defer cancel()
+	data, err := m.ProgressStore.Get(ctx, progressKey(jobID))
+	if errors.Is(err, cache.ErrMiss) {
+		return ProgressInfo{}, false
+	}
+	if err != nil {
+		m.reportError(fmt.Errorf("queue: read the progress of job %s: %w", jobID, err))
+		return ProgressInfo{}, false
+	}
+	var info ProgressInfo
+	if len(data) == 0 || json.Unmarshal(data, &info) != nil || info.JobID != jobID {
+		return ProgressInfo{}, false
+	}
+	return info, true
 }
 
 // JobProgress returns the recorded ProgressInfo for jobID on Default.
@@ -842,7 +902,19 @@ type Worker struct {
 }
 
 // Start runs concurrent worker goroutines until ctx is canceled.
+//
+// In a process started for a console command (lyn.InConsole) it only waits for ctx: a worker that main
+// starts next to the web server must not take jobs while `queue:status` or `migrate` runs.
 func (w *Worker) Start(ctx context.Context) {
+	if lyn.InConsole() {
+		log.Printf("lyn/queue: worker not started: this process runs %s", lyn.ConsoleArgs()[0])
+		<-ctx.Done()
+		return
+	}
+	w.run(ctx)
+}
+
+func (w *Worker) run(ctx context.Context) {
 	mgr := w.Manager
 	if mgr == nil {
 		mgr = Default

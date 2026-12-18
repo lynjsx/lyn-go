@@ -57,6 +57,7 @@ import (
 | Show a form or details on top of the page | `Modal` | Opens and closes in the browser; your form goes inside as children |
 | Add, edit and delete rows in a prototype | `CrudPanel` | Works immediately, in browser memory |
 | Add, edit and delete rows of a real table | `CrudPanel` copied and wired to server functions ([below](#save-crudpanel-changes-to-the-database)) | Keeps the data in your database |
+| A whole page to edit a table, behind sign-in | `lyn make:crud Task` ([db.md](db.md#make-a-page-to-edit-a-table-lyn-makecrud)) | Writes the page, its server functions and the migration |
 
 | Component | Version | Kind | What it does |
 |---|---|---|---|

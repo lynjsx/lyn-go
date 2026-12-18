@@ -394,7 +394,7 @@ func (rt *RouteTable) RenderPage(route *PageRoute, pathParams map[string]string,
 	head.WriteString(fmt.Sprintf(`<meta name="lyn-navigation" content="%s">`, navMode))
 	head.WriteString(fmt.Sprintf(`<meta name="lyn-layouts" content="%s">`, EscapeAttr(strings.Join(layoutNames, ","))))
 	head.WriteString(fmt.Sprintf(`<meta name="lyn-version" content="%s">`, EscapeAttr(rt.Version())))
-	head.WriteString(`<meta name="lyn-rpc" content="/_lyn/rpc">`)
+	head.WriteString(`<meta name="lyn-rpc" content="` + EscapeAttr(BasePath()) + `/_lyn/rpc">`)
 	if PermissionsActive() || session.HasPermissions() {
 		perms := EffectivePermissions(session.Ctx)
 		if perms == nil {
@@ -405,7 +405,7 @@ func (rt *RouteTable) RenderPage(route *PageRoute, pathParams map[string]string,
 		}
 	}
 	if hot {
-		head.WriteString(`<meta name="lyn-hmr" content="/_lyn/hmr">`)
+		head.WriteString(`<meta name="lyn-hmr" content="` + EscapeAttr(BasePath()) + `/_lyn/hmr">`)
 	}
 	head.WriteString(`<style>lyn-slot{display:contents}</style>`)
 	for _, h := range session.Page.Head {

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -78,7 +79,8 @@ var knownRules = map[string]bool{
 	"required": false, "nullable": false, "sometimes": false,
 	"string": false, "int": false, "integer": false, "numeric": false, "bool": false, "boolean": false,
 	"array": false, "email": false, "url": false, "alpha_num": false, "uuid": false, "confirmed": false,
-	"min": true, "max": true, "in": true, "regex": true,
+	"date": false,
+	"min":  true, "max": true, "in": true, "regex": true,
 }
 
 type rule struct {
@@ -405,6 +407,10 @@ func validateField(data map[string]any, field string, val any, present bool, rs 
 			if s, ok := asString(val); !ok || !reUUID.MatchString(s) {
 				fail(fmt.Sprintf("The %s field must be a valid UUID.", field))
 			}
+		case "date":
+			if s, ok := asString(val); !ok || !isDate(s) {
+				fail(fmt.Sprintf("The %s field must be a valid date.", field))
+			}
 		case "min":
 			if n, ok := measure(val, rs.numeric); !ok || n < r.num {
 				fail(fmt.Sprintf("The %s field must be at least %s.", field, r.param))
@@ -439,6 +445,16 @@ func validateField(data map[string]any, field string, val any, present bool, rs 
 		}
 	}
 	return fieldOK
+}
+
+// isDate accepts what date and datetime-local inputs send, and RFC 3339.
+func isDate(s string) bool {
+	for _, layout := range []string{time.DateOnly, "2006-01-02T15:04", "2006-01-02T15:04:05", time.DateTime, time.RFC3339} {
+		if _, err := time.Parse(layout, s); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isBlank reports whitespace-only strings and empty collections (which fail `required`).

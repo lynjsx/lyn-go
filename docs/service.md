@@ -480,9 +480,15 @@ Cause: the scheduler starts in every process.
 Fix: start it only when `!service.IsIsolated()` ([use case](#run-the-scheduler-once-not-once-per-process)).
 
 **Anyone can call `ChargeOrder` with any order ID.**
-Cause: a function marked `//lyn:service` is also a normal browser RPC on the gateway, in both modes.
+Cause: a page calls it (`onClick={() => billing.ChargeOrder(...)}`), so it is a normal browser RPC on the gateway,
+in both modes.
 Fix: treat it like any RPC: add `//lyn:auth`, take the user from the session (not from arguments), and
-check that the user may touch that order.
+check that the user may touch that order. A service function that no page calls answers 404 to browsers.
+
+**`Unknown server function` (404) for a service function that exists.**
+Cause: no page calls it, so it answers only requests with a verified service token.
+Fix: call it with `service.Call`, and verify the token in the receiving app (`service.Middleware`, or
+`service.BootFromEnv` with `LYN_SERVICE`).
 
 **HTTP 508 `Microservice forwarding loop detected`.**
 Cause: services call each other in a circle (billing calls orders, which calls billing...), more than
@@ -632,6 +638,7 @@ type Claims struct {
     Service   string         `json:"svc"`           // caller
     Audience  string         `json:"aud,omitempty"` // target service
     Fn        string         `json:"fn,omitempty"`  // RPC the token was minted for
+    Browser   bool           `json:"brw,omitempty"` // passed on for a browser by the gateway
     Hops      int            `json:"hop,omitempty"` // signed hop count
     User      *ForwardedUser `json:"usr,omitempty"` // end user (ID, Email, Name, Role, Abilities)
     IssuedAt, ExpiresAt int64

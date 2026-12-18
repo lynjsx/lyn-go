@@ -29,6 +29,7 @@
    - [4.2 Dynamic URL Parameters (`//lyn:route`)](#42-dynamic-url-parameters-lynroute)
    - [4.3 Query Strings, Reactive `PageTitle`, Redirects & Shallow Navigation](#43-query-strings-reactive-pagetitle-redirects--shallow-navigation)
    - [4.4 Reading & Writing Cookies](#44-reading--writing-cookies)
+   - [4.5 Run the App in a Folder of a Site](#45-run-the-app-in-a-folder-of-a-site)
 5. [Calling Go Server Functions from Buttons (Automatic RPC)](#5-calling-go-server-functions-from-buttons-automatic-rpc)
    - [5.1 Tiny Server RPC](#51-tiny-server-rpc)
    - [5.2 Returning Typed HTTP Errors (`lyn.NewRpcError`)](#52-returning-typed-http-errors-lynnewrpcerror)
@@ -656,6 +657,14 @@ func GetTheme(ctx context.Context) string {
 }
 ```
 
+### 4.5 Run the App in a Folder of a Site
+
+```json
+{ "basePath": "/shop" }
+```
+
+In `lyn.json`, or `app.Mount("/shop")` in `main.go`. Write links as `href={lyn.URL("/cart")}`; chi, Gin and Echo examples are in [docs/host-app.md](docs/host-app.md).
+
 ---
 
 ## 5. Calling Go Server Functions from Buttons (Automatic RPC)
@@ -909,7 +918,7 @@ clean, err := validate.Validate(
 )
 ```
 
-Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `numeric`, `bool`/`boolean`, `email`, `url`, `alpha_num`, `uuid`, `min:n`, `max:n`, `array`, `in:a,b,c`, `regex:pat`, `confirmed`.
+Supported rules: `required`, `nullable`, `sometimes`, `string`, `int`/`integer`, `numeric`, `bool`/`boolean`, `email`, `url`, `date`, `alpha_num`, `uuid`, `min:n`, `max:n`, `array`, `in:a,b,c`, `regex:pat`, `confirmed`.
 
 Validation fails closed:
 - An unknown rule (including a typo like `requried`) or a bad parameter (`min:abc`) makes `Validate`/`Struct` return a `*validate.RuleError` instead of validating; RPCs and endpoints report it as HTTP 500, so the mistake shows up at once.
@@ -999,7 +1008,14 @@ func FinishGitHubLogin(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-**5. Security defaults worth knowing:**
+**5. Sessions that survive a restart and work on every server process:**
+```go
+auth.DefaultSessions.Backend = cache.NewDatabaseStore(conn, "_lyn_sessions") // or NewRedisStore, NewFileStore
+```
+
+More choices, and tokens for one purpose or one API: [docs/auth.md](docs/auth.md#keep-sessions-in-a-database-redis-or-the-cookie).
+
+**6. Security defaults worth knowing:**
 - Bearer tokens, OAuth state cookies and live hub tokens are each signed with their own domain-separated MAC and a `typ` claim, so one kind can never be replayed as another even when they share `APP_KEY`.
 - With a `Provider` configured, `User()` re-loads the user by ID on every request, so a demoted or deleted user loses access at once. `auth.Default.RevokeUserTokens(id)` invalidates that user's existing tokens and sessions (call it on logout-everywhere and on password changes).
 - New password hashes use 600k PBKDF2 iterations; old hashes still verify. Re-hash at login with `if auth.NeedsRehash(u.PasswordHash) { ... }`.
@@ -1074,6 +1090,7 @@ _, _ = mig.Migrate(ctx)
 _, _ = conn.Table("notes").Insert(ctx, map[string]any{"title": "Ship v1", "done": false})
 rows, _ := conn.Table("notes").WhereEq("done", false).OrderBy("id", "DESC").Limit(10).Get(ctx)
 total, _ := conn.Table("notes").Count(ctx)
+perState, _ := conn.Table("notes").Select("done", "COUNT(*) AS n").GroupBy("done").Get(ctx)
 
 // 3. Nested Transactions (automatic SAVEPOINTs)
 _ = conn.Transaction(ctx, func(txCtx context.Context) error {
@@ -1089,6 +1106,18 @@ type Note struct {
 repo := db.NewRepo[Note](conn, "notes")
 note, err := repo.FindOrFail(ctx, 1) // returns HTTP 404 *lyn.RpcError if missing!
 repo.Fillable = []string{"title"}    // Create/Update need Fillable, Guarded or Unguarded: true (else ErrMassAssignment)
+
+// 5. Change one row: Save writes only the changed columns
+edit, err := repo.Edit(ctx, 1)
+edit.Value.Title = "Ship v2"
+err = edit.Save(ctx)
+```
+
+Relations (`HasMany`, `BelongsTo`, ... loaded with `With`) are in [docs/db.md](docs/db.md). From the terminal:
+
+```bash
+lyn migrate                                            # the migrations of your app, on its own database
+lyn make:crud Task --fields=title:string,done:boolean  # a page to edit a table, behind sign-in
 ```
 
 Good to know:
@@ -1117,7 +1146,10 @@ cache.Use(mem)
 _ = mem.PutTagged(ctx, "branch:summary", []byte(`{"ok":true}`), time.Minute, "branch")
 mem.FlushTag("branch") // clears every key tagged "branch"
 
-// 4. Pure-Go Redis (zero external deps!)
+// 4. Files: survives a restart without a database
+// cache.Use(cache.NewFileStore("storage/cache"))
+
+// 5. Pure-Go Redis (zero external deps!)
 // cache.Use(cache.NewRedisStore("127.0.0.1:6379", "", 0, "myapp:"))
 ```
 
@@ -1597,7 +1629,8 @@ func TestAppFlows(t *testing.T) {
 	authed.Get("/").AssertOK().AssertSee("Hello")
 	authed.RPC("hello-lyn/ui/pages.AddNote", []any{"Shipped tests!"}).AssertRPCOk().AssertSee("Shipped tests!")
 
-	// 3. Pure-Go headless BrowserSession (no Chromium/Node required!)
+	// 3. Pure-Go headless BrowserSession (no Chromium/Node required!). End with RunJS() instead of Run() to run
+	// the page's onClick handlers, lyn.State and server function calls too (needs node; skipped without it)
 	sess := authed.Browser("/", "/counter").
 		AssertTitle("Hello").
 		ClickText("Counter").
@@ -1685,6 +1718,8 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | Run tests / coverage | `lyn test ./...`, `lyn test -coverprofile=cover.out ./...`, `lyn cover -func=cover.out`, `lyn cover -html=cover.out -o cover.html` |
 | Run & inspect queues | `lyn queue:status`, `lyn queue:failed`, `lyn queue:retry --all`, `lyn queue:work --queue=default,emails --stop-when-empty` |
 | Run & inspect cron schedules | `lyn schedule:list`, `lyn schedule:run`, `lyn schedule:work` |
+| Run migrations | `lyn migrate`, `lyn migrate:rollback --step=1`, `lyn migrate:status` |
+| Make a page to edit a table | `lyn make:crud Task --fields=title:string,done:boolean` (asks for sign-in; `--ability=x`, `--public`) |
 | Scaffold a page/island/backend file | `lyn make pages/About --island`, `lyn make:model Order`, `lyn make:migration create_orders`, `lyn make:job SendEmail`, `lyn make:workflow Checkout`, `lyn make:mail Welcome` |
 | Install UI Kit component | `lyn ui:list`, `lyn ui:add DataTable .` |
 | Clear build cache | `lyn clear` |

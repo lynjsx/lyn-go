@@ -3,7 +3,10 @@ package dev
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"html"
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -17,6 +20,7 @@ import (
 	"github.com/lynjsx/lyn-go/src/live"
 	"github.com/lynjsx/lyn-go/src/mail"
 	"github.com/lynjsx/lyn-go/src/queue"
+	"github.com/lynjsx/lyn-go/src/scaffold"
 	"github.com/lynjsx/lyn-go/src/schedule"
 	"github.com/lynjsx/lyn-go/src/trace"
 	"github.com/lynjsx/lyn-go/src/workflow"
@@ -143,7 +147,12 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	if p == "/_lyn/studio" || p == "/_lyn/studio/" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(studioHTML))
+		page := studioHTML
+		if lyn.BasePath() != "" {
+			page = strings.NewReplacer(`"/_lyn/admin"`, jsonForInlineScript(lyn.URL("/_lyn/admin")),
+				"'/_lyn/", "'"+html.EscapeString(lyn.BasePath())+"/_lyn/").Replace(page)
+		}
+		_, _ = w.Write([]byte(page))
 		return
 	}
 
@@ -179,6 +188,53 @@ func (s *Studio) verifyMutate(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// X-Lyn-Studio, Host and Origin were already enforced for every API request in ServeHTTP.
 	return true
+}
+
+// makeCrud writes the page of `lyn make:crud` from the Database tab's form. It never overwrites a page, and the page
+// asks for sign-in unless the form says public.
+func (s *Studio) makeCrud(r *http.Request) (map[string]any, error) {
+	var req struct {
+		Model   string `json:"model"`
+		Fields  string `json:"fields"`
+		Ability string `json:"ability"`
+		Public  bool   `json:"public"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return nil, errors.New("send the form as JSON")
+	}
+	if err := scaffold.CheckModel(req.Model); err != nil {
+		return nil, err
+	}
+	opt := scaffold.CrudOptions{Ability: strings.TrimSpace(req.Ability), Public: req.Public}
+	var err error
+	if opt.Fields, err = scaffold.ParseCrudFields(req.Fields); err != nil {
+		return nil, err
+	}
+	if len(opt.Fields) == 0 {
+		conn := s.activeDB()
+		if conn == nil {
+			return nil, errors.New("no database is connected: name the fields of a new table")
+		}
+		if opt.Columns, err = conn.Columns(r.Context(), scaffold.TableName(req.Model)); err != nil {
+			return nil, err
+		}
+	}
+	res, err := scaffold.Crud(s.RootDir, req.Model, opt)
+	if err != nil {
+		return nil, err
+	}
+	short := func(file string) string {
+		if root, err := filepath.Abs(s.RootDir); err == nil && file != "" {
+			if rel, err := filepath.Rel(root, file); err == nil {
+				return filepath.ToSlash(rel)
+			}
+		}
+		return file
+	}
+	return map[string]any{
+		"ok": true, "page": short(res.Page), "migration": short(res.Migration), "route": res.Route, "url": lyn.URL(res.Route),
+		"table": res.Table, "leftOut": res.LeftOut,
+	}, nil
 }
 
 // sessionImpersonation returns the user impersonated for r's own session (falling back to
@@ -329,6 +385,17 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, sub string) {
 			return
 		}
 		writeStudioJSON(w, http.StatusOK, map[string]any{"rows": rows})
+
+	case "db/crud":
+		if !s.verifyMutate(w, r) {
+			return
+		}
+		res, err := s.makeCrud(r)
+		if err != nil {
+			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeStudioJSON(w, http.StatusOK, res)
 
 	case "migrations":
 		if s.Migrator == nil {
@@ -984,6 +1051,7 @@ async function renderDb(sub) {
     '<button class="nav ' + (sub === 'tables' ? 'active' : '') + '" onclick="renderDb(\'tables\')"><span>All Tables</span><span class="nav-count">' + tables.length + '</span></button>' +
     '<button class="nav ' + (sub === 'sql' ? 'active' : '') + '" onclick="renderDb(\'sql\')"><span>SQL Runner</span></button>' +
     '<button class="nav ' + (sub === 'migrations' ? 'active' : '') + '" onclick="renderDb(\'migrations\')"><span>Migrations</span><span class="nav-count">' + migs.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'crud' ? 'active' : '') + '" onclick="renderDb(\'crud\')"><span>New CRUD Page</span></button>' +
     (d.connected ? '<div class="side-group">Tables (' + esc(d.dialect || 'sql') + ')</div>' + (tableNav || '<div class="pad muted" style="font-size:12px">No tables</div>') : '')
   );
 
@@ -994,6 +1062,23 @@ async function renderDb(sub) {
       '<h1>Migrations ' + (m.configured ? '<div class="row"><button class="btn" onclick="runMigrate()">Run Migrations</button><button class="btn sec" onclick="runRollback()">Rollback Last Batch</button></div>' : '') + '</h1>' +
       '<div class="card"><div class="card-head"><span>Schema Migrations</span><span>' + migs.length + '</span></div>' +
       '<table><thead><tr><th>Migration</th><th>Status</th><th>Batch</th></tr></thead><tbody>' + mRows + '</tbody></table></div>'
+    );
+    return;
+  }
+
+  if (sub === 'crud') {
+    setMain(
+      '<h1>New CRUD Page</h1>' +
+      '<div class="card"><div class="card-head"><span>A page that lists, edits and deletes rows</span><span>lyn make:crud</span></div>' +
+      '<div class="pad">' +
+        '<p><label for="crud-model">Model</label><br><input id="crud-model" placeholder="BlogPost"> <span class="muted">for the table blog_posts</span></p>' +
+        '<p><label for="crud-fields">Fields of a new table</label> <span class="muted">(empty: read the table that exists)</span><br>' +
+        '<textarea id="crud-fields" placeholder="title:string, price:float:nullable, status:enum(open|closed)"></textarea></p>' +
+        '<p><label for="crud-ability">Ability</label> <span class="muted">(empty: any signed-in user)</span><br><input id="crud-ability" placeholder="manage-posts"></p>' +
+        '<p><label><input type="checkbox" id="crud-public"> Public: anyone can read, change and delete the rows</label></p>' +
+        '<div class="row"><button class="btn" onclick="makeCrud()">Create Page</button></div>' +
+        '<div id="crud-out" style="margin-top:12px" class="muted"></div>' +
+      '</div></div>'
     );
     return;
   }
@@ -1044,6 +1129,17 @@ window.runSql = async () => {
   const sql = document.getElementById('sql-in').value;
   const r = await api('db/query', { method: 'POST', body: JSON.stringify({ sql }) });
   document.getElementById('sql-out').textContent = JSON.stringify(r, null, 2);
+};
+window.makeCrud = async () => {
+  const value = id => document.getElementById(id).value.trim();
+  const out = document.getElementById('crud-out');
+  const r = await api('db/crud', { method: 'POST', body: JSON.stringify({
+    model: value('crud-model'), fields: value('crud-fields'), ability: value('crud-ability'), public: document.getElementById('crud-public').checked
+  }) });
+  if (r.error) { out.textContent = r.error; return; }
+  out.innerHTML = 'Created <code>' + esc(r.page) + '</code>' + (r.migration ? ' and <code>' + esc(r.migration) + '</code>' : '') +
+    ((r.leftOut || []).length ? '<br>Left out: <code>' + esc(r.leftOut.join(', ')) + '</code> (secrets, rights, or names Go can\'t use)' : '') +
+    '<br>' + (r.migration ? 'Run <code>lyn migrate</code>, then open ' : 'Open ') + '<a href="' + esc(r.url) + '">' + esc(r.route) + '</a> once the app has restarted.';
 };
 window.runMigrate = async () => { await api('migrations/run', { method: 'POST' }); renderDb('migrations'); refreshChrome(); };
 window.runRollback = async () => { await api('migrations/rollback', { method: 'POST' }); renderDb('migrations'); refreshChrome(); };

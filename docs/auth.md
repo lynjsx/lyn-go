@@ -362,8 +362,8 @@ the dashboard. What happened:
 - `//lyn:auth redirect=/login` on `Dashboard` checked the session before the page rendered.
 - The 11th sign-in attempt within a minute from the same IP gets `429 Too many requests`.
 
-> Sessions live in the server's memory. Restarting the server signs everyone out, and two server
-> processes don't share sessions. See the [FAQ](#do-sessions-survive-a-restart).
+> Sessions live in the server's memory unless you [choose another place](#keep-sessions-in-a-database-redis-or-the-cookie).
+> Restarting the server then signs everyone out, and two server processes don't share sessions.
 
 ## Use cases
 
@@ -487,6 +487,51 @@ func Notes() lyn.Node {
 
 Protect the page **and** the function. The page directive only guards the HTML. The RPC is a separate
 URL (`POST /_lyn/rpc`) that anyone can call, so it needs its own `//lyn:auth`.
+
+### Protect a whole section of pages
+
+**In `main.go`, before `app.MustRun()`:**
+
+```go
+app.Use(section("/admin", "admin"))
+```
+
+**File: `section.go`**
+
+```go
+package main
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+)
+
+// section lets only users with the ability open prefix and every address below it.
+func section(prefix, ability string) lyn.Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == prefix || strings.HasPrefix(r.URL.Path, prefix+"/") {
+				user := auth.Default.User(r)
+				if user == nil {
+					http.Redirect(w, r, lyn.URL("/login"), http.StatusSeeOther)
+					return
+				}
+				if !auth.Default.Can(user, ability) {
+					http.Error(w, "Forbidden", http.StatusForbidden)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+```
+
+This covers pages, endpoints and `public/` files in the section; a `//lyn:auth` on a layout is a compile error. Server
+functions answer at `/_lyn/rpc`, not below `/admin`, so each one still needs its own `//lyn:auth`.
 
 ### Only admins can delete
 
@@ -1064,8 +1109,57 @@ func Settings() lyn.Node {
 }
 ```
 
-The default revocation store is in memory. If you run several server processes, implement
-`auth.RevocationStore` on your database or Redis and set `auth.Default.Revocations`.
+The default revocation store is in memory. With several server processes, share it:
+
+```go
+auth.Default.Revocations = auth.SharedRevocations(cache.NewDatabaseStore(conn, "_lyn_revocations"))
+```
+
+### Keep sessions in a database, Redis or the cookie
+
+**In `main.go`, before `app.MustRun()`**, one of:
+
+```go
+// In the database: creates the _lyn_sessions table on first use.
+auth.DefaultSessions.Backend = cache.NewDatabaseStore(conn, "_lyn_sessions")
+
+// In Redis.
+auth.DefaultSessions.Backend = cache.NewRedisStore("127.0.0.1:6379", config.Env("REDIS_PASSWORD"), 0, "myapp:")
+
+// In files, for one server without a database.
+auth.DefaultSessions.Backend = cache.NewFileStore("storage/sessions")
+
+// In the visitor's cookie, encrypted: nothing to store, at most 4 KB.
+if err := auth.DefaultSessions.UseCookies([]byte(config.Env("APP_KEY"))); err != nil {
+	log.Fatal(err)
+}
+```
+
+Sign-ins then survive a restart and work on every server process. A cookie session can't be taken back: a copy made
+before `Logout` works until it expires, so keep `TTL` short or use a store.
+
+```go
+sess := auth.DefaultSessions.Get(lyn.ResponseWriter(ctx), lyn.Request(ctx))
+sess.Set("cart", Cart{Items: []int{4, 8}})
+cart, ok := auth.SessionValue[Cart](sess, "cart")
+```
+
+Stored values are JSON, so read numbers and structs with `SessionValue`. Change a session with `Set`, `Delete` and
+`Flash`: writing to its `Values` map directly isn't saved.
+
+### Tokens for another purpose or another API
+
+```go
+// A link that downloads one report for ten minutes. It doesn't sign anybody in.
+token, err := auth.Default.IssueTokenFor(u, 10*time.Minute, "download", "report:42")
+claims, err := auth.Default.VerifyTokenFor(token, "download", "report:42")
+
+// Two APIs that share APP_KEY: each refuses the other's bearer tokens.
+auth.Default.TokenAudience = "billing-api"
+```
+
+`VerifyTokenFor` only accepts the same type and audience. Tokens are accepted 30 seconds past their end
+(`auth.TokenLeeway`), because the clocks of two servers differ.
 
 ### Slow down password guessing (also behind a load balancer)
 
@@ -1193,7 +1287,7 @@ The RPC name is `<module path>/<package dir>.<Function>`. Run `lyn list` to see 
 | `lyn check` says a directive would be ignored | A typo, a blank line between the comment and `func`, a directive on something that isn't a page or function, or a value Lyn can't read | Put `//lyn:...` (no space after `//`) in the comment block directly above `func`, with the options listed under [Directives](#directives). |
 | Sign-in always says "Invalid credentials" | Passwords were saved in plain text, or with another hash format | Save `auth.HashPassword(pw)` in `PasswordHash`. `VerifyPassword` only accepts `pbkdf2$sha256$...` hashes. |
 | `Attempt` returns "auth provider not configured" | `auth.Default.Provider` is nil | Set `auth.Default.Provider` to your user store before the app starts. |
-| Everyone is signed out after a restart or deploy | Sessions are kept in memory | Expected. See the [FAQ](#do-sessions-survive-a-restart). |
+| Everyone is signed out after a restart or deploy | Sessions are kept in memory | [Keep them in a store](#keep-sessions-in-a-database-redis-or-the-cookie). |
 | API tokens stop working after a restart, or work on one server but not the other | `TokenSecret` is the random default | Set `auth.Default.TokenSecret = []byte(config.Env("APP_KEY"))` with the same key everywhere. |
 | A signed-in user is suddenly a guest, or a test with `ActingAs` gets 401/302 | `Provider.FindByID` returned an error or `nil` for that ID | Return `(user, nil)` for known IDs and `(nil, nil)` for unknown ones. Create the test user in the provider. |
 | Everyone gets `429 Too many requests` at once | The app is behind a proxy, so all requests share the proxy's IP | Call `auth.SetTrustedProxies("<proxy range>")`. |
@@ -1249,9 +1343,9 @@ func newsletterForm(w http.ResponseWriter, r *http.Request) {
 
 ### Do sessions survive a restart?
 
-No. `SessionStore` keeps sessions in the server's memory. A restart signs everyone out. If you run two or
-more server processes behind a load balancer, turn on "sticky sessions" so each browser keeps talking to
-the same process. Bearer tokens don't have this limit when every process uses the same `TokenSecret`.
+Not by default: they are in the server's memory. Keep them
+[in a database, Redis, files or the cookie](#keep-sessions-in-a-database-redis-or-the-cookie) to survive restarts and to
+run several server processes.
 
 ### How long does a session last?
 
@@ -1314,12 +1408,14 @@ type Manager struct {
     Sessions       *SessionStore
     RateLimiter    *RateLimiter
     TokenSecret    []byte          // random per process by default: set it from APP_KEY
+    TokenAudience  string          // "aud" of IssueToken's tokens; VerifyToken refuses others
     Revocations    RevocationStore // NewMemoryRevocationStore() by default
     IdentitySource IdentitySource  // overrides SetIdentitySource for this Manager
 }
 
 type TokenClaims struct {
     Typ       string   `json:"typ"`
+    Aud       string   `json:"aud,omitempty"`
     Sub       string   `json:"sub"`
     Email     string   `json:"email,omitempty"`
     Role      string   `json:"role,omitempty"`
@@ -1342,6 +1438,7 @@ type SessionStore struct {
     TTL        time.Duration    // 24h
     Secure     bool             // force the Secure cookie flag
     SecureMode CookieSecureMode // SecureAuto (default), SecureAlways, SecureNever
+    Backend    cache.Store      // where sessions are kept; nil = in memory
 }
 
 type RateLimiter struct {
@@ -1401,6 +1498,9 @@ func (m *Manager) Logout(w http.ResponseWriter, r *http.Request)
 func (m *Manager) User(r *http.Request) *User
 func (m *Manager) IssueToken(u *User, ttl time.Duration) (string, error) // ttl <= 0 means 24h
 func (m *Manager) VerifyToken(token string) (*TokenClaims, error)
+func (m *Manager) IssueTokenFor(u *User, ttl time.Duration, typ, aud string) (string, error) // aud "" for none
+func (m *Manager) VerifyTokenFor(token, typ, aud string) (*TokenClaims, error) // the same typ and aud, or an error
+func SharedRevocations(store cache.Store) RevocationStore // cut-offs all processes see
 func (m *Manager) RevokeUserTokens(userID string) error // kill tokens + sessions issued before now
 func (m *Manager) Revoked(userID string, issuedAt time.Time) bool
 func (m *Manager) DefineGate(ability string, fn GateFunc)
@@ -1414,6 +1514,8 @@ func (m *Manager) Enforce(w http.ResponseWriter, r *http.Request, name string, a
 
 // Sessions & Rate Limiter
 func NewSessionStore() *SessionStore
+func (s *SessionStore) UseCookies(secret []byte) error // sessions in the cookie, encrypted (AES-256-GCM)
+func SessionValue[T any](sess *Session, key string) (T, bool) // also after a round trip through JSON
 func (s *SessionStore) Lookup(r *http.Request) *Session // read-only; returns nil without allocating
 func (s *SessionStore) Get(w http.ResponseWriter, r *http.Request) *Session // creates one if needed, extends the TTL
 func (s *SessionStore) Regenerate(w http.ResponseWriter, sess *Session)
@@ -1487,7 +1589,7 @@ auth.RegisterMiddleware("AuditLog", func(w http.ResponseWriter, r *http.Request)
   ID on every request: deleted users are logged out and role changes apply immediately. A valid
   token whose user no longer exists authenticates nobody. Provider errors fail closed.
 - **Revocation.** `RevokeUserTokens(id)` records a cut-off in `Manager.Revocations` (in-memory by
-  default; implement `RevocationStore` on your database/Redis for multi-process apps). Tokens and
+  default; `SharedRevocations(store)` keeps them in a database or Redis for multi-process apps). Tokens and
   session logins older than the cut-off are rejected. `Logout` only destroys the current session:
   call `RevokeUserTokens` on password change or "log out everywhere".
 - **Impersonation.** `Impersonate` / `StopImpersonating` are a deprecated global override. It has no effect
@@ -1496,7 +1598,9 @@ auth.RegisterMiddleware("AuditLog", func(w http.ResponseWriter, r *http.Request)
 - **Session cookie** is `HttpOnly; SameSite=Lax` and `Secure` automatically when the request is HTTPS
   (`r.TLS` or `X-Forwarded-Proto: https`). Force it with `SessionStore.Secure = true` /
   `SecureMode = auth.SecureAlways`, or opt out with `SecureMode = auth.SecureNever`.
-- **Sessions are in memory**, per process. They expire `TTL` after sign-in; `Get` extends the expiry,
+- **Sessions are in memory**, per process, unless `SessionStore.Backend` (a `cache.Store`) or `UseCookies` says
+  otherwise. A store holds them under a hash of the cookie, so reading it doesn't let anybody sign in. While the
+  store is down nobody is signed in, and browsers keep their cookie. They expire `TTL` after sign-in; `Get` extends the expiry,
   `Lookup` (used by `User`) does not. However often a session is used, it ends `MaxLifetime` after sign-in
   (30 days by default, 0 for no limit).
 - **CORS** never reflects arbitrary origins with credentials: `"*"` is sent without

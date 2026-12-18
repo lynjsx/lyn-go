@@ -54,6 +54,9 @@ pg_ctl -D $D/pg stop; kill $(cat $D/my.pid)
 | `TestMigrationLockConcurrentMigrators` | 8 migrators on a fresh database, twice: each migration applied once, correct batches, lock released, rollback |
 | `TestMigrationLockHeldAndStale` | a live lock blocks (`ErrMigrationLocked`), an expired one is taken over |
 | `TestDialectSchemaAndQueries` | `CreateTable` for every column kind, placeholders, the three `Upsert` forms, `LockForUpdate`, savepoints |
+| `TestSchemaKindsColumnsAndAggregates` | decimal, date, JSON, enum and foreign-key columns, `Columns`, `GroupBy`/`Having` and the aggregates |
+| `TestDatabaseSessions` | sessions in the database: shared by two managers, changed and revoked in both, expired rows pruned |
+| `TestRepoRelationsAndDirtyTracking` | the four relations with `With`, and `Edit`/`Save` writing only the changed columns |
 | `TestConcurrentCreateTableWithIndex` | 8 pools run `CreateTable` with a secondary index at once (first deploy): all succeed |
 | `TestQueueAndWorkflowSchemaUpgrade` | pre-v0.8 queue/workflow tables are upgraded in place; envelope fields round-trip |
 

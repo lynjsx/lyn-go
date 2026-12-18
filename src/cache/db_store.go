@@ -197,6 +197,18 @@ func (d *DatabaseStore) Flush(ctx context.Context) error {
 	return err
 }
 
+// PruneExpired deletes the entries that have expired and returns how many. Reading an expired entry deletes it
+// too; this is for those nobody reads any more.
+func (d *DatabaseStore) PruneExpired(ctx context.Context) (int, error) {
+	d.ensureTable(ctx)
+	res, err := d.Conn.Table(d.Table).Where("expires_at", ">", 0).Where("expires_at", "<", time.Now().Unix()).Delete(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 func toInt64(v any) int64 {
 	switch x := v.(type) {
 	case int64:

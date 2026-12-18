@@ -408,7 +408,7 @@ var stdlibResultTypes = map[string]string{
 	"url.QueryEscape": "string", "url.PathEscape": "string", "url.QueryUnescape": "string",
 	"utf8.RuneCountInString": "int",
 	"slices.Contains":        "bool", "slices.Index": "int",
-	"lyn.Str": "string", "lyn.Int": "int", "lyn.Float": "float64", "lyn.FormatNumber": "string", "lyn.Substr": "string",
+	"lyn.Str": "string", "lyn.URL": "string", "lyn.Int": "int", "lyn.Float": "float64", "lyn.FormatNumber": "string", "lyn.Substr": "string",
 	"lyn.Any": "bool", "lyn.Count": "int", "lyn.ZIndex": "int", "lyn.ZIndexNext": "int", "lyn.ZIndexCurrent": "int",
 	"ui.ZIndex": "int", "ui.ZIndexNext": "int", "ui.ZIndexCurrent": "int",
 	"lyn.PagePath": "string", "lyn.Query": "string", "lyn.QueryInt": "int", "lyn.QueryBool": "bool",

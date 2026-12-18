@@ -2,9 +2,7 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"sort"
 )
 
 // Seeder populates initial or fixture database data (matching Laravel / Laravel Go seeders).
@@ -225,18 +223,4 @@ func EagerLoadBelongsToMany[P any, R any, PK comparable, RK comparable](
 		assign(p, list)
 	}
 	return nil
-}
-
-func decodeRowGeneric[T any](row map[string]any, dst *T) error {
-	// Ensure deterministic field encoding
-	keys := make([]string, 0, len(row))
-	for k := range row {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	b, err := json.Marshal(row)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, dst)
 }

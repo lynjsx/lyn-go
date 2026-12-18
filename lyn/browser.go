@@ -48,12 +48,12 @@ func BuildScripts(session *RenderSession, spa, hot, debug bool, nonce string) st
 
 	var b strings.Builder
 	// Core runtime
-	b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="/_lyn/lyn.js?v=%s"></script>`, nonceAttr, lynrt.Hash("lyn")))
+	b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="`+BasePath()+`/_lyn/lyn.js?v=%s"></script>`, nonceAttr, lynrt.Hash("lyn")))
 	if spa || hot {
-		b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="/_lyn/lyn.js?part=nav&v=%s"></script>`, nonceAttr, lynrt.Hash("nav")))
+		b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="`+BasePath()+`/_lyn/lyn.js?part=nav&v=%s"></script>`, nonceAttr, lynrt.Hash("nav")))
 	}
 	if hot {
-		b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="/_lyn/lyn.js?part=hmr&v=%s"></script>`, nonceAttr, lynrt.Hash("hmr")))
+		b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="`+BasePath()+`/_lyn/lyn.js?part=hmr&v=%s"></script>`, nonceAttr, lynrt.Hash("hmr")))
 	}
 
 	var allCompJS strings.Builder
@@ -76,7 +76,7 @@ func BuildScripts(session *RenderSession, spa, hot, debug bool, nonce string) st
 	}
 	if len(chunks) == 0 {
 		if hasLive {
-			b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="/_lyn/lyn.js?part=%s&v=%s"></script>`, nonceAttr, lynrt.PartLive, lynrt.Hash(lynrt.PartLive)))
+			b.WriteString(fmt.Sprintf(`<script data-lyn-runtime%s src="`+BasePath()+`/_lyn/lyn.js?part=%s&v=%s"></script>`, nonceAttr, lynrt.PartLive, lynrt.Hash(lynrt.PartLive)))
 		}
 		return b.String()
 	}

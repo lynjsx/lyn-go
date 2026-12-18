@@ -170,10 +170,8 @@ hello from the scheduler, the time is 10:42
 and again every minute after that. Studio (http://127.0.0.1:3000/_lyn/studio, **Jobs & Queue**) lists
 the registered tasks with their timetable, last run and last error.
 
-> **The scheduler runs inside your app.** `lyn schedule:work`, `lyn schedule:run` and
-> `lyn schedule:list` currently run in the `lyn` CLI's own process, which does not load your app, so
-> they see no tasks ("No scheduled tasks registered."). Call `schedule.Default.Start(ctx)` from your
-> own `main.go` as above.
+> **The scheduler runs your app.** `lyn schedule:work`, `lyn schedule:run` and `lyn schedule:list` build your app and
+> run its binary, so they know your tasks. `schedule.Default.Start(ctx)` in `main.go`, as above, needs no second process.
 
 ## Use cases
 
@@ -556,9 +554,8 @@ imported, so its `init()` never runs.
 Fix: start the scheduler in `main.go` and import the tasks package (`_ "app/tasks"`).
 
 **`lyn schedule:list` says "No scheduled tasks registered."**
-Cause: the `lyn` CLI runs in its own process and does not load your app.
-Fix: use Studio, or print `schedule.Default.Tasks()` from your own binary. Run the scheduler from your
-`main.go`.
+Cause: nothing imports the package that registers the tasks.
+Fix: import it in `main.go` (`_ "app/tasks"`), and register tasks before `app.MustRun()`.
 
 **The 2am task runs at 10am (or 6pm).**
 Cause: no `Timezone`, so the time is read in the server's local timezone. Servers and containers often
@@ -729,14 +726,13 @@ type Task struct {
 
 ```bash
 lyn schedule:list [--json]
-lyn schedule:run
+lyn schedule:run [--at=2026-12-18T09:30:00Z]
 lyn schedule:work
+* * * * * cd /srv/app && ./app schedule:run     # system cron, with the built binary
 ```
 
-> **Known limitation:** these commands use `schedule.Default` inside the `lyn` CLI process, which does
-> not load your app, so they see no tasks. Until this changes, start the scheduler from your own
-> `main.go`, and if you want system cron to trigger runs, give your binary a mode that calls
-> `schedule.Default.RunDue(ctx, time.Now())` once and exits.
+They run in your app's own binary, like the [queue commands](queue.md#cli-commands). `schedule:run` runs the tasks
+that are due this minute and exits; `schedule:work` keeps running.
 
 ### Example
 

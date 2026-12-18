@@ -7,8 +7,8 @@ import "github.com/lynjsx/lyn-go/src/cache"
 A [cache](glossary.md#cache) keeps the result of slow work (a heavy SQL query, a call to another
 company's API) so the next request can reuse it instead of doing the work again. Each entry has a
 **TTL** (time to live): after that long it disappears and the next request recomputes it.
-`src/cache` gives you one API over three stores: in-memory (the default, nothing to set up), your
-SQL database, and Redis. Use it for data that is slow to build and allowed to be a little out of
+`src/cache` gives you one API over four stores: in-memory (the default, nothing to set up), files,
+your SQL database, and Redis. Use it for data that is slow to build and allowed to be a little out of
 date. Don't use it as the only copy of anything important: a cache can be emptied at any time.
 
 Words used on this page:
@@ -18,7 +18,8 @@ Words used on this page:
 - **Invalidation**: deleting a cached entry on purpose because the real data changed, so nobody
   reads the old copy until the TTL runs out.
 - **Store**: where the entries live. The in-memory store is private to one running process; the
-  database and Redis stores are shared by every server that connects to them.
+  file store is shared by the processes of one machine; the database and Redis stores by every server
+  that connects to them.
 
 **Contents:** [Quick start](#quick-start) · [Use cases](#use-cases) ·
 [Common mistakes](#common-mistakes) · [FAQ](#faq) · [Reference](#reference)
@@ -309,7 +310,7 @@ func InvalidateCatalog(ctx context.Context) error {
 }
 ```
 
-### Choose the store per environment (memory, database or Redis)
+### Choose the store per environment (memory, file, database or Redis)
 
 Use this in `main.go` so your laptop uses memory and production uses a store shared by all servers.
 
@@ -344,6 +345,10 @@ func setupCache(conn *db.Connection) {
 		// Creates a _lyn_cache table on first use. Shared by every app server
 		// that uses the same database.
 		cache.Use(cache.NewDatabaseStore(conn))
+	case "file":
+		// Survives a restart without a database. Shared by the processes of
+		// one machine.
+		cache.Use(cache.NewFileStore("storage/cache"))
 	default:
 		// One copy per process. The limit stops it from growing without end.
 		cache.Use(cache.NewMemoryStore().SetMaxEntries(50_000))
@@ -520,6 +525,7 @@ func RememberOn[T any](ctx context.Context, store Store, key string, ttl time.Du
 func NewMemoryStore() *MemoryStore
 func Fake() *MemoryStore // installs isolated MemoryStore as Default
 func NewDatabaseStore(conn *db.Connection, table ...string) *DatabaseStore // table defaults to "_lyn_cache"
+func NewFileStore(dir string) *FileStore // dir "" = "storage/cache"; keep it out of public folders
 func NewRedisStore(addr, password string, dbNum int, prefix string) *RedisStore // addr "" = "127.0.0.1:6379"
 
 type RedisStore struct {
@@ -538,6 +544,10 @@ func (m *MemoryStore) SetMaxEntries(n int) *MemoryStore // bound the store (0 = 
 func (m *MemoryStore) Len() int            // includes expired entries not yet swept
 func (m *MemoryStore) Evictions() int64
 func (m *MemoryStore) TagCount(tag string) int
+
+// Delete expired entries nobody reads any more; run it from a daily task
+func (f *FileStore) PruneExpired(ctx context.Context) (int, error)
+func (d *DatabaseStore) PruneExpired(ctx context.Context) (int, error)
 ```
 
 `Remember`/`RememberOn` treat any read error (store down, JSON that no longer decodes) like a miss:
@@ -562,6 +572,9 @@ they call `fn` and try to store the new value. An error from storing it is ignor
   SQL Server) and updates it in place, retrying a lost insert race up to 5 times. Values stay
   base64-encoded text, so existing tables need no migration. Expiry times are stored in whole
   seconds.
+- **FileStore** keeps each entry in a file named after a hash of its key, readable by its owner only, and writes it
+  with a rename, so a reader never sees half a value. `Put` and `Increment` take a lock file that other processes
+  respect; one left by a process that died counts for 10 seconds.
 - **RedisStore** `Flush` with a non-empty `Prefix` deletes only `Prefix*` keys (`SCAN MATCH` +
   batched `DEL`, glob characters in the prefix escaped). Only when `Prefix` is empty does it send
   `FLUSHDB`, which wipes the **whole selected Redis database**; always set a prefix when the

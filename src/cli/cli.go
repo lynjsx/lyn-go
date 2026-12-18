@@ -14,13 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/dev"
 	"github.com/lynjsx/lyn-go/src/lsp"
-	"github.com/lynjsx/lyn-go/src/queue"
-	"github.com/lynjsx/lyn-go/src/schedule"
 	"github.com/lynjsx/lyn-go/src/service"
 	"github.com/lynjsx/lyn-go/src/ui"
 )
@@ -43,13 +40,6 @@ func parseFlagValue(args []string, i int, flag string) (string, int, bool) {
 		return args[i+1], i + 1, true
 	}
 	return "", i, false
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 func hasFlag(args []string, flag string) bool {
@@ -327,26 +317,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "split:plan":
 		return runSplitPlan(rest, stdout, stderr)
 
-	case "queue:status":
-		return runQueueStatus(rest, stdout)
-
-	case "queue:failed":
-		return runQueueFailed(rest, stdout, stderr)
-
-	case "queue:retry":
-		return runQueueRetry(rest, stdout, stderr)
-
-	case "queue:work":
-		return runQueueWork(rest, stdout, stderr)
-
-	case "schedule:list":
-		return runScheduleList(rest, stdout)
-
-	case "schedule:run":
-		return runScheduleRun(stdout, stderr)
-
-	case "schedule:work":
-		return runScheduleWork(stdout)
+	case "queue:status", "queue:failed", "queue:retry", "queue:work",
+		"schedule:list", "schedule:run", "schedule:work",
+		"migrate", "migrate:rollback", "migrate:status":
+		return runInApp(cmd, rest, stdout, stderr)
 
 	case "clear":
 		target := "."
@@ -440,6 +414,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "Created %s: %s\n", strings.TrimPrefix(cmd, "make:"), p)
 		return 0
+
+	case "make:crud":
+		return runMakeCrud(rest, stdout, stderr)
 
 	case "ui:list":
 		fmt.Fprintln(stdout, "Built-in Lyn-Go UI Kit Components:")
@@ -583,249 +560,6 @@ func runSplitPlan(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runQueueStatus(args []string, stdout io.Writer) int {
-	asJSON := false
-	for _, a := range args {
-		if a == "--json" {
-			asJSON = true
-		}
-	}
-	stats := queue.Default.Stats(context.Background())
-	if asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(stats)
-		return 0
-	}
-	fmt.Fprintln(stdout, "Lyn Queue Status:")
-	fmt.Fprintf(stdout, "  Pending:          %d\n", stats.Pending)
-	fmt.Fprintf(stdout, "  Delayed:          %d\n", stats.Delayed)
-	fmt.Fprintf(stdout, "  Failed:           %d\n", stats.Failed)
-	fmt.Fprintf(stdout, "  Tracked Progress: %d\n", stats.TrackedProgress)
-	return 0
-}
-
-func runQueueFailed(args []string, stdout, stderr io.Writer) int {
-	asJSON := false
-	for _, a := range args {
-		if a == "--json" {
-			asJSON = true
-		}
-	}
-	failed, err := queue.Default.Driver().Failed(context.Background())
-	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 1
-	}
-	if asJSON {
-		if failed == nil {
-			failed = []queue.FailedJob{}
-		}
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(failed)
-		return 0
-	}
-	if len(failed) == 0 {
-		fmt.Fprintln(stdout, "No failed jobs.")
-		return 0
-	}
-	for _, f := range failed {
-		fmt.Fprintf(stdout, "  %-20s [%-10s] %-24s %s\n", f.ID, f.Queue, f.Name, f.Error)
-	}
-	return 0
-}
-
-func runQueueRetry(args []string, stdout, stderr io.Writer) int {
-	retryAll := false
-	targetID := ""
-	for _, a := range args {
-		if a == "--all" || a == "all" {
-			retryAll = true
-		} else if !strings.HasPrefix(a, "-") && targetID == "" {
-			targetID = a
-		}
-	}
-	if !retryAll && targetID == "" {
-		fmt.Fprintln(stderr, "Usage: lyn queue:retry [--all|<id>]")
-		return 1
-	}
-
-	ctx := context.Background()
-	drv := queue.Default.Driver()
-	if retryAll {
-		failed, err := drv.Failed(ctx)
-		if err != nil {
-			fmt.Fprintf(stderr, "Error: %v\n", err)
-			return 1
-		}
-		count := 0
-		for _, fj := range failed {
-			if err := drv.RetryFailed(ctx, fj.ID); err != nil {
-				fmt.Fprintf(stderr, "Error retrying %s: %v\n", fj.ID, err)
-				return 1
-			}
-			count++
-		}
-		fmt.Fprintf(stdout, "Re-queued %d failed job(s).\n", count)
-		return 0
-	}
-
-	if err := drv.RetryFailed(ctx, targetID); err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 1
-	}
-	fmt.Fprintf(stdout, "Re-queued failed job %s.\n", targetID)
-	return 0
-}
-
-func runQueueWork(args []string, stdout, stderr io.Writer) int {
-	queueArg := "default"
-	stopWhenEmpty := false
-	for i := 0; i < len(args); i++ {
-		if v, next, ok := parseFlagValue(args, i, "--queue"); ok {
-			queueArg = v
-			i = next
-		} else if args[i] == "--stop-when-empty" {
-			stopWhenEmpty = true
-		}
-	}
-
-	var queues []string
-	for _, part := range strings.Split(queueArg, ",") {
-		if q := strings.TrimSpace(part); q != "" {
-			queues = append(queues, q)
-		}
-	}
-	if len(queues) == 0 {
-		queues = []string{"default"}
-	}
-
-	if stopWhenEmpty {
-		ctx := context.Background()
-		processed := 0
-		for {
-			didWork := false
-			for _, q := range queues {
-				ok, err := queue.Default.ProcessNext(ctx, q)
-				if err != nil {
-					fmt.Fprintf(stderr, "[queue:%s] job error: %v\n", q, err)
-				}
-				if ok {
-					processed++
-					didWork = true
-				}
-			}
-			if !didWork {
-				break
-			}
-		}
-		fmt.Fprintf(stdout, "Processed %d job(s) on queue(s): %s.\n", processed, strings.Join(queues, ","))
-		return 0
-	}
-
-	ctx, stop := newSignalContext()
-	defer stop()
-	fmt.Fprintf(stdout, "Starting Lyn queue worker on queue(s): %s...\n", strings.Join(queues, ","))
-	w := &queue.Worker{
-		Manager:     queue.Default,
-		Queues:      queues,
-		Concurrency: 1,
-	}
-	w.Start(ctx)
-	return 0
-}
-
-func runScheduleList(args []string, stdout io.Writer) int {
-	asJSON := false
-	for _, a := range args {
-		if a == "--json" {
-			asJSON = true
-		}
-	}
-	tasks := schedule.Default.Tasks()
-	if asJSON {
-		type taskOut struct {
-			Name        string `json:"name"`
-			Expr        string `json:"expr"`
-			Description string `json:"description,omitempty"`
-			NoOverlap   bool   `json:"noOverlap"`
-			LastError   string `json:"lastError,omitempty"`
-			ConfigError string `json:"configError,omitempty"`
-		}
-		out := make([]taskOut, 0, len(tasks))
-		for _, t := range tasks {
-			out = append(out, taskOut{
-				Name:        t.Name,
-				Expr:        t.Expr,
-				Description: t.Description,
-				NoOverlap:   t.NoOverlap,
-				LastError:   t.LastError,
-				ConfigError: errString(t.Err()),
-			})
-		}
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(out)
-		return 0
-	}
-	if len(tasks) == 0 {
-		fmt.Fprintln(stdout, "No scheduled tasks registered.")
-		return 0
-	}
-	for _, t := range tasks {
-		lock := ""
-		if t.NoOverlap {
-			lock = " [no-overlap]"
-		}
-		desc := ""
-		if t.Description != "" {
-			desc = " — " + t.Description
-		}
-		invalid := ""
-		if err := t.Err(); err != nil {
-			invalid = " [DISABLED: " + err.Error() + "]"
-		}
-		fmt.Fprintf(stdout, "  %-15s %-22s%s%s%s\n", t.Expr, t.Name, lock, desc, invalid)
-	}
-	return 0
-}
-
-func runScheduleRun(stdout, stderr io.Writer) int {
-	now := time.Now()
-	tasks := schedule.Default.Tasks()
-	var dueNames []string
-	for _, t := range tasks {
-		if t.IsDue(now) {
-			dueNames = append(dueNames, t.Name)
-		}
-	}
-	if len(dueNames) == 0 {
-		fmt.Fprintln(stdout, "No scheduled tasks are due.")
-		return 0
-	}
-	errs := schedule.Default.RunDue(context.Background(), now)
-	for _, name := range dueNames {
-		if err, failed := errs[name]; failed {
-			fmt.Fprintf(stderr, "[FAIL] %s: %v\n", name, err)
-		} else {
-			fmt.Fprintf(stdout, "[OK]   %s\n", name)
-		}
-	}
-	if len(errs) > 0 {
-		return 1
-	}
-	return 0
-}
-
-func runScheduleWork(stdout io.Writer) int {
-	ctx, stop := newSignalContext()
-	defer stop()
-	fmt.Fprintln(stdout, "Starting Lyn scheduler...")
-	schedule.Default.Start(ctx)
-	return 0
-}
-
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `Lyn-Go — Interactive web apps in plain Go with JSX (.lyng).
 
@@ -846,16 +580,24 @@ Usage:
   lyn cover -func=<profile> | -html=<profile> [-o file.html]
                                               Coverage report by function or as HTML, with .lyng files and lines
   lyn clear [target]                          Remove .lyn-cache and any generated artifacts
+  lyn queue:work [--queue=a,b] [--concurrency=N] [--stop-when-empty]
+                                              Run the app's queued jobs (builds the app and runs its handlers)
   lyn queue:status [--json]                   Show queue depth, delayed, failed, and progress counts
   lyn queue:failed [--json]                   List dead-lettered failed queue jobs
   lyn queue:retry [--all|<id>]                Re-queue failed job(s) back onto the pending queue
-  lyn queue:work [--queue=a,b] [--stop-when-empty] Run background queue worker(s)
-  lyn schedule:list [--json]                  List registered scheduled cron tasks
-  lyn schedule:run                            Run all scheduled tasks due right now
-  lyn schedule:work                           Start foreground cron scheduler loop
+  lyn schedule:work                           Run the app's scheduled tasks, every minute
+  lyn schedule:run                            Run the tasks due right now, then exit (for system cron)
+  lyn schedule:list [--json]                  List the app's scheduled tasks
+  lyn migrate [--database=name]               Run pending migrations (database/migrations and db.RegisterMigrations)
+  lyn migrate:rollback [--step=N]             Undo the last batch(es) of migrations
+  lyn migrate:status [--json]                 List migrations: ran or pending
+                                              queue:*, schedule:* and migrate* take --app=<folder>; a built app runs
+                                              them too: ./dist/app queue:work
   lyn make <Folder/Name> [dir] [--island]     Generate a new .lyng component (make* commands accept --force)
   lyn make:model <Name> [dir]                 Generate a Go model & Repo[T]
   lyn make:migration <name> [dir]             Generate a new SQL migration
+  lyn make:crud <Model> [dir] [--fields=title:string,done:boolean]
+                                              Generate a page to list, edit and delete a table's rows
   lyn make:seeder <Name> [dir]                Generate a database seeder
   lyn make:job <Name> [dir]                   Generate a background queue job
   lyn make:workflow <Name> [dir]              Generate a durable step-journaled workflow

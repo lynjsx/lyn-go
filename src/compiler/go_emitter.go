@@ -27,6 +27,7 @@ type CompiledFile struct {
 	ComponentJS  map[string]string    // Component FQN -> production JS
 	DebugJS      map[string]string    // Component FQN -> source-mapped debug JS
 	ServerCalls  map[string]*FuncInfo // All server functions referenced by this file's handlers/markup
+	ServiceOnly  map[string]bool      // Those of ServerCalls that are there for //lyn:service alone: no browser code calls them
 	Errors       []*CompileError
 	Unit         *SourceUnit
 }
@@ -219,10 +220,18 @@ func (e *goFileEmitter) emit() (string, error) {
 		if svc == "" {
 			svc = fn.Directives.Service
 		}
-		if e.extraRPCFuncs[fn.FQN] || e.extraRPCFuncs[fn.Name] || (svc != "" && fn.Directives.Route == "") {
+		called := e.extraRPCFuncs[fn.FQN] || e.extraRPCFuncs[fn.Name] || e.res.ServerCalls[fn.FQN] != nil
+		offered := svc != "" && fn.Directives.Route == ""
+		if called || offered {
 			e.ownRPCFuncs[fn.FQN] = fn
-			if svc != "" && fn.Directives.Route == "" {
-				e.res.ServerCalls[fn.FQN] = fn
+		}
+		if offered {
+			e.res.ServerCalls[fn.FQN] = fn
+			if !called {
+				if e.res.ServiceOnly == nil {
+					e.res.ServiceOnly = make(map[string]bool)
+				}
+				e.res.ServiceOnly[fn.FQN] = true
 			}
 		}
 	}
@@ -569,6 +578,7 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 
 	edits = append(edits, e.conditionEdits(fl)...)
 	edits = append(edits, e.returnEdits(st, rootSlot)...)
+	edits = append(edits, e.handlerContextEdits(comp)...)
 	expandedBody, err := substituteJSXPlaceholders(applyBodyEdits(bodyInner, bodyBase, edits, e.unit, comp), func(id int) (string, error) {
 		return markup[id], nil
 	})
@@ -628,6 +638,58 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 	out.WriteString("\n" + endMark + "\n}")
 
 	return out.String(), nil
+}
+
+// handlerContextEdits passes the request's context to the server functions a local handler calls without it. Browser code
+// leaves ctx out (`save := func() { Save(draft) }` for `func Save(ctx context.Context, d Draft)`), but the handler is also
+// compiled as ordinary Go, where the call must be complete.
+func (e *goFileEmitter) handlerContextEdits(comp *ComponentInfo) []bodyEdit {
+	if e.symbols == nil {
+		return nil
+	}
+	var edits []bodyEdit
+	fset := e.unit.Fset
+	addContext := func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var fn *FuncInfo
+		switch f := call.Fun.(type) {
+		case *ast.Ident:
+			if f.Obj == nil || f.Obj.Kind == ast.Fun {
+				fn = e.symbols.ResolveFunc(e.unit, "", f.Name)
+			}
+		case *ast.SelectorExpr:
+			if pkg, ok := f.X.(*ast.Ident); ok && pkg.Obj == nil {
+				fn = e.symbols.ResolveFunc(e.unit, pkg.Name, f.Sel.Name)
+			}
+		}
+		if fn == nil || len(fn.Params) == 0 || !fn.Params[0].IsContext || len(call.Args) != len(fn.Params)-1 {
+			return true
+		}
+		rep := "lyn.PageContext()"
+		if len(call.Args) > 0 {
+			rep += ", "
+		}
+		at := fset.Position(call.Lparen).Offset + 1
+		edits = append(edits, bodyEdit{start: at, end: at, rep: rep})
+		return true
+	}
+	for _, stmt := range comp.FuncDecl.Body.List {
+		as, ok := stmt.(*ast.AssignStmt)
+		if !ok {
+			continue
+		}
+		for i, lhs := range as.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && i < len(as.Rhs) && comp.LocalHandlers[id.Name] != "" {
+				if lit, ok := as.Rhs[i].(*ast.FuncLit); ok {
+					ast.Inspect(lit.Body, addContext)
+				}
+			}
+		}
+	}
+	return edits
 }
 
 func (e *goFileEmitter) conditionsError(comp *ComponentInfo) error {
@@ -1344,6 +1406,9 @@ func (e *goFileEmitter) emitServerFuncRegistrationWith(fn *FuncInfo, regCall str
 	}
 	if svc != "" {
 		extraFields.WriteString(fmt.Sprintf("\t\tService: %q,\n", svc))
+	}
+	if e.res != nil && e.res.ServiceOnly[fn.FQN] {
+		extraFields.WriteString("\t\tServiceOnly: true,\n")
 	}
 	if fn.Directives.Description != "" {
 		extraFields.WriteString(fmt.Sprintf("\t\tDescription: %q,\n", fn.Directives.Description))

@@ -48,7 +48,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
       return null;
     }
     if (url.origin !== global.location.origin) return null;
-    if (url.pathname === rpcUrl()) return null;
+    if (url.pathname === rpcUrl() || !lyn.owns(url.pathname)) return null;
     // Same page, different #fragment: the browser scrolls
     if (pageKey(url) === pageKey(new URL(global.location.href)) && url.hash) return null;
     return url;
@@ -340,7 +340,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, report, inHtm
       emit('lyn:navigated', { url: url.href, status: 200, shallow: true }, false);
       return;
     }
-    if (opts.reload || !spaEnabled() || url.origin !== global.location.origin) {
+    if (opts.reload || !spaEnabled() || url.origin !== global.location.origin || !lyn.owns(url.pathname)) {
       if (opts.replace) global.location.replace(url.href); else fullLoad(url.href);
       return;
     }

@@ -445,16 +445,15 @@ func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	if sess == nil {
 		return nil, false
 	}
-	v, ok := sess.GetValue(adminSessionKey)
-	if !ok {
+	if _, ok := sess.GetValue(adminSessionKey); !ok {
 		return nil, false
 	}
-	s, ok := v.(adminSession)
+	s, ok := auth.SessionValue[adminSession](sess, adminSessionKey) // a stored session holds it as JSON
 	if !ok || s.User == nil || a.Auth.Revoked(s.User.ID, s.At) {
 		return nil, true
 	}
 	u = a.currentAdminUser(r.Context(), s)
-	if u == nil || u.PasswordHash != s.PasswordHash {
+	if u == nil || (s.Source != adminFromLogin && passwordMark(u) != s.PasswordMark) {
 		return nil, true
 	}
 	return u, false
@@ -465,8 +464,13 @@ type adminSession struct {
 	User   *auth.User
 	At     time.Time
 	Source adminUserSource
-	// PasswordHash is the account's at sign-in, as currentAdminUser read it.
-	PasswordHash string
+	// PasswordMark is a digest of the account's password hash at sign-in, as currentAdminUser read it.
+	PasswordMark string
+}
+
+func passwordMark(u *auth.User) string {
+	sum := sha256.Sum256([]byte("lyn-admin-session:" + u.PasswordHash))
+	return hex.EncodeToString(sum[:])
 }
 
 // adminUserSource says where a console account came from, and so where to look it up again.
@@ -649,7 +653,7 @@ func (a *Admin) writeUnauthenticated(w http.ResponseWriter, r *http.Request, isA
 			_, _ = w.Write([]byte(a.renderLoginHTML(r)))
 			return
 		}
-		http.Redirect(w, r, "/login", http.StatusFound)
+		http.Redirect(w, r, lyn.URL("/login"), http.StatusFound)
 		return
 	}
 	writeAdminJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthenticated"})
@@ -874,7 +878,7 @@ func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u 
 		if sess := a.Auth.Sessions.Lookup(req2); sess != nil {
 			s := adminSession{User: u, At: time.Now(), Source: source}
 			if cur := a.currentAdminUser(r.Context(), s); cur != nil {
-				s.PasswordHash = cur.PasswordHash
+				s.PasswordMark = passwordMark(cur)
 			}
 			sess.Set(adminSessionKey, s)
 		}
@@ -1007,11 +1011,11 @@ func (a *Admin) apiSchema(w http.ResponseWriter, r *http.Request) {
 	writeAdminJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"title":          a.Title,
-		"prefix":         a.prefix,
+		"prefix":         lyn.URL(a.prefix),
 		"framework":      "lyn-go",
 		"goVersion":      runtime.Version(),
-		"rpcPath":        a.RPCPath,
-		"studioUrl":      a.StudioURL,
+		"rpcPath":        lyn.URL(a.RPCPath),
+		"studioUrl":      lyn.URL(a.StudioURL),
 		"mode":           mode,
 		"loggedIn":       user != nil,
 		"loginAvailable": a.hasAuthBackend(),
@@ -1505,8 +1509,13 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 	}
 
 	// 2. Public Server Functions (RPCs exposed on `/_lyn/rpc`)
+	adminOnly := lyn.AllAdminFuncs()
 	if a.App != nil && a.App.Server != nil {
 		for _, fn := range a.App.Server.All() {
+			if fn.ServiceOnly { // not on /_lyn/rpc for a browser: the console runs it itself, if it has //lyn:admin
+				adminOnly = append(adminOnly, fn)
+				continue
+			}
 			if seenFn[strings.ToLower(fn.Name)] {
 				continue
 			}
@@ -1523,7 +1532,7 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 	}
 
 	// 3. Admin-Only `.lyng` Functions (`//lyn:admin` without `//lyn:route` and not on `/_lyn/rpc`)
-	for _, fn := range lyn.AllAdminFuncs() {
+	for _, fn := range adminOnly {
 		if seenFn[strings.ToLower(fn.Name)] {
 			continue
 		}

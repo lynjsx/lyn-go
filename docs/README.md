@@ -58,6 +58,7 @@ After that, pick features as you need them from the table below.
 | Share state between two components (e.g. a cart badge) | [USERGUIDE §3.9](../USERGUIDE.md#39-shared-cross-component-state-lyncontext) |
 | Run Go code on the server when a button is clicked | [USERGUIDE §5](../USERGUIDE.md#5-calling-go-server-functions-from-buttons-automatic-rpc) |
 | Build a JSON API or a file download | [USERGUIDE §6](../USERGUIDE.md#6-rest-json-file-uploads--custom-downloads) |
+| Use Lyn in an app that has a router already (chi, Gin, Echo), or in a folder of a site | [host-app.md](host-app.md) |
 | Accept file uploads and store them | [storage.md](storage.md), [USERGUIDE §6.4](../USERGUIDE.md#64-multipart-file-uploads-lynuploadedfile) |
 | Store and query data in SQLite, Postgres or MySQL | [db.md](db.md) |
 | Check form input and show errors | [validate.md](validate.md) |
@@ -89,7 +90,7 @@ After that, pick features as you need them from the table below.
 
 **Background and realtime:** [queue.md](queue.md) · [schedule.md](schedule.md) · [workflow.md](workflow.md) · [events.md](events.md) · [broadcast.md](broadcast.md)
 
-**Running, testing and debugging:** [lyntest.md](lyntest.md) · [dev.md](dev.md) · [lsp.md](lsp.md) · [trace.md](trace.md) · [service.md](service.md)
+**Running, testing and debugging:** [lyntest.md](lyntest.md) · [dev.md](dev.md) · [lsp.md](lsp.md) · [trace.md](trace.md) · [service.md](service.md) · [host-app.md](host-app.md)
 
 ## When you're stuck
 

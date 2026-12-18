@@ -321,7 +321,7 @@ type Product struct {
 	ID     int64   `json:"id"`
 	Name   string  `json:"name"`
 	Price  float64 `json:"price"`
-	Active int     `json:"active"` // SQLite stores booleans as 0/1 integers
+	Active bool    `json:"active"`
 }
 
 // products returns a typed repository for the products table.
@@ -343,7 +343,7 @@ func ShowProduct(ctx context.Context, id int64) (Product, error) {
 func CreateProduct(ctx context.Context, name string, price float64) (Product, error) {
 	// "id" or any other column not in Fillable would be dropped here,
 	// so a client can never choose its own id or flip hidden flags.
-	id, err := products().Create(ctx, map[string]any{"name": name, "price": price, "active": 1})
+	id, err := products().Create(ctx, map[string]any{"name": name, "price": price, "active": true})
 	if err != nil {
 		return Product{}, err
 	}
@@ -361,7 +361,7 @@ func DeleteProduct(ctx context.Context, id int64) (map[string]any, error) {
 
 ```bash
 curl http://127.0.0.1:8080/api/products/2
-# {"id":2,"name":"Tea 02","price":2.5,"active":1}
+# {"id":2,"name":"Tea 02","price":2.5,"active":true}
 curl -X POST http://127.0.0.1:8080/api/products -H "Content-Type: application/json" \
   -d '{"name":"Matcha","price":9.5}'
 ```
@@ -481,6 +481,76 @@ undone, err := migrator.Rollback(ctx, 1) // undoes the last batch (all files app
 status, err := migrator.Status(ctx)      // []db.MigrationStatus{{Name, Applied, Batch}, ...}
 ```
 
+Or from a terminal, with your app's own connection:
+
+```bash
+lyn migrate                      # runs what has not run yet
+lyn migrate:rollback --step=1    # undoes the last batch
+lyn migrate:status --json
+./app migrate                    # the same, with the built binary on the server
+```
+
+They run `database/migrations/*.sql` and the migrations your app registers, on the connection `main` opens before
+`app.MustRun()`; `--database=<name>` picks another one.
+
+### Write a migration in Go
+
+**File: `database/migrations/20261201_100000_create_invoices.go`**
+
+```go
+package migrations
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+func init() {
+	db.RegisterMigrations(db.Migration{
+		Name: "20261201_100000_create_invoices",
+		Up: func(ctx context.Context, c *db.Connection) error {
+			return c.CreateTable(ctx, "invoices", func(t *db.TableBlueprint) {
+				t.ID()
+				t.ForeignID("order_id", "orders").OnDelete("cascade")
+				t.Decimal("total", 10, 2)
+				t.Enum("status", "open", "paid")
+				t.Date("due_on").SetNullable()
+				t.Timestamps()
+			})
+		},
+		Down: func(ctx context.Context, c *db.Connection) error {
+			return c.DropTableIfExists(ctx, "invoices")
+		},
+	})
+}
+```
+
+It runs the same on every database, and is part of the binary. Import the folder once, in `main.go`:
+`_ "app/database/migrations"`.
+
+### Make a page to edit a table: `lyn make:crud`
+
+```bash
+lyn make:crud Task --fields='title:string,notes:text:nullable,status:enum(open|closed),due_on:date:nullable,done:boolean'
+lyn migrate
+```
+
+This writes `ui/pages/tasks/index.lyng` (search, sort, pages, create, edit and delete at `/tasks`) and the table's
+migration. The code is yours to change.
+
+```bash
+lyn make:crud BlogPost                        # the table blog_posts exists: read its columns
+lyn make:crud Task --ability=manage-tasks     # only users with this ability (//lyn:auth manage-tasks)
+lyn make:crud Task --public                   # no sign-in: anyone can edit the rows
+```
+
+The page and its three server functions [ask for sign-in](auth.md) unless you pass `--public`. Columns that look like
+secrets or rights (`password`, `token`, `role`, `is_admin`) are left out; field types are `string`, `text`, `integer`,
+`float`, `boolean`, `email`, `date`, `datetime` and `enum(a|b)`.
+
+[Lyn Studio](dev.md) has the same as a form: **Database → New CRUD Page**.
+
 Each migration runs in its own transaction. SQLite and PostgreSQL can roll back `CREATE TABLE`;
 MySQL commits DDL statements immediately, so a half-failed MySQL migration needs a manual fix.
 Never edit a migration that already ran somewhere: add a new one instead.
@@ -595,6 +665,90 @@ func Setting(ctx context.Context, name, fallback string) (string, error) {
 Pass `[]string{}` (empty, not `nil`) as the last argument to mean "insert if missing, otherwise do
 nothing".
 
+### Declare relations and load them with the records
+
+**File: `store/relations.go`**
+
+```go
+package store
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+type Author struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Posts []Post `json:"posts,omitempty"`
+}
+
+type Comment struct {
+	ID     int64   `json:"id"`
+	Body   string  `json:"body"`
+	Author *Author `json:"author"` // filled by With
+}
+
+type Post struct {
+	ID       int64     `json:"id"`
+	Title    string    `json:"title"`
+	Live     bool      `json:"live"`
+	Author   *Author   `json:"author"`
+	Comments []Comment `json:"comments"`
+	Tags     []Tag     `json:"tags"`
+}
+
+type Tag struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+var (
+	Authors  = db.NewRepo[Author](nil, "authors")
+	Tags     = db.NewRepo[Tag](nil, "tags")
+	Comments = db.NewRepo[Comment](nil, "comments").BelongsTo("Author", Authors, "author_id")
+	Posts    = db.NewRepo[Post](nil, "posts").
+			BelongsTo("Author", Authors, "author_id").
+			HasMany("Comments", Comments, "post_id").
+			BelongsToMany("Tags", Tags, "post_tags", "post_id", "tag_id")
+)
+
+func LatestPosts(ctx context.Context) ([]Post, error) {
+	return Posts.With("Author", "Tags", "Comments.Author").
+		WhereEq("live", true).
+		OrderBy("id", "desc").
+		Limit(20).
+		All(ctx)
+}
+```
+
+Each relation costs one query (two through a pivot table), however many posts there are. A related repo's `Hidden` and
+`SoftDeletes` apply, and a wrong field name or type panics at start-up.
+
+Two repos that refer to each other can't both be in `var`; add one relation in `init()`:
+
+```go
+func init() { Authors.HasMany("Posts", Posts, "author_id") }
+```
+
+### Save only what changed
+
+```go
+post, err := Posts.Edit(ctx, id) // a 404 error when it isn't there
+if err != nil {
+	return err
+}
+post.Value.Title = title
+post.Dirty()           // ["title"]
+post.IsDirty("live")   // false
+post.Original().Title  // the old title
+return post.Save(ctx)  // UPDATE posts SET title = ..., updated_at = ...
+```
+
+`Save` writes nothing when nothing changed, and leaves what other requests changed in other columns. Changing a column
+outside `Fillable` is an error, so set `Posts.Fillable` first.
+
 ### Load orders with their items without N+1 queries
 
 Use an eager loader when you show a list of parents (orders) with their children (items). A loop
@@ -655,10 +809,47 @@ func OrdersWithItems(ctx context.Context) ([]*Order, error) {
 `EagerLoadBelongsToMany` (through a pivot table) work the same way; see the
 [Reference](#typed-repot--eager-loaders).
 
+### Count, sum and group
+
+**File: `store/totals.go`**
+
+```go
+package store
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+// BusySkus lists products sold more than min times: [{"sku": "A1", "units": 12}, ...]
+func BusySkus(ctx context.Context, min int) ([]map[string]any, error) {
+	return db.Table("order_items").
+		Select("sku", "SUM(qty) AS units").
+		GroupBy("sku").
+		Having("units", ">", min).
+		OrderBy("units", "desc").
+		Get(ctx)
+}
+
+func Figures(ctx context.Context) (units float64, dearest any, skus []string, err error) {
+	if units, err = db.Table("order_items").Sum(ctx, "qty"); err != nil {
+		return
+	}
+	if dearest, err = db.Table("order_items").Max(ctx, "price_cents"); err != nil {
+		return
+	}
+	skus, err = db.PluckAs[string](ctx, db.Table("order_items").OrderBy("sku", "asc"), "sku")
+	return
+}
+```
+
+`Count`, `Sum`, `Avg`, `Min` and `Max` use the query's conditions and joins. `Pluck` returns one column as a list.
+
 ### Run a hand-written SQL report
 
-Use `QueryRows` and `Exec` when the query builder can't express what you need (`GROUP BY`,
-`SUM`, sub-queries).
+Use `QueryRows` and `Exec` when the query builder can't express what you need (arithmetic in an
+aggregate, sub-queries).
 
 **File: `store/report.go`**
 
@@ -795,7 +986,6 @@ and read `len(conn.QueryLog())` after it.
 |---|---|---|
 | `sql: unknown driver "sqlite" (forgotten import?)` | No driver is imported. | `go get modernc.org/sqlite` and add `_ "modernc.org/sqlite"` to `main.go`. |
 | `database connection is nil` | `db.Table(...)` / `db.Default()` ran before `db.Connect`, or you connected with a name (`db.Connect(d, dsn, "reports")`) and then used the default. | Connect in `main()` before the app starts; use `db.Get("reports").Table(...)` for named connections. |
-| `json: cannot unmarshal number into Go struct field ... of type bool` from a `Repo[T]` | SQLite has no boolean type: `t.Boolean` columns hold `0`/`1`, and `Repo[T]` decodes rows through `encoding/json`. | Use `int` for that field on SQLite, or read the row with the query builder and convert. PostgreSQL returns real booleans. |
 | `Repo.Create` fails with `no such column: created_at` | `NewRepo` turns `Timestamps` on by default. | Add `t.Timestamps()` to the table, or set `repo.Timestamps = false`. |
 | `ErrMassAssignment` from `Repo.Create`/`Update` | Mass assignment is deny-by-default. | Set `repo.Fillable` (columns users may set), or `repo.Guarded`, or `repo.Unguarded = true`. |
 | A query inside `Transaction` is not rolled back | It used the outer `ctx`, or a different `Connection`. | Pass the callback's `tx` context to every query, on the same `conn`. |
@@ -829,9 +1019,9 @@ returned by `dev.NewStudio(".", app)`.
 traffic. It is a file on one machine, so it does not work when several servers must share data;
 use PostgreSQL or MySQL for that.
 
-**Does `src/db` load relations or group conditions for me?** It has `Join`, `LeftJoin`, `Repo[T]`
-and the eager loaders, but no grouped `(a OR b)` conditions and no automatic relation loading. Use
-`QueryRows` for anything more complex.
+**Does `src/db` load relations or group conditions for me?** Yes: `Repo.With` loads
+[declared relations](#declare-relations-and-load-them-with-the-records), and `WhereGroup` puts `(a OR b)` in
+parentheses. Use `QueryRows` for anything more complex.
 
 ## Reference
 
@@ -910,6 +1100,8 @@ func (c *Connection) AddQueryHook(fn func(QueryLogEntry)) (remove func()) // add
 func (c *Connection) QueryLog() []QueryLogEntry
 func (c *Connection) ClearQueryLog()
 func (c *Connection) Tables(ctx context.Context) ([]string, error)
+func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, error) // none when there is no such table
+func (c *Connection) TimeValue(t time.Time) string // a time as this database's timestamp columns want it, in UTC
 func (c *Connection) Seed(ctx context.Context, seeders ...Seeder) error
 func RedactArgs(args []any) []any
 func SplitSQL(script string, d Dialect) []string
@@ -954,8 +1146,11 @@ func (q *Query) OrWhere(col, op string, val any) *Query
 func (q *Query) WhereIn(col string, vals []any) *Query // empty vals → matches nothing (1 = 0)
 func (q *Query) WhereNull(col string) *Query
 func (q *Query) WhereNotNull(col string) *Query
+func (q *Query) WhereGroup(fn func(q *Query) *Query) *Query // its conditions, in parentheses
 func (q *Query) Join(table, left, right string) *Query // INNER JOIN table ON left = right
 func (q *Query) LeftJoin(table, left, right string) *Query
+func (q *Query) GroupBy(cols ...string) *Query
+func (q *Query) Having(col, op string, val any) *Query // an aggregate, its alias, or a grouped column
 func (q *Query) OrderBy(col, dir string) *Query // dir "DESC"; anything else = ASC
 func (q *Query) Limit(n int) *Query
 func (q *Query) Offset(n int) *Query
@@ -963,7 +1158,11 @@ func (q *Query) LockForUpdate() *Query // FOR UPDATE (Postgres/MySQL) / WITH (UP
 func (q *Query) ToSelectSQL() (string, []any, error)
 func (q *Query) Get(ctx context.Context) ([]map[string]any, error)
 func (q *Query) First(ctx context.Context) (map[string]any, error) // (nil, nil) when no row matches
-func (q *Query) Count(ctx context.Context) (int64, error)          // uses only the Where conditions
+func (q *Query) Count(ctx context.Context) (int64, error)          // rows, with Join; groups, with GroupBy; ignores Limit
+func (q *Query) Sum(ctx context.Context, col string) (float64, error) // 0 when nothing matches; also Avg
+func (q *Query) Max(ctx context.Context, col string) (any, error)     // nil when nothing matches; also Min
+func (q *Query) Pluck(ctx context.Context, col string) ([]any, error)
+func PluckAs[T any](ctx context.Context, q *Query, col string) ([]T, error)
 func (q *Query) Insert(ctx context.Context, values map[string]any) (sql.Result, error)
 func (q *Query) Upsert(ctx context.Context, values map[string]any, conflictCols []string, updateCols []string) (sql.Result, error)
 func (q *Query) Update(ctx context.Context, values map[string]any) (sql.Result, error)
@@ -973,7 +1172,8 @@ func (q *Query) Delete(ctx context.Context) (sql.Result, error)
 - Every method returns a new `*Query`; the original never changes, so a base query can be reused.
 - Table and column names are validated (`[A-Za-z_][A-Za-z0-9_]*`, optionally `table.col`) and
   quoted; values are always bound arguments. An operator outside the list above is an error.
-- Conditions are joined left to right with `AND`/`OR` and no parentheses.
+- Conditions are joined left to right with `AND`/`OR` and no parentheses; `WhereGroup` adds them.
+- `Select` also takes `COUNT(*) AS n` and `SUM|AVG|MIN|MAX|COUNT(col) AS alias`; other expressions are errors.
 - `Update` and `Delete` with no `Where` affect **every row** of the table.
 - `Upsert` emits `ON CONFLICT (...) DO UPDATE SET ...` (or `DO NOTHING` when `updateCols` is empty `[]string{}`) on SQLite/Postgres, `ON DUPLICATE KEY UPDATE` on MySQL, and `MERGE INTO ... WITH (HOLDLOCK)` on SQL Server. Passing `updateCols == nil` updates all non-conflict columns.
 - `DialectSQLServer` (`sqlsrv` / `mssql` / `sqlserver`) uses `[ident]` quoting, `@p1` placeholders, `TOP N` / `OFFSET ... FETCH NEXT`, `WITH (UPDLOCK, ROWLOCK)`, and `SAVE TRANSACTION` / `ROLLBACK TRANSACTION`.
@@ -989,7 +1189,7 @@ type Repo[T any] struct {
     Guarded     []string // never assignable ("*" = none); everything else allowed when Fillable is empty
     Unguarded   bool     // explicit opt-out: allow every column except the primary key
     Hidden      []string // columns removed before decoding into T
-    Timestamps  bool     // NewRepo sets true: Create fills created_at/updated_at, Update fills updated_at (RFC 3339 UTC)
+    Timestamps  bool     // NewRepo sets true: Create fills created_at/updated_at, Update fills updated_at (conn.TimeValue)
     SoftDeletes bool     // Delete sets deleted_at; All/Find/Update skip rows whose deleted_at is set
 }
 var ErrMassAssignment error
@@ -1001,14 +1201,26 @@ func (r *Repo[T]) Create(ctx context.Context, attrs map[string]any) (int64, erro
 func (r *Repo[T]) Update(ctx context.Context, id any, attrs map[string]any) error
 func (r *Repo[T]) Delete(ctx context.Context, id any) error
 func (r *Repo[T]) Restore(ctx context.Context, id any) error
+
+// Relations: field is the field of T they fill; the keys are column names
+func (r *Repo[T]) HasMany(field string, related Related, foreignKey string) *Repo[T]
+func (r *Repo[T]) HasOne(field string, related Related, foreignKey string) *Repo[T]
+func (r *Repo[T]) BelongsTo(field string, related Related, foreignKey string) *Repo[T]
+func (r *Repo[T]) BelongsToMany(field string, related Related, pivot, foreignKey, relatedKey string) *Repo[T]
+
+// Typed queries: With, Where, WhereEq, WhereIn, WhereGroup, OrderBy, Limit, Offset; then All, First, Find, Count
+func (r *Repo[T]) Query() *RepoQuery[T]
+func (r *Repo[T]) With(relations ...string) *RepoQuery[T] // "Comments", "Comments.Author"
+
+// Dirty tracking: a *Tracked[T] has Value, Dirty, IsDirty, Original and Save
+func (r *Repo[T]) Edit(ctx context.Context, id any) (*Tracked[T], error) // HTTP 404 *lyn.RpcError
 ```
 
 - Mass assignment is deny-by-default: `Create`/`Update` return `ErrMassAssignment` when neither
   `Fillable` nor `Guarded` is set and `Unguarded` is false. The primary key is always stripped from
   `attrs`, and `Guarded` also applies on top of `Fillable`.
-- Rows are decoded into `T` through `encoding/json`, so `T`'s `json` tags must match the column
-  names and the Go field types must accept what the driver returns (see the boolean row in
-  [Common mistakes](#common-mistakes)).
+- Rows are decoded into `T` through its `json` tags, which must match the column names. Booleans stored as `0`/`1`,
+  decimals and times a driver returns as text, and JSON columns fit `bool`, number, `time.Time` and struct fields.
 - `Create` returns the driver's `LastInsertId`. PostgreSQL drivers don't support it, so there the
   returned id is `0`; read the row back by another unique column.
 
@@ -1066,6 +1278,9 @@ func NewMigrator(conn *Connection, dir string, codeMigrations ...Migration) *Mig
 func (m *Migrator) Migrate(ctx context.Context) ([]string, error)            // all pending ones, as one batch
 func (m *Migrator) Rollback(ctx context.Context, steps int) ([]string, error) // the last `steps` batches (<= 0 means 1)
 func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error)
+func RegisterMigrations(ms ...Migration)            // for lyn migrate and DefaultMigrator
+func DefaultMigrator(conn *Connection) *Migrator    // what lyn migrate runs: MigrationsDir and the registered ones
+var MigrationsDir = "database/migrations"
 
 type Seeder interface {
     Name() string
@@ -1111,6 +1326,11 @@ PostgreSQL and MySQL/MariaDB servers by the integration suite in [`integration/`
 | `BigInteger(name)` | `INTEGER` | `BIGINT` | `BIGINT` | `BIGINT` |
 | `Float(name)` | `REAL` | `DOUBLE PRECISION` | `REAL` | `FLOAT` |
 | `Boolean(name)` | `INTEGER` | `BOOLEAN` | `BOOLEAN` | `BIT` |
+| `Decimal(name, p, s)` | `NUMERIC` | `DECIMAL(p, s)` | `DECIMAL(p, s)` | `DECIMAL(p, s)` |
+| `Date(name)` | `TEXT` | `DATE` | `DATE` | `DATE` |
+| `JSON(name)` | `TEXT` | `JSONB` | `JSON` | `NVARCHAR(MAX)` |
+| `Enum(name, values...)` | `TEXT` + `CHECK` | `VARCHAR(255)` + `CHECK` | `VARCHAR(255)` + `CHECK` | `NVARCHAR(255)` + `CHECK` |
+| `ForeignID(name, table)`, `Foreign(col, table, refCol)`; `.OnDelete(action)` | `FOREIGN KEY` | `FOREIGN KEY` | `FOREIGN KEY` | `FOREIGN KEY` |
 | `Timestamp(name)` | `TEXT` | `TIMESTAMP` | `TIMESTAMP` | `DATETIME2` |
 
 `Timestamps()` adds nullable `created_at` and `updated_at`; `SoftDeletes()` adds a nullable

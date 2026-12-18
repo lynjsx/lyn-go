@@ -10,8 +10,10 @@ import (
 // ColumnDef describes a table column in a Schema migration.
 type ColumnDef struct {
 	Name       string
-	Kind       string // id, string, text, integer, bigint, float, boolean, timestamp
+	Kind       string // id, string, text, integer, bigint, float, decimal, boolean, date, timestamp, json, enum
 	Length     int
+	Scale      int      // decimal: digits after the point
+	Values     []string // enum: the allowed values
 	Nullable   bool
 	Unique     bool
 	PrimaryKey bool
@@ -25,6 +27,19 @@ type TableBlueprint struct {
 	dialect Dialect
 	columns []*ColumnDef
 	indexes [][]string
+	foreign []*ForeignKey
+}
+
+// ForeignKey is a FOREIGN KEY constraint of a new table. See TableBlueprint.ForeignID and Foreign.
+type ForeignKey struct {
+	column, table, refColumn, onDelete string
+}
+
+// OnDelete says what happens to this table's rows when the row they point to is deleted: "cascade",
+// "set null", "restrict" or "no action".
+func (f *ForeignKey) OnDelete(action string) *ForeignKey {
+	f.onDelete = strings.ToUpper(strings.TrimSpace(action))
+	return f
 }
 
 func (t *TableBlueprint) ID(name ...string) *ColumnDef {
@@ -84,6 +99,49 @@ func (t *TableBlueprint) Timestamp(name string) *ColumnDef {
 	return c
 }
 
+// Decimal adds an exact number such as a price: Decimal("price", 10, 2). Drivers return it as text
+// (SQLite has no exact decimals: there it is a NUMERIC column).
+func (t *TableBlueprint) Decimal(name string, precision, scale int) *ColumnDef {
+	c := &ColumnDef{Name: name, Kind: "decimal", Length: precision, Scale: scale}
+	t.columns = append(t.columns, c)
+	return c
+}
+
+// Date adds a calendar date without a time.
+func (t *TableBlueprint) Date(name string) *ColumnDef {
+	c := &ColumnDef{Name: name, Kind: "date"}
+	t.columns = append(t.columns, c)
+	return c
+}
+
+// JSON adds a column for JSON text: JSONB on PostgreSQL, JSON on MySQL, text elsewhere.
+func (t *TableBlueprint) JSON(name string) *ColumnDef {
+	c := &ColumnDef{Name: name, Kind: "json"}
+	t.columns = append(t.columns, c)
+	return c
+}
+
+// Enum adds a text column that only takes the given values (a CHECK constraint).
+func (t *TableBlueprint) Enum(name string, values ...string) *ColumnDef {
+	c := &ColumnDef{Name: name, Kind: "enum", Length: 255, Values: values}
+	t.columns = append(t.columns, c)
+	return c
+}
+
+// ForeignID adds a column that points to the id of a row in table: ForeignID("user_id", "users").
+// Use BigInteger with Foreign for a nullable or differently named key.
+func (t *TableBlueprint) ForeignID(name, table string) *ForeignKey {
+	t.BigInteger(name)
+	return t.Foreign(name, table, "id")
+}
+
+// Foreign adds a FOREIGN KEY constraint on column, which must be a column of this table.
+func (t *TableBlueprint) Foreign(column, table, refColumn string) *ForeignKey {
+	f := &ForeignKey{column: column, table: table, refColumn: refColumn}
+	t.foreign = append(t.foreign, f)
+	return f
+}
+
 func (t *TableBlueprint) Timestamps() {
 	t.Timestamp("created_at").SetNullable()
 	t.Timestamp("updated_at").SetNullable()
@@ -120,7 +178,22 @@ func (c *Connection) CreateTable(ctx context.Context, name string, build func(t 
 		if err != nil {
 			return err
 		}
-		defs = append(defs, qc+" "+columnSQL(col, c.Dialect))
+		def := qc + " " + columnSQL(col, c.Dialect)
+		if col.Kind == "enum" {
+			list, err := enumList(col)
+			if err != nil {
+				return err
+			}
+			def += " CHECK (" + qc + " IN (" + list + "))"
+		}
+		defs = append(defs, def)
+	}
+	for _, f := range bp.foreign {
+		def, err := c.foreignSQL(f)
+		if err != nil {
+			return err
+		}
+		defs = append(defs, def)
 	}
 	var sqlStr string
 	if c.Dialect == DialectSQLServer {
@@ -166,6 +239,45 @@ func (c *Connection) CreateTable(ctx context.Context, name string, build func(t 
 		}
 	}
 	return nil
+}
+
+// enumList quotes an enum's values for its CHECK constraint.
+func enumList(col *ColumnDef) (string, error) {
+	if len(col.Values) == 0 {
+		return "", fmt.Errorf("db: enum column %q needs at least one value", col.Name)
+	}
+	quoted := make([]string, len(col.Values))
+	for i, v := range col.Values {
+		if strings.ContainsAny(v, "\\\x00") { // MySQL reads a backslash as an escape
+			return "", fmt.Errorf("db: enum column %q: value %q has a backslash or a NUL", col.Name, v)
+		}
+		quoted[i] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
+	}
+	return strings.Join(quoted, ", "), nil
+}
+
+func (c *Connection) foreignSQL(f *ForeignKey) (string, error) {
+	var parts [3]string
+	for i, ident := range []string{f.column, f.table, f.refColumn} {
+		q, err := c.QuoteIdent(ident)
+		if err != nil {
+			return "", err
+		}
+		parts[i] = q
+	}
+	out := fmt.Sprintf("FOREIGN KEY (%s) REFERENCES %s (%s)", parts[0], parts[1], parts[2])
+	switch f.onDelete {
+	case "":
+	case "RESTRICT":
+		if c.Dialect != DialectSQLServer { // its NO ACTION, the default, does the same
+			out += " ON DELETE RESTRICT"
+		}
+	case "CASCADE", "SET NULL", "NO ACTION":
+		out += " ON DELETE " + f.onDelete
+	default:
+		return "", fmt.Errorf("db: foreign key %q: unknown OnDelete action %q", f.column, f.onDelete)
+	}
+	return out, nil
 }
 
 // createMySQLIndex runs stmt unless index idx already exists on table, and accepts its failure when
@@ -244,6 +356,47 @@ func (c *Connection) Tables(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// ColumnInfo describes a column of an existing table.
+type ColumnInfo struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`     // as the database writes it: "INTEGER", "character varying"
+	Required   bool   `json:"required"` // NOT NULL without a default
+	PrimaryKey bool   `json:"primaryKey,omitempty"`
+}
+
+// Columns lists the columns of table in their order; none when there is no such table.
+func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {
+	qt, err := c.QuoteIdent(table)
+	if err != nil {
+		return nil, err
+	}
+	var out []ColumnInfo
+	if c.Dialect == DialectSQLite {
+		rows, err := c.QueryRows(ctx, "PRAGMA table_info("+qt+")")
+		for _, r := range rows {
+			out = append(out, ColumnInfo{
+				Name: fmt.Sprint(r["name"]), Type: fmt.Sprint(r["type"]),
+				Required: fmt.Sprint(r["notnull"]) == "1" && r["dflt_value"] == nil, PrimaryKey: fmt.Sprint(r["pk"]) != "0",
+			})
+		}
+		return out, err
+	}
+	schema := map[Dialect]string{DialectPostgres: "current_schema()", DialectMySQL: "DATABASE()", DialectSQLServer: "SCHEMA_NAME()"}[c.Dialect]
+	kind := "data_type"
+	if c.Dialect == DialectMySQL {
+		kind = "column_type" // tells tinyint(1), a boolean, from other small numbers
+	}
+	rows, err := c.QueryRows(ctx, "SELECT column_name AS name, "+kind+" AS kind, is_nullable AS nullable, column_default AS def"+
+		" FROM information_schema.columns WHERE table_schema = "+schema+" AND table_name = "+c.placeholder(1)+" ORDER BY ordinal_position", table)
+	for _, r := range rows {
+		out = append(out, ColumnInfo{
+			Name: fmt.Sprint(r["name"]), Type: fmt.Sprint(r["kind"]),
+			Required: strings.EqualFold(fmt.Sprint(r["nullable"]), "NO") && r["def"] == nil,
+		})
+	}
+	return out, err
+}
+
 func columnSQL(col *ColumnDef, d Dialect) string {
 	var parts []string
 	switch col.Kind {
@@ -258,7 +411,7 @@ func columnSQL(col *ColumnDef, d Dialect) string {
 		default:
 			return "INTEGER PRIMARY KEY AUTOINCREMENT"
 		}
-	case "string":
+	case "string", "enum":
 		switch d {
 		case DialectSQLite:
 			parts = append(parts, "TEXT")
@@ -298,6 +451,29 @@ func columnSQL(col *ColumnDef, d Dialect) string {
 			parts = append(parts, "BIT")
 		default:
 			parts = append(parts, "BOOLEAN")
+		}
+	case "decimal":
+		if d == DialectSQLite {
+			parts = append(parts, "NUMERIC")
+		} else {
+			parts = append(parts, fmt.Sprintf("DECIMAL(%d, %d)", col.Length, col.Scale))
+		}
+	case "date":
+		if d == DialectSQLite {
+			parts = append(parts, "TEXT")
+		} else {
+			parts = append(parts, "DATE")
+		}
+	case "json":
+		switch d {
+		case DialectPostgres:
+			parts = append(parts, "JSONB")
+		case DialectMySQL:
+			parts = append(parts, "JSON")
+		case DialectSQLServer:
+			parts = append(parts, "NVARCHAR(MAX)")
+		default:
+			parts = append(parts, "TEXT")
 		}
 	case "timestamp":
 		switch d {
