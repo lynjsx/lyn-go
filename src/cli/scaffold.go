@@ -335,7 +335,7 @@ func scaffoldGoFile(projectDir, kind, name string, subdir []string, content stri
 
 // ScaffoldModel generates a Go model + Repo[T] file under models/.
 func ScaffoldModel(projectDir, name string, opts ...ScaffoldOptions) (string, error) {
-	table := strings.ToLower(name) + "s"
+	table := tableName(name)
 	content := fmt.Sprintf(`package models
 
 import "github.com/lynjsx/lyn-go/src/db"

@@ -415,6 +415,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Created %s: %s\n", strings.TrimPrefix(cmd, "make:"), p)
 		return 0
 
+	case "make:crud":
+		return runMakeCrud(rest, stdout, stderr)
+
 	case "ui:list":
 		fmt.Fprintln(stdout, "Built-in Lyn-Go UI Kit Components:")
 		for _, c := range ui.Catalog() {
@@ -593,6 +596,8 @@ Usage:
   lyn make <Folder/Name> [dir] [--island]     Generate a new .lyng component (make* commands accept --force)
   lyn make:model <Name> [dir]                 Generate a Go model & Repo[T]
   lyn make:migration <name> [dir]             Generate a new SQL migration
+  lyn make:crud <Model> [dir] [--fields=title:string,done:boolean]
+                                              Generate a page to list, edit and delete a table's rows
   lyn make:seeder <Name> [dir]                Generate a database seeder
   lyn make:job <Name> [dir]                   Generate a background queue job
   lyn make:workflow <Name> [dir]              Generate a durable step-journaled workflow
