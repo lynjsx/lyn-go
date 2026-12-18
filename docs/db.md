@@ -321,7 +321,7 @@ type Product struct {
 	ID     int64   `json:"id"`
 	Name   string  `json:"name"`
 	Price  float64 `json:"price"`
-	Active int     `json:"active"` // SQLite stores booleans as 0/1 integers
+	Active bool    `json:"active"`
 }
 
 // products returns a typed repository for the products table.
@@ -343,7 +343,7 @@ func ShowProduct(ctx context.Context, id int64) (Product, error) {
 func CreateProduct(ctx context.Context, name string, price float64) (Product, error) {
 	// "id" or any other column not in Fillable would be dropped here,
 	// so a client can never choose its own id or flip hidden flags.
-	id, err := products().Create(ctx, map[string]any{"name": name, "price": price, "active": 1})
+	id, err := products().Create(ctx, map[string]any{"name": name, "price": price, "active": true})
 	if err != nil {
 		return Product{}, err
 	}
@@ -361,7 +361,7 @@ func DeleteProduct(ctx context.Context, id int64) (map[string]any, error) {
 
 ```bash
 curl http://127.0.0.1:8080/api/products/2
-# {"id":2,"name":"Tea 02","price":2.5,"active":1}
+# {"id":2,"name":"Tea 02","price":2.5,"active":true}
 curl -X POST http://127.0.0.1:8080/api/products -H "Content-Type: application/json" \
   -d '{"name":"Matcha","price":9.5}'
 ```
@@ -663,6 +663,90 @@ func Setting(ctx context.Context, name, fallback string) (string, error) {
 Pass `[]string{}` (empty, not `nil`) as the last argument to mean "insert if missing, otherwise do
 nothing".
 
+### Declare relations and load them with the records
+
+**File: `store/relations.go`**
+
+```go
+package store
+
+import (
+	"context"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+type Author struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Posts []Post `json:"posts,omitempty"`
+}
+
+type Comment struct {
+	ID     int64   `json:"id"`
+	Body   string  `json:"body"`
+	Author *Author `json:"author"` // filled by With
+}
+
+type Post struct {
+	ID       int64     `json:"id"`
+	Title    string    `json:"title"`
+	Live     bool      `json:"live"`
+	Author   *Author   `json:"author"`
+	Comments []Comment `json:"comments"`
+	Tags     []Tag     `json:"tags"`
+}
+
+type Tag struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+var (
+	Authors  = db.NewRepo[Author](nil, "authors")
+	Tags     = db.NewRepo[Tag](nil, "tags")
+	Comments = db.NewRepo[Comment](nil, "comments").BelongsTo("Author", Authors, "author_id")
+	Posts    = db.NewRepo[Post](nil, "posts").
+			BelongsTo("Author", Authors, "author_id").
+			HasMany("Comments", Comments, "post_id").
+			BelongsToMany("Tags", Tags, "post_tags", "post_id", "tag_id")
+)
+
+func LatestPosts(ctx context.Context) ([]Post, error) {
+	return Posts.With("Author", "Tags", "Comments.Author").
+		WhereEq("live", true).
+		OrderBy("id", "desc").
+		Limit(20).
+		All(ctx)
+}
+```
+
+Each relation costs one query (two through a pivot table), however many posts there are. A related repo's `Hidden` and
+`SoftDeletes` apply, and a wrong field name or type panics at start-up.
+
+Two repos that refer to each other can't both be in `var`; add one relation in `init()`:
+
+```go
+func init() { Authors.HasMany("Posts", Posts, "author_id") }
+```
+
+### Save only what changed
+
+```go
+post, err := Posts.Edit(ctx, id) // a 404 error when it isn't there
+if err != nil {
+	return err
+}
+post.Value.Title = title
+post.Dirty()           // ["title"]
+post.IsDirty("live")   // false
+post.Original().Title  // the old title
+return post.Save(ctx)  // UPDATE posts SET title = ..., updated_at = ...
+```
+
+`Save` writes nothing when nothing changed, and leaves what other requests changed in other columns. Changing a column
+outside `Fillable` is an error, so set `Posts.Fillable` first.
+
 ### Load orders with their items without N+1 queries
 
 Use an eager loader when you show a list of parents (orders) with their children (items). A loop
@@ -900,7 +984,6 @@ and read `len(conn.QueryLog())` after it.
 |---|---|---|
 | `sql: unknown driver "sqlite" (forgotten import?)` | No driver is imported. | `go get modernc.org/sqlite` and add `_ "modernc.org/sqlite"` to `main.go`. |
 | `database connection is nil` | `db.Table(...)` / `db.Default()` ran before `db.Connect`, or you connected with a name (`db.Connect(d, dsn, "reports")`) and then used the default. | Connect in `main()` before the app starts; use `db.Get("reports").Table(...)` for named connections. |
-| `json: cannot unmarshal number into Go struct field ... of type bool` from a `Repo[T]` | SQLite has no boolean type: `t.Boolean` columns hold `0`/`1`, and `Repo[T]` decodes rows through `encoding/json`. | Use `int` for that field on SQLite, or read the row with the query builder and convert. PostgreSQL returns real booleans. |
 | `Repo.Create` fails with `no such column: created_at` | `NewRepo` turns `Timestamps` on by default. | Add `t.Timestamps()` to the table, or set `repo.Timestamps = false`. |
 | `ErrMassAssignment` from `Repo.Create`/`Update` | Mass assignment is deny-by-default. | Set `repo.Fillable` (columns users may set), or `repo.Guarded`, or `repo.Unguarded = true`. |
 | A query inside `Transaction` is not rolled back | It used the outer `ctx`, or a different `Connection`. | Pass the callback's `tx` context to every query, on the same `conn`. |
@@ -934,9 +1017,9 @@ returned by `dev.NewStudio(".", app)`.
 traffic. It is a file on one machine, so it does not work when several servers must share data;
 use PostgreSQL or MySQL for that.
 
-**Does `src/db` load relations or group conditions for me?** It has `Join`, `LeftJoin`, `Repo[T]`
-and the eager loaders, but no grouped `(a OR b)` conditions and no automatic relation loading. Use
-`QueryRows` for anything more complex.
+**Does `src/db` load relations or group conditions for me?** Yes: `Repo.With` loads
+[declared relations](#declare-relations-and-load-them-with-the-records), and `WhereGroup` puts `(a OR b)` in
+parentheses. Use `QueryRows` for anything more complex.
 
 ## Reference
 
@@ -1104,7 +1187,7 @@ type Repo[T any] struct {
     Guarded     []string // never assignable ("*" = none); everything else allowed when Fillable is empty
     Unguarded   bool     // explicit opt-out: allow every column except the primary key
     Hidden      []string // columns removed before decoding into T
-    Timestamps  bool     // NewRepo sets true: Create fills created_at/updated_at, Update fills updated_at (RFC 3339 UTC)
+    Timestamps  bool     // NewRepo sets true: Create fills created_at/updated_at, Update fills updated_at (conn.TimeValue)
     SoftDeletes bool     // Delete sets deleted_at; All/Find/Update skip rows whose deleted_at is set
 }
 var ErrMassAssignment error
@@ -1116,14 +1199,26 @@ func (r *Repo[T]) Create(ctx context.Context, attrs map[string]any) (int64, erro
 func (r *Repo[T]) Update(ctx context.Context, id any, attrs map[string]any) error
 func (r *Repo[T]) Delete(ctx context.Context, id any) error
 func (r *Repo[T]) Restore(ctx context.Context, id any) error
+
+// Relations: field is the field of T they fill; the keys are column names
+func (r *Repo[T]) HasMany(field string, related Related, foreignKey string) *Repo[T]
+func (r *Repo[T]) HasOne(field string, related Related, foreignKey string) *Repo[T]
+func (r *Repo[T]) BelongsTo(field string, related Related, foreignKey string) *Repo[T]
+func (r *Repo[T]) BelongsToMany(field string, related Related, pivot, foreignKey, relatedKey string) *Repo[T]
+
+// Typed queries: With, Where, WhereEq, WhereIn, WhereGroup, OrderBy, Limit, Offset; then All, First, Find, Count
+func (r *Repo[T]) Query() *RepoQuery[T]
+func (r *Repo[T]) With(relations ...string) *RepoQuery[T] // "Comments", "Comments.Author"
+
+// Dirty tracking: a *Tracked[T] has Value, Dirty, IsDirty, Original and Save
+func (r *Repo[T]) Edit(ctx context.Context, id any) (*Tracked[T], error) // HTTP 404 *lyn.RpcError
 ```
 
 - Mass assignment is deny-by-default: `Create`/`Update` return `ErrMassAssignment` when neither
   `Fillable` nor `Guarded` is set and `Unguarded` is false. The primary key is always stripped from
   `attrs`, and `Guarded` also applies on top of `Fillable`.
-- Rows are decoded into `T` through `encoding/json`, so `T`'s `json` tags must match the column
-  names and the Go field types must accept what the driver returns (see the boolean row in
-  [Common mistakes](#common-mistakes)).
+- Rows are decoded into `T` through its `json` tags, which must match the column names. Booleans stored as `0`/`1`,
+  decimals and times a driver returns as text, and JSON columns fit `bool`, number, `time.Time` and struct fields.
 - `Create` returns the driver's `LastInsertId`. PostgreSQL drivers don't support it, so there the
   returned id is `0`; read the row back by another unique column.
 
