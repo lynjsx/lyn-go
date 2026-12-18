@@ -466,10 +466,16 @@ Add this to `main.go`, before `app.MustRun()` (imports: `net/http`, `github.com/
 	}
 ```
 
-Progress is kept in the memory of the process that runs the job. `JobStatus` above works when the worker
-runs in the web process (as in the quick start). With workers in a separate process, `queue.JobProgress`
-in the web process finds nothing: publish the values you need in `OnProgress` and use a shared live
-transport (`live.UseDatabase`, `live.UseRedis`; see [live.md](live.md)).
+Progress is kept in the memory of the process that runs the job. When `lyn queue:work` runs the jobs in another
+process, share both the progress and the live channel:
+
+```go
+	store := cache.NewDatabaseStore(db.Default()) // or cache.NewRedisStore, cache.NewFileStore
+	queue.Default.ProgressStore = store           // queue.JobProgress finds jobs of every process
+	live.UseDatabase(db.Default())                // live.Publish reaches pages of every process
+```
+
+Put this in `main.go` before `app.MustRun()`: the worker runs the same `main`.
 
 ### Stop double-clicks from queueing the same report twice
 
@@ -850,8 +856,8 @@ Fix: declare a small view struct in the `.lyng` file, as `JobView` in [use case 
 **`queue.JobProgress(id)` returns `ok == false`.**
 Cause: progress exists only for jobs whose handler called `ReportProgress`, only in the process that
 ran the job, and only for about an hour after it finished.
-Fix: call `ReportProgress` in the handler; with separate worker processes, publish progress from
-`OnProgress` over a shared live transport.
+Fix: call `ReportProgress` in the handler; with separate worker processes, set
+[`queue.Default.ProgressStore`](#show-job-progress-in-the-page).
 
 **Jobs stop or restart halfway when you deploy.**
 Cause: the process was killed while a handler was running.
@@ -1066,6 +1072,7 @@ type Manager struct {
     MaxBackoff         time.Duration // default 1h
     ProgressRetention  time.Duration // default 1h; negative = only the cap applies
     MaxTrackedProgress int           // default 10000
+    ProgressStore      cache.Store   // shares progress between processes; nil = this process only
 }
 type DatabaseDriver struct {
     Conn              *db.Connection
