@@ -16,6 +16,16 @@ import (
 //go:embed dist/*
 var distFS embed.FS
 
+//go:embed testdata/fake-dom.js testdata/fake-browser.js
+var testBrowser embed.FS
+
+// TestBrowser returns the source of fake-dom.js or fake-browser.js: the DOM for Node that the tests of the
+// runtime use, and src/lyntest to run a page's browser code. They are in no app's binary, only in test binaries.
+func TestBrowser(name string) (string, error) {
+	b, err := testBrowser.ReadFile("testdata/" + name)
+	return string(b), err
+}
+
 // Runtime part names for optional browser modules.
 const (
 	PartCall = "call"

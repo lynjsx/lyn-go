@@ -444,9 +444,27 @@ func (b *BrowserSession) applyDocument(path, rawHTML string) {
 		b.title = strings.TrimSpace(tNode.visibleText())
 	}
 	b.islands = make(map[string]map[string]any)
+	// The state of an island is in <script type="application/json" data-pe-state="ID"> next to it
+	states := make(map[string]string)
+	for _, el := range querySelectorAll(b.doc, "script[data-pe-state]") {
+		if len(el.children) > 0 {
+			states[el.attr("data-pe-state")] = el.children[0].text
+		}
+	}
 	for _, el := range querySelectorAll(b.doc, "[data-pe-id]") {
 		id := el.attr("data-pe-id")
 		rawState, hasState := el.attrs["data-pe-state"]
+		if !hasState {
+			var payload struct {
+				State json.RawMessage `json:"state"`
+			}
+			if raw, ok := states[id]; ok {
+				if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+					b.errors = append(b.errors, fmt.Sprintf("invalid data-pe-state on island %q: %v", id, err))
+				}
+				rawState, hasState = string(payload.State), len(payload.State) > 0
+			}
+		}
 		if !hasState || strings.TrimSpace(rawState) == "" {
 			b.islands[id] = map[string]any{}
 			continue

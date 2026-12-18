@@ -1597,7 +1597,8 @@ func TestAppFlows(t *testing.T) {
 	authed.Get("/").AssertOK().AssertSee("Hello")
 	authed.RPC("hello-lyn/ui/pages.AddNote", []any{"Shipped tests!"}).AssertRPCOk().AssertSee("Shipped tests!")
 
-	// 3. Pure-Go headless BrowserSession (no Chromium/Node required!)
+	// 3. Pure-Go headless BrowserSession (no Chromium/Node required!). End with RunJS() instead of Run() to run
+	// the page's onClick handlers, lyn.State and server function calls too (needs node; skipped without it)
 	sess := authed.Browser("/", "/counter").
 		AssertTitle("Hello").
 		ClickText("Counter").

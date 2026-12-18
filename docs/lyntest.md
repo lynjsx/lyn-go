@@ -584,7 +584,7 @@ In stream mode the client stops reading after 50 ms, so the test does not hang o
 
 ### 7. Test a search form and links with `BrowserSession`
 
-Use this to test a short journey across pages: fill in a form, follow a link, go back. `c.Browser(...)` is a small headless browser written in Go. It reads the HTML your server renders, follows links and submits `GET` forms. It does **not** run JavaScript (see the [FAQ](#faq)).
+Use this to test a short journey across pages: fill in a form, follow a link, go back. `c.Browser(...)` is a small headless browser written in Go. It reads the HTML your server renders, follows links and submits `GET` forms. `Run()` does **not** run JavaScript; `RunJS()` does (use case 8).
 
 `ui/pages/search.lyng`:
 
@@ -653,7 +653,68 @@ func TestSearchJourney(t *testing.T) {
 
 Nothing happens until `Run()`. If you forget it, the test passes without checking anything.
 
-### 8. Find untested code with `lyn cover -html`
+### 8. Test clicks, state and server functions with `RunJS`
+
+`ui/pages/counter.lyng`:
+
+```go
+package pages
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func Double(n int) (int, error) { return n * 2, nil }
+
+func Counter() lyn.Node {
+	n := lyn.State(1)
+	return (
+		<section>
+			<p class="count">{n}</p>
+			<button onClick={() => n++}>Add one</button>
+			<button onClick={() => {
+				v, err := Double(n)
+				if err == nil {
+					n = v
+				}
+			}}>Double</button>
+		</section>
+	)
+}
+```
+
+`counter_test.go`:
+
+```go
+package main
+
+import (
+	"testing"
+
+	"github.com/lynjsx/lyn-go/src/lyntest"
+)
+
+func TestCounter(t *testing.T) {
+	lyntest.New(t, newTestApp(t)).Browser("/counter").
+		ClickText("Add one").
+		AssertText(".count", "2").
+		ClickText("Double"). // calls Double in this process, through /_lyn/rpc
+		AssertText(".count", "4").
+		AssertNoErrors(). // no error in a handler either
+		RunJS()
+}
+```
+
+`RunJS()` takes the same steps as `Run()`, and runs the page's compiled browser code in Node.js 20 or later. Without a
+`node` command the test is skipped with a message, so the rest of your tests need nothing extra.
+
+```go
+lyntest.New(t, newTestApp(t)).Browser("/counter").
+	MockRPC("pages.Double", 100, true, ""). // the server function isn't called
+	ClickText("Double").
+	AssertText(".count", "100").
+	RunJS()
+```
+
+### 9. Find untested code with `lyn cover -html`
 
 Use this before a release, or when you inherit code and want to know where the gaps are.
 
@@ -713,9 +774,9 @@ Lines 12 to 14 are red because `//lyn:auth redirect=/login` already redirects gu
 - Cause: the name needs the full import path of the package.
 - Fix: copy the name from `lyn list` (for example `app/ui/pages.AddTodo`).
 
-**Forgetting `Run()` on a `BrowserSession`.**
+**Forgetting `Run()` or `RunJS()` on a `BrowserSession`.**
 - Symptom: a browser test passes even when the page is broken.
-- Fix: end every chain with `.Run()`.
+- Fix: end every chain with `.Run()` or `.RunJS()`.
 
 **Tests that pass alone but fail together.**
 - Symptom: `lyn test -run TestA ./...` passes, `lyn test ./...` fails.
@@ -740,7 +801,7 @@ To stop at that line in a debugger, see [Debug a failing test with Delve](dev.md
 That code is added by the compiler (route and RPC registration), not written by you, so it has no `.lyng` line. You can ignore it.
 
 **Can `BrowserSession` click a button that changes state, like a counter?**
-No. It does not run your component's browser JavaScript, so `onClick`, `onInput` and `lyn.State` updates do not happen in the test. Test the server function behind the button with `c.RPC(...)` (use case 3), and test plain logic with a table-driven test (use case 2). `BrowserSession` is for server-rendered HTML, links, `GET` forms and history.
+Yes, with `RunJS()` instead of `Run()` ([use case 8](#8-test-clicks-state-and-server-functions-with-runjs)). `Run()` needs no Node.js, and is for server-rendered HTML, links, `GET` forms and history.
 
 **Can `BrowserSession` submit a `POST` form to a `//lyn:route POST` endpoint?**
 It sends the form as `application/x-www-form-urlencoded`, and Lyn endpoints only accept JSON (they answer `415 Endpoint requires Content-Type: application/json`). Test endpoints with `c.PostJSON(...)` instead.
@@ -853,7 +914,7 @@ Details worth knowing:
 
 ### Pure-Go `BrowserSession` (`c.Browser(...)`)
 
-A zero-dependency headless browser session for testing server-rendered pages, CSS selectors, link and form navigation, `Back()` history, shallow URL updates and drag-and-drop, with no Chromium or Node.js required. It does not run JavaScript.
+A zero-dependency headless browser session for testing server-rendered pages, CSS selectors, link and form navigation, `Back()` history, shallow URL updates and drag-and-drop, with no Chromium or Node.js required. `RunJS()` runs the same session with the page's browser code, in Node.js.
 
 ```go
 // Actions & mocks (fluent, executed in order by Run())
@@ -876,6 +937,7 @@ func (b *BrowserSession) AssertTitle(contains string) *BrowserSession
 func (b *BrowserSession) AssertURLContains(sub string) *BrowserSession
 func (b *BrowserSession) AssertNoErrors() *BrowserSession
 func (b *BrowserSession) Run() *BrowserSession
+func (b *BrowserSession) RunJS() *BrowserSession // with the page's browser code, in Node.js
 
 // Post-run inspection
 func (b *BrowserSession) URL() string
@@ -896,6 +958,16 @@ How each step behaves:
 - `DragAndDrop(src, dst)` moves the source element into the target and sets `data-dropped` on the target (from the source's `data-drag-id`, `id` or text).
 - `MockFetch(prefix, ...)` answers page loads and `data-lyn-fetch` clicks whose URL starts with `prefix`. `MockRPC(fnContains, ...)` answers `data-lyn-rpc` clicks whose function name contains `fnContains`. Lyn's compiler does not write `data-lyn-rpc` or `data-lyn-fetch` attributes, so these two only matter for markup you write by hand.
 - `AssertNoErrors()` fails if a page load answered 4xx/5xx, an RPC (mocked or real) failed, or an island state could not be decoded. `Errors()` returns the same list after `Run()`.
-- `IslandStates()` returns one entry per element with `data-pe-id`, that is one per [island](glossary.md#island). Known issue: the state maps are empty for pages Lyn renders today, because Lyn writes island state in a separate `<script data-pe-state="...">` tag that `BrowserSession` does not read yet. Check the rendered text with `AssertText` instead.
+- `IslandStates()` returns the state of each [island](glossary.md#island) (an element with `data-pe-id`): as the server rendered it after `Run()`, as it is at the end after `RunJS()`.
+
+What is different with `RunJS()`:
+
+- An assertion waits up to 2 seconds for what it expects, and a step waits for the requests it started.
+- `Click` on a disabled button, and `Type` in a field that is disabled, read-only or a checkbox, fail the test. `Type` fires `input` and `change`; on a `<select>` it picks an option by value or text.
+- `DragAndDrop` fires the drag events; the element moves only if your handlers move it.
+- The session keeps the cookies the app sets, so you can sign in through your own login page.
+- `MockRPC` and `MockFetch` answer the page's real calls. A request to another site fails unless `MockFetch` answers it.
+- `Errors()` has errors thrown in handlers and page loads that answered 4xx/5xx. A refused server function call is not an error: check what the page shows.
+- `confirm()` answers yes. There is no layout, so sizes and scroll positions are 0; test those in a real browser.
 
 The use cases above cover everything the earlier combined example on this page showed: an RPC plus a mail assertion (use cases 3 and 4), a multipart upload (use case 5), `/_lyn/live` polling and SSE (use case 6), a browser journey with `ClickText`, `Back` and `AssertNoErrors` (use case 7), and switching back to a guest with `Guest()` (use case 1).
