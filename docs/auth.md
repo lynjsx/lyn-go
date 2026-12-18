@@ -488,6 +488,51 @@ func Notes() lyn.Node {
 Protect the page **and** the function. The page directive only guards the HTML. The RPC is a separate
 URL (`POST /_lyn/rpc`) that anyone can call, so it needs its own `//lyn:auth`.
 
+### Protect a whole section of pages
+
+**In `main.go`, before `app.MustRun()`:**
+
+```go
+app.Use(section("/admin", "admin"))
+```
+
+**File: `section.go`**
+
+```go
+package main
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+)
+
+// section lets only users with the ability open prefix and every address below it.
+func section(prefix, ability string) lyn.Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == prefix || strings.HasPrefix(r.URL.Path, prefix+"/") {
+				user := auth.Default.User(r)
+				if user == nil {
+					http.Redirect(w, r, lyn.URL("/login"), http.StatusSeeOther)
+					return
+				}
+				if !auth.Default.Can(user, ability) {
+					http.Error(w, "Forbidden", http.StatusForbidden)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+```
+
+This covers pages, endpoints and `public/` files in the section; a `//lyn:auth` on a layout is a compile error. Server
+functions answer at `/_lyn/rpc`, not below `/admin`, so each one still needs its own `//lyn:auth`.
+
 ### Only admins can delete
 
 Use gates when some actions are for certain roles, and ownership checks when people may only change
