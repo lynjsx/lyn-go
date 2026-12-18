@@ -346,7 +346,9 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 		cf, _ := CompileUnit(u, symTable, nil)
 		firstPass = append(firstPass, cf)
 		for fqn := range cf.ServerCalls {
-			crossRPC[fqn] = true
+			if !cf.ServiceOnly[fqn] {
+				crossRPC[fqn] = true
+			}
 		}
 	}
 
@@ -355,7 +357,7 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 	for i, u := range res.Units {
 		needsReemit := false
 		for _, fn := range u.Functions {
-			if crossRPC[fn.FQN] && firstPass[i].ServerCalls[fn.FQN] == nil {
+			if crossRPC[fn.FQN] && (firstPass[i].ServerCalls[fn.FQN] == nil || firstPass[i].ServiceOnly[fn.FQN]) {
 				needsReemit = true
 			}
 		}

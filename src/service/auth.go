@@ -27,6 +27,7 @@ type claimsCtxKey int
 const (
 	ctxKeyServiceClaims claimsCtxKey = 1
 	ctxKeyServiceHops   claimsCtxKey = 2
+	ctxKeyForBrowser    claimsCtxKey = 3
 )
 
 // Claims holds the verified payload of a short-lived HMAC-SHA256 service-to-service Bearer token.
@@ -36,6 +37,9 @@ type Claims struct {
 	Fn       string         `json:"fn,omitempty"`  // RPC function the token was minted for
 	Hops     int            `json:"hop,omitempty"` // signed mesh hop count (tamper-evident X-Lyn-Hops)
 	User     *ForwardedUser `json:"usr,omitempty"` // end user on whose behalf the call is made
+	// Browser marks a call that the caller passes on for a browser (see Mesh.AttachForwarder). Such a call doesn't
+	// reach functions that only services may call.
+	Browser bool `json:"brw,omitempty"`
 	// Nonce is a random token id (filled by SignClaims) used by replay protection.
 	Nonce string `json:"jti,omitempty"`
 	// BodySHA256 binds the token to an exact request body (see BodyHash). When present,
@@ -234,6 +238,13 @@ func (s *requestClaimsStore) clear(r *http.Request) {
 }
 
 var reqClaims = newRequestClaimsStore(2048)
+
+func init() {
+	lyn.SetServiceCallerCheck(func(r *http.Request) bool {
+		c, ok := ClaimsFromRequest(r)
+		return ok && !c.Browser
+	})
+}
 
 func resolveSecret(secret string) string {
 	if strings.TrimSpace(secret) != "" {

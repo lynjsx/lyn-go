@@ -27,6 +27,7 @@ type CompiledFile struct {
 	ComponentJS  map[string]string    // Component FQN -> production JS
 	DebugJS      map[string]string    // Component FQN -> source-mapped debug JS
 	ServerCalls  map[string]*FuncInfo // All server functions referenced by this file's handlers/markup
+	ServiceOnly  map[string]bool      // Those of ServerCalls that are there for //lyn:service alone: no browser code calls them
 	Errors       []*CompileError
 	Unit         *SourceUnit
 }
@@ -219,10 +220,18 @@ func (e *goFileEmitter) emit() (string, error) {
 		if svc == "" {
 			svc = fn.Directives.Service
 		}
-		if e.extraRPCFuncs[fn.FQN] || e.extraRPCFuncs[fn.Name] || (svc != "" && fn.Directives.Route == "") {
+		called := e.extraRPCFuncs[fn.FQN] || e.extraRPCFuncs[fn.Name] || e.res.ServerCalls[fn.FQN] != nil
+		offered := svc != "" && fn.Directives.Route == ""
+		if called || offered {
 			e.ownRPCFuncs[fn.FQN] = fn
-			if svc != "" && fn.Directives.Route == "" {
-				e.res.ServerCalls[fn.FQN] = fn
+		}
+		if offered {
+			e.res.ServerCalls[fn.FQN] = fn
+			if !called {
+				if e.res.ServiceOnly == nil {
+					e.res.ServiceOnly = make(map[string]bool)
+				}
+				e.res.ServiceOnly[fn.FQN] = true
 			}
 		}
 	}
@@ -1397,6 +1406,9 @@ func (e *goFileEmitter) emitServerFuncRegistrationWith(fn *FuncInfo, regCall str
 	}
 	if svc != "" {
 		extraFields.WriteString(fmt.Sprintf("\t\tService: %q,\n", svc))
+	}
+	if e.res != nil && e.res.ServiceOnly[fn.FQN] {
+		extraFields.WriteString("\t\tServiceOnly: true,\n")
 	}
 	if fn.Directives.Description != "" {
 		extraFields.WriteString(fmt.Sprintf("\t\tDescription: %q,\n", fn.Directives.Description))

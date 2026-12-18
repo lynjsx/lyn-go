@@ -1509,8 +1509,13 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 	}
 
 	// 2. Public Server Functions (RPCs exposed on `/_lyn/rpc`)
+	adminOnly := lyn.AllAdminFuncs()
 	if a.App != nil && a.App.Server != nil {
 		for _, fn := range a.App.Server.All() {
+			if fn.ServiceOnly { // not on /_lyn/rpc for a browser: the console runs it itself, if it has //lyn:admin
+				adminOnly = append(adminOnly, fn)
+				continue
+			}
 			if seenFn[strings.ToLower(fn.Name)] {
 				continue
 			}
@@ -1527,7 +1532,7 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 	}
 
 	// 3. Admin-Only `.lyng` Functions (`//lyn:admin` without `//lyn:route` and not on `/_lyn/rpc`)
-	for _, fn := range lyn.AllAdminFuncs() {
+	for _, fn := range adminOnly {
 		if seenFn[strings.ToLower(fn.Name)] {
 			continue
 		}
