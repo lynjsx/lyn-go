@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 
 	"github.com/lynjsx/lyn-go/lyn"
@@ -51,6 +52,7 @@ func init() {
 	lyn.RegisterConsoleCommand("migrate", consoleMigrate)
 	lyn.RegisterConsoleCommand("migrate:rollback", consoleRollback)
 	lyn.RegisterConsoleCommand("migrate:status", consoleMigrateStatus)
+	lyn.RegisterConsoleCommand("db:columns", consoleColumns)
 }
 
 // consoleMigrator parses the flags every migrate command takes and finds the connection.
@@ -129,6 +131,40 @@ func consoleMigrateStatus(ctx context.Context, args []string, stdout, stderr io.
 			state = fmt.Sprintf("ran (%d)", s.Batch)
 		}
 		fmt.Fprintf(stdout, "  %-10s %s\n", state, s.Name)
+	}
+	return 0
+}
+
+// consoleColumns writes a table's columns as JSON to --out; `lyn make:crud` reads an existing table with it.
+func consoleColumns(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("db:columns", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	name := fs.String("database", defName, "connection to read")
+	out := fs.String("out", "", "file to write (default: standard output)")
+	if fs.Parse(args) != nil {
+		return 1
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "Usage: db:columns [--database=<name>] [--out=<file>] <table>")
+		return 1
+	}
+	conn := Get(*name)
+	if conn == nil {
+		fmt.Fprintf(stderr, "Error: no database connection %q: open it in main, before app.MustRun().\n", *name)
+		return 1
+	}
+	cols, err := conn.Columns(ctx, fs.Arg(0))
+	if err == nil {
+		b, _ := json.Marshal(cols)
+		if *out == "" {
+			_, err = fmt.Fprintln(stdout, string(b))
+		} else {
+			err = os.WriteFile(*out, b, 0o600)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 	return 0
 }

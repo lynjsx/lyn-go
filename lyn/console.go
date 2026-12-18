@@ -37,7 +37,7 @@ var (
 )
 
 // consolePackages names the package that brings each family of built-in commands.
-var consolePackages = map[string]string{"queue": "queue", "schedule": "schedule", "migrate": "db"}
+var consolePackages = map[string]string{"queue": "queue", "schedule": "schedule", "migrate": "db", "db": "db"}
 
 // takeConsoleEnv reads the CLI's environment once and removes it, so programs the app starts (which may
 // be Lyn apps too) don't inherit it.

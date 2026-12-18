@@ -267,7 +267,7 @@ func (m *Migrator) Migrate(ctx context.Context) ([]string, error) {
 			_, err := m.Conn.Table("_lyn_migrations").Insert(txCtx, map[string]any{
 				"name":   mig.Name,
 				"batch":  batch,
-				"ran_at": ranAtValue(m.Conn.Dialect, time.Now()),
+				"ran_at": m.Conn.TimeValue(time.Now()),
 			})
 			return err
 		})
@@ -360,12 +360,12 @@ func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
 	return out, nil
 }
 
-// ranAtValue formats a migration timestamp for the `ran_at` column: RFC 3339 text on SQLite (a TEXT
-// column), and a zone-less UTC "YYYY-MM-DD HH:MM:SS" literal elsewhere, the one form every TIMESTAMP /
-// DATETIME2 column accepts (MySQL/MariaDB strict mode rejects RFC 3339's "T...Z").
-func ranAtValue(d Dialect, t time.Time) string {
+// TimeValue formats a moment for a Timestamp column: RFC 3339 text in UTC on SQLite (a TEXT column), and a
+// zone-less UTC "YYYY-MM-DD HH:MM:SS" literal elsewhere, the one form every TIMESTAMP / DATETIME2 column
+// accepts (MySQL/MariaDB strict mode rejects RFC 3339's "T...Z").
+func (c *Connection) TimeValue(t time.Time) string {
 	t = t.UTC()
-	if d == DialectSQLite {
+	if c.Dialect == DialectSQLite {
 		return t.Format(time.RFC3339)
 	}
 	return t.Format(time.DateTime)
