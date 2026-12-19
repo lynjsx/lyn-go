@@ -37,7 +37,7 @@ printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize",
 ```text
 Content-Length: 322
 
-{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["\u003c",":","."," "]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":{"change":1,"openClose":true,"save":{"includeText":true}}},"serverInfo":{"name":"lyn-lsp","version":"0.6.0"}}}
+{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["\u003c",":","."," "]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":{"change":1,"openClose":true,"save":{"includeText":true}}},"serverInfo":{"name":"lyn-lsp","version":"0.6.1"}}}
 ```
 
 If you see `"name":"lyn-lsp"`, the server works. The `version` is the Lyn-Go release; `lyn version` prints the same number. The command ends by itself because its input ends.
@@ -267,7 +267,7 @@ Yes. Each message is handled on its own, so an internal error answers that one r
 lyn lsp
 ```
 
-The server communicates over `stdin`/`stdout` with JSON-RPC 2.0 messages and `Content-Length` framing (reporting `serverInfo: { "name": "lyn-lsp", "version": "0.6.0" }`, the Lyn-Go release, which `lyn version` also prints). It exits cleanly on `shutdown` + `exit` (exit code `0`) or EOF; `exit` without `shutdown` exits with code `1`. Unknown requests get a `-32601 Method not found` error; unknown notifications are ignored.
+The server communicates over `stdin`/`stdout` with JSON-RPC 2.0 messages and `Content-Length` framing (reporting `serverInfo: { "name": "lyn-lsp", "version": "0.6.1" }`, the Lyn-Go release, which `lyn version` also prints). It exits cleanly on `shutdown` + `exit` (exit code `0`) or EOF; `exit` without `shutdown` exits with code `1`. Unknown requests get a `-32601 Method not found` error; unknown notifications are ignored.
 
 ### Robustness
 
@@ -290,7 +290,7 @@ Message bodies are capped at `lsp.MaxContentLength` (64 MiB; larger frames are s
 ### Go package API (`src/lsp`)
 
 ```go
-const Version = lyn.Version // the Lyn-Go release, e.g. "0.6.0"
+const Version = lyn.Version // the Lyn-Go release, e.g. "0.6.1"
 var MaxContentLength = 64 << 20
 
 func NewServer(analyzer ...*Analyzer) *Server
