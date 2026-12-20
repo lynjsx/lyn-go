@@ -26,7 +26,11 @@ import (
 var (
 	lspIn            io.Reader = os.Stdin
 	newSignalContext           = func() (context.Context, context.CancelFunc) {
-		return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+		if !signal.Ignored(syscall.SIGHUP) { // a closed terminal stops it, unless started with nohup
+			signals = append(signals, syscall.SIGHUP)
+		}
+		return signal.NotifyContext(context.Background(), signals...)
 	}
 )
 

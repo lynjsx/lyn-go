@@ -102,6 +102,7 @@ type App struct {
 
 // NewApp creates a new App backed by the global Default* registries.
 func NewApp() *App {
+	exitWithDevParent()
 	app := &App{
 		Routes:     DefaultRoutes,
 		Server:     DefaultServer,
