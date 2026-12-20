@@ -1,0 +1,31 @@
+#!/bin/sh
+# Install the lyn command from this checkout:   ./setup
+set -e
+cd "$(dirname "$0")"
+
+if ! command -v go >/dev/null 2>&1; then
+	echo "Go is not installed, or not on your PATH. Get it from https://go.dev/dl/ and try again." >&2
+	exit 1
+fi
+
+go install ./cmd/lyn
+bin=$(go env GOBIN)
+[ -n "$bin" ] || bin=$(go env GOPATH | cut -d: -f1)/bin
+echo "Installed $("$bin/lyn" version)"
+echo "  in $bin"
+
+found=$(command -v lyn || true)
+if [ "$found" = "$bin/lyn" ]; then
+	echo "Create an app:  lyn new my-app && cd my-app && ./dev"
+	exit 0
+fi
+echo
+if [ -n "$found" ]; then
+	echo "Your shell finds another lyn first: $found"
+else
+	echo "Your shell doesn't find lyn yet."
+fi
+echo "Run this line now, and add it to your shell's startup file (such as ~/.zshrc or ~/.bashrc) to keep it:"
+echo "  export PATH=\"$bin:\$PATH\""
+echo
+echo "Then create an app:  lyn new my-app && cd my-app && ./dev"

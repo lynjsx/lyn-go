@@ -68,6 +68,8 @@
 ### Step 1: Build the `lyn` CLI (once)
 
 ```bash
+git clone https://github.com/lynjsx/lyn-go.git
+cd lyn-go
 go build -o ./bin/lyn ./cmd/lyn
 ```
 
@@ -84,20 +86,23 @@ What gets created:
 
 ```text
 hello-lyn/
+├── dev                   # starts the app: ./dev (dev.cmd is the same for Windows)
 ├── go.mod
 ├── lyn.json              # tells lyn where your ui/ folder and .lyn-cache live
 ├── main.go               # starts the HTTP server
 ├── public/               # static files (CSS, images)
 └── ui/
     └── pages/
-        ├── Layout.lyng   # shared HTML wrapper
-        └── Index.lyng    # homepage at "/"
+        ├── index.lyng     # homepage at "/"
+        ├── layout.lyng    # shared HTML wrapper
+        └── not_found.lyng # the 404 page
 ```
 
 ### Step 3: Run the live-reloading dev server
 
 ```bash
-../bin/lyn serve --port=8080
+./dev                  # lyn serve, with the Lyn version your app uses
+./dev --port=8090      # if port 8080 is taken; other lyn commands work too: ./dev check
 ```
 
 Open **http://127.0.0.1:8080** in your browser.

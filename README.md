@@ -114,7 +114,7 @@ Create a new app:
 ```bash
 ./bin/lyn new my-app
 cd my-app
-lyn serve
+./dev            # on Windows: .\dev
 ```
 
 ## CLI Commands

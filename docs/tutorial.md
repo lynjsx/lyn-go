@@ -24,10 +24,14 @@ Get the Lyn-Go source and install its command-line tool:
 ```bash
 git clone https://github.com/lynjsx/lyn-go.git
 cd lyn-go
-go install ./cmd/lyn
+./setup
+export PATH="$(go env GOPATH)/bin:$PATH"
+lyn version
 ```
 
-`go install` puts `lyn` in Go's bin folder. Check that your shell finds it with `lyn help`. If you see "command not found", add Go's bin folder to your `PATH`: `export PATH="$PATH:$(go env GOPATH)/bin"`, and put that line in your shell's startup file (`~/.zshrc` or `~/.bashrc`).
+`./setup` installs `lyn` into Go's bin folder (it runs `go install ./cmd/lyn`), and the `export` line lets your shell find it there. That line only lasts for the current terminal: to keep it, add it to your shell's startup file (`~/.zshrc` or `~/.bashrc`). If you set `GOBIN`, use the line that `./setup` prints.
+
+On Windows, run `go install ./cmd/lyn` instead of `./setup`. Go's installer normally puts that bin folder on your `PATH`.
 
 Now create the app. Go back to the folder where you keep your projects (outside `lyn-go`):
 
@@ -41,6 +45,7 @@ You get:
 
 ```text
 todo/
+├── dev               # starts the app: ./dev (dev.cmd is the same for Windows)
 ├── go.mod             # your Go module
 ├── lyn.json           # Lyn settings: where the ui/ folder is, SPA navigation, ...
 ├── main.go            # starts the web server
@@ -51,19 +56,21 @@ todo/
     └── not_found.lyng # the 404 page
 ```
 
-Open `go.mod`. Because you installed `lyn` from a source checkout, it points your app at that checkout with a `replace` line. Your app then builds offline, and uses exactly the Lyn code your `lyn` command came from.
+Open `go.mod`. It makes your app use the Lyn code your `lyn` command came from. If your checkout is exactly at a release, you see a `require` line with that release, which Go downloads. Otherwise a `replace` line points at your checkout.
 
 ## Step 2: Run it
 
 ```bash
-lyn serve
+./dev
 ```
+
+`./dev` runs `lyn serve` with the Lyn version your app uses, so it also works for a teammate who has only Go installed. On Windows, run `.\dev`.
 
 Open <http://127.0.0.1:8080>. You see a greeting page with a name box. Leave `lyn serve` running in its own terminal for the rest of the tutorial: every time you save a file, it rebuilds the app and reloads the browser tab.
 
 Also open <http://127.0.0.1:8080/_lyn/studio>. That is **Studio**, a development dashboard: it lists your pages and server functions and shows every request. It only runs under `lyn serve`.
 
-> **Port 8080 already in use?** Run `lyn serve --port=8090` and use that port instead.
+> **Port 8080 already in use?** Run `./dev --port=8090` and use that port instead.
 
 ## Step 3: A page that shows data from the server
 
