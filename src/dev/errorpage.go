@@ -15,6 +15,8 @@ import (
 	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
+const runtimePanicTitle = "Runtime Panic"
+
 // RenderErrorPage renders a dark-mode `.lyn`-mapped dev error page (or JSON when client expects JSON).
 func RenderErrorPage(w http.ResponseWriter, r *http.Request, title, message, sourceFile string, errLine int, extraTrace string, rootDir string) {
 	if expectsJSON(r) {
@@ -76,7 +78,7 @@ a{color:#58a6ff;text-decoration:none}
 %s
 <div class="card"><h2>Request (%s %s)</h2><table>%s</table></div>
 %s
-</div></body></html>`,
+</div>%s</body></html>`,
 		html.EscapeString(title),
 		html.EscapeString(title),
 		html.EscapeString(message),
@@ -87,6 +89,7 @@ a{color:#58a6ff;text-decoration:none}
 		html.EscapeString(RedactURL(r.URL.RequestURI())),
 		hdrHTML.String(),
 		renderSQLCard(sqlHTML.String()),
+		errorReloadScript(r, title != runtimePanicTitle),
 	)
 }
 
@@ -118,7 +121,7 @@ func PanicHook(rootDir string) func(w http.ResponseWriter, r *http.Request, reco
 			renderGenericError(w, r, http.StatusInternalServerError, "Internal Server Error")
 			return
 		}
-		RenderErrorPage(w, r, "Runtime Panic", fmt.Sprint(recovered), "", 0, stack, rootDir)
+		RenderErrorPage(w, r, runtimePanicTitle, fmt.Sprint(recovered), "", 0, stack, rootDir)
 	}
 }
 

@@ -338,7 +338,7 @@ func (ds *DevServer) rebuild(isReload bool) error {
 			var urls map[string][]string
 			newWorkers, urls, err = startSplitWorkers(binPath, ds.projectDir, workerSpecs, 10*time.Second)
 			if err != nil {
-				return err
+				return ds.startFailed(err)
 			}
 			extraEnv = append(extraEnv, withSplitServices(gatewayEnv, urls)...)
 		}
@@ -352,7 +352,7 @@ func (ds *DevServer) rebuild(isReload bool) error {
 		if isReload {
 			_ = os.Remove(binPath)
 		}
-		return fmt.Errorf("app %w", err)
+		return ds.startFailed(fmt.Errorf("app %w", err))
 	}
 
 	u, _ := url.Parse("http://" + childAddr)
@@ -603,6 +603,16 @@ func withSplitServices(gatewayEnv []string, urls map[string][]string) []string {
 		out = append(out, kv)
 	}
 	return out
+}
+
+// startFailed makes the error page say that the app was built but didn't start, instead of showing the app from
+// before the change or a compile error that is already fixed.
+func (ds *DevServer) startFailed(err error) error {
+	ds.mu.Lock()
+	ds.compileErr = nil
+	ds.buildErr = "The app was built, but it didn't start: " + err.Error() + "\nIts own output is in the terminal of lyn serve."
+	ds.mu.Unlock()
+	return err
 }
 
 func (ds *DevServer) stopChild() {
