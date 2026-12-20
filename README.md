@@ -87,34 +87,42 @@ That's the whole feature:
 
 ## Quickstart
 
+Get the source, build the `lyn` command and create an app:
+
 ```bash
-# Build the lyn CLI
+git clone https://github.com/lynjsx/lyn-go.git
+cd lyn-go
 go build -o ./bin/lyn ./cmd/lyn
-
-# Run static checks and inspect routes on the Tea Shop example
-./bin/lyn check examples/site
-./bin/lyn list examples/site
-
-# Start the live-reloading dev server + Lyn Studio (/_lyn/studio) & Admin Console (/_lyn/admin)
-./bin/lyn serve examples/site --port=8080
-
-# Or run the Meridian Core Bank full-stack showcase (multi-role banking, workflows, queues, mesh, SSE, OTel)
-./bin/lyn serve examples/bank --port=8080
-
-# Or run the BayaniCoop Cooperative Portal (14 pages, 36 RPCs, 7 endpoints)
-./bin/lyn serve examples/coop --port=8080
-
-# Or build standalone production binaries
-./bin/lyn build examples/site
-./bin/lyn build examples/bank
-```
-
-Create a new app:
-
-```bash
 ./bin/lyn new my-app
 cd my-app
-./dev            # on Windows: .\dev
+./dev
+```
+
+On Windows, start the app with `.\dev`. To run `lyn` from any folder, install it with `./setup` ([tutorial](docs/tutorial.md)).
+
+The example apps are in the `lyn-go` folder. Check one and list its routes:
+
+```bash
+./bin/lyn check examples/site
+./bin/lyn list examples/site
+```
+
+Start one with live reload, Lyn Studio (`/_lyn/studio`) and the Admin Console (`/_lyn/admin`):
+
+```bash
+./bin/lyn serve examples/site --port=8080
+```
+
+| Example | What it is |
+|---|---|
+| `examples/site` | Tea Shop |
+| `examples/bank` | Meridian Core Bank, a full-stack showcase: multi-role banking, workflows, queues, mesh, SSE, OTel |
+| `examples/coop` | BayaniCoop Cooperative Portal: 14 pages, 37 RPCs, 7 endpoints |
+
+Build a standalone production binary:
+
+```bash
+./bin/lyn build examples/site
 ```
 
 ## CLI Commands
