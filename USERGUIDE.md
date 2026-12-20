@@ -101,9 +101,10 @@ hello-lyn/
 ### Step 3: Run the live-reloading dev server
 
 ```bash
-./dev                  # lyn serve, with the Lyn version your app uses
-./dev --port=8090      # if port 8080 is taken; other lyn commands work too: ./dev check
+./dev
 ```
+
+`./dev` runs `lyn serve` with the Lyn version your app uses (on Windows: `.\dev`). If port 8080 is taken, run `./dev --port=8090`. Other `lyn` commands work too, such as `./dev check`.
 
 Open **http://127.0.0.1:8080** in your browser.
 Open **http://127.0.0.1:8080/_lyn/studio** for the built-in developer console (routes, RPC playground, profiler, DB browser, traces).
@@ -111,17 +112,24 @@ Open **http://127.0.0.1:8080/_lyn/admin** for the built-in Application Admin Con
 
 ### Step 4: Check, compile, and build a single binary
 
-```bash
-# 1. Catch JSX / state / route bugs before Go even runs
-../bin/lyn check
+1. Catch JSX, state and route bugs before Go even runs:
 
-# 2. Generate Go code into .lyn-cache/gen/ + .lyn-cache/overlay.json (keeps ui/ clean!)
-../bin/lyn compile .
+   ```bash
+   ../bin/lyn check
+   ```
 
-# 3. Build a single native standalone executable
-../bin/lyn build --out=./dist/app
-./dist/app
-```
+2. Generate Go code into `.lyn-cache/gen/` and `.lyn-cache/overlay.json` (this keeps `ui/` clean):
+
+   ```bash
+   ../bin/lyn compile .
+   ```
+
+3. Build a single native standalone executable and run it:
+
+   ```bash
+   ../bin/lyn build --out=./dist/app
+   ./dist/app
+   ```
 
 ---
 
@@ -776,7 +784,10 @@ func Ping(ctx context.Context) map[string]any {
 Test it:
 ```bash
 curl http://127.0.0.1:8080/api/v1/ping
-# {"ok":true,"service":"hello-lyn"}
+```
+
+```text
+{"ok":true,"service":"hello-lyn"}
 ```
 
 ---
@@ -1133,9 +1144,11 @@ err = edit.Save(ctx)
 Relations (`HasMany`, `BelongsTo`, ... loaded with `With`) are in [docs/db.md](docs/db.md). From the terminal:
 
 ```bash
-lyn migrate                                            # the migrations of your app, on its own database
-lyn make:crud Task --fields=title:string,done:boolean  # a page to edit a table, behind sign-in
+lyn migrate
+lyn make:crud Task --fields=title:string,done:boolean
 ```
+
+`lyn migrate` runs your app's migrations on its own database. `lyn make:crud` writes a page to edit a table, behind sign-in, and the table's migration: run `lyn migrate` again after it.
 
 Good to know:
 - A panic inside `Transaction` rolls the transaction back and re-panics; a transaction context only applies to the `Connection` that opened it.
@@ -1490,12 +1503,11 @@ Every split worker verifies the gateway's signed service token (audience = the w
 Inspect the deterministic cluster topology or run a local split cluster with hot reload:
 
 ```bash
-# Preview discovered //lyn:service groups, worker commands, and LYN_SPLIT_SERVICES
 lyn split:plan --replicas=2 --port=8080
-
-# Run gateway + 2 replicas per service locally with HMR
 lyn serve --split --replicas=2
 ```
+
+`lyn split:plan` shows the `//lyn:service` groups it found, the worker commands and `LYN_SPLIT_SERVICES`. `lyn serve --split` runs the gateway and 2 replicas of each service locally, with hot reload.
 
 Or register external services manually with multi-replica `URLs []string` and HMAC auth:
 
@@ -1556,10 +1568,12 @@ func QuickModal() lyn.Node {
 
 **Install ready-made UI Kit components via CLI:**
 ```bash
-lyn ui:list             # See DataTable, Pagination, Modal, CrudPanel, VirtualList (docs/ui-kit.md)
-lyn ui:add DataTable .  # Copies into ui/components/data_table.lyng
-lyn ui:add Modal .      # Copies into ui/components/modal.lyng
+lyn ui:list
+lyn ui:add DataTable .
+lyn ui:add Modal .
 ```
+
+`ui:list` shows the components ([docs/ui-kit.md](docs/ui-kit.md)). `ui:add` copies one into `ui/components/`, such as `data_table.lyng` or `modal.lyng`.
 
 ---
 
@@ -1668,15 +1682,19 @@ func TestAppFlows(t *testing.T) {
 
 **Run tests against compiled `.lyng` files:**
 ```bash
-lyn test -race ./...    # same as: lyn compile . && go test -overlay=.lyn-cache/overlay.json -race ./...
+lyn test -race ./...
 ```
+
+This is the same as `lyn compile . && go test -overlay=.lyn-cache/overlay.json -race ./...`.
 
 **Coverage, with `.lyng` files and lines:**
 ```bash
 lyn test -coverpkg=./... -coverprofile=cover.out ./...
-lyn cover -func=cover.out              # per function: ui/components/Cart.lyng:12:  AddItem  87.5%
+lyn cover -func=cover.out
 lyn cover -html=cover.out -o cover.html
 ```
+
+`-func` prints a line per function, such as `ui/components/Cart.lyng:12:  AddItem  87.5%`.
 
 `lyn test` passes any `go test` flag through. Plain `go test -cover -overlay=...` fails, because Go's cover tool does not read build overlays (it reports `open .../ui/x_lyn.go: no such file or directory`). `lyn test` adds `-toolexec="lyn toolexec"`, which hands the cover tool the generated files in `.lyn-cache/gen/`; add that flag yourself when you run `go test` directly. Use `lyn cover` rather than `go tool cover`: the profile names `.lyng` files with lines of the generated code, and `lyn cover` translates them back to `.lyng` lines.
 
