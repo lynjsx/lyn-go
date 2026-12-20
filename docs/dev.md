@@ -580,7 +580,7 @@ Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, 
 `lyn serve --no-hot` serves the app without watching files.
 
 **How do I debug code that runs in the browser?**
-Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools, find the `.lyng` file under **Sources** and click a line of an event handler to stop there, or put a `debugger` statement in it. In VS Code, use **Lyn: browser only** ([use case 7](#7-debug-in-vs-code)).
+Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools, find the `.lyng` file under **Sources** and click a line of an event handler to stop there, or put a `debugger` statement in it. The file there shows only the lines that run in the browser. The others are empty, because server code isn't sent to the page. In VS Code, use **Lyn: browser only** ([use case 7](#7-debug-in-vs-code)).
 
 **What happens when a page panics in production?**
 The visitor gets a plain 500 (`{"error":"Internal server error"}` or a short HTML message), without details. The server writes the panic and its stack to the log (`lyn: panic serving GET /path: ...`, through Go's `log` package, so on stderr unless you call `log.SetOutput`). Under `lyn serve` the panic page and Studio show the details instead.

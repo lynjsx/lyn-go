@@ -420,6 +420,20 @@ func BuildDebugJS(markedJS, compName string, unit *SourceUnit) string {
 		vlqLines = append(vlqLines, strings.Join(segs, ","))
 	}
 
+	// Only the lines that the browser code comes from: the rest of the file may be server code
+	for si, content := range sourcesContent {
+		if content == "" {
+			continue
+		}
+		used := map[int]bool{}
+		for _, m := range mappings {
+			if m.srcIdx == si {
+				used[m.srcLine] = true
+			}
+		}
+		sourcesContent[si] = onlyLines(content, used)
+	}
+
 	sm := map[string]any{
 		"version":        3,
 		"sources":        sources,
@@ -438,6 +452,18 @@ func BuildDebugJS(markedJS, compName string, unit *SourceUnit) string {
 	return strings.Join(cleanLines, "\n") +
 		"\n//# sourceURL=" + sourceURL +
 		"\n//# sourceMappingURL=data:application/json;charset=utf-8;base64," + smB64
+}
+
+// onlyLines empties every line of text (0-based) that isn't in keep. Line numbers stay right. Lines with nothing but
+// closing brackets stay too, so that what is left is easier to read.
+func onlyLines(text string, keep map[int]bool) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if !keep[i] && strings.Trim(line, " \t\r)]},;") != "" {
+			lines[i] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 const vlqChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
