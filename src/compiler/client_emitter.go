@@ -372,7 +372,12 @@ func (c *ClientCompileContext) EmitHandler(exprSrc string, baseOffset int) (stri
 			return fmt.Sprintf("(__s, __p, __e) => { __s.__call(%d); }", idx), nil
 		}
 		if body, ok := c.Comp.LocalHandlers[trimmed]; ok {
+			// Emit the handler at its own definition offset, not the onClick reference site, so source maps
+			// (and breakpoints) land on the lines where the handler is actually written.
 			exprSrc = body
+			if off, ok := c.Comp.LocalHandlerOff[trimmed]; ok {
+				baseOffset = off
+			}
 		}
 	}
 	node, err := ParseClientExpr(exprSrc, baseOffset)

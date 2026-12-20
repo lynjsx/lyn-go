@@ -470,8 +470,12 @@ Cause: the variable is a plain local (`label := "few"`), not state. Its value wa
 Fix: declare it with `lyn.State(...)`. Only state, and values derived from state, update the page.
 
 **`lyn check` says `state variable "n" can only be modified inside an event handler`.**
-Cause: the component body changes state (`n++` before `return`). The body runs on the server and again in the browser on every change, so it must not modify state.
+Cause: the component body assigns a `lyn.Context`, `lyn.Live` or `lyn.Call` variable. Its value comes from other components or from the server, so the body can't compute it.
 Fix: compute a new local instead (`shown := n + 1`), or move the change into a handler.
+
+**`lyn check` says `state variable "n" is computed in the component body and also changed in an event handler`.**
+Cause: both the body and a handler assign the same `lyn.State` variable. The body's statements run again on every change, so they would overwrite what the handler set.
+Fix: let the handler change one variable and compute another from it (`shown := lyn.State(0)`, then `shown = n + 1` in the body).
 
 **`lyn check` says `lyn.State() must be declared as a single assignment at the top level`.**
 Cause: `lyn.State` (or `lyn.Context`, `lyn.Live`, `lyn.LiveChannel`, `lyn.Call`) is inside an `if`, a loop or a helper function.
@@ -581,12 +585,15 @@ if page > 1 {
 }
 ```
 
+A `lyn.State` variable that the body assigns is one of these too. `label := lyn.State("none")` followed by the
+same `if` compiles to the same code: `lyn.State` only gives the starting value. Handlers can't change it.
+
 All derived locals of a component are computed together, once per state change (memoised), and every
 binding reads the result. Side-effect-free calls in those statements (logging, etc.) stay
 server-side. Restrictions, each reported at compile time (more in
 [What can't be followed](components.md#what-cant-be-followed)):
 
-- assigning a derived value from a handler (`d = 3`): make it a `lyn.State` instead;
+- assigning a derived value from a handler (`d = 3`): make it a `lyn.State` that only handlers assign;
 - a **parameter** reassigned depending on state (`if big { size = 2 }`): copy it into a new local;
 - a `lyn.Node` value (e.g. `children`) can't be re-rendered by the browser: keep it outside reactive
   markup and toggle visibility (`hidden={!open}`) instead.
