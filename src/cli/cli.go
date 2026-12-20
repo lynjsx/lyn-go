@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,7 +110,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		if ok && !strings.Contains(req, "\nreplace ") {
 			// A downloaded lyn-go needs its checksums in go.sum before the app can build.
 			if err := goModTidy(dir); err != nil {
-				fmt.Fprintf(stderr, "Warning: go mod tidy failed (%v); run it yourself before lyn serve.\n", err)
+				fmt.Fprintf(stderr, "Warning: go mod tidy failed (%v); run it yourself before you start the app.\n", err)
 				tidyFailed = true
 			}
 		}
@@ -120,7 +121,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		} else if tidyFailed {
 			fmt.Fprintln(stdout, "  go mod tidy")
 		}
-		fmt.Fprintln(stdout, "  lyn serve")
+		if runtime.GOOS == "windows" {
+			fmt.Fprintln(stdout, `  .\dev`)
+		} else {
+			fmt.Fprintln(stdout, "  ./dev")
+		}
 		return 0
 
 	case "check":

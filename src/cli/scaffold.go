@@ -73,7 +73,9 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 		goMod += "\n" + req
 	}
 	files := map[string]string{
-		"go.mod": goMod,
+		"dev":     devScript,
+		"dev.cmd": strings.ReplaceAll(devScriptWindows, "\n", "\r\n"), // cmd.exe needs CRLF to find labels reliably
+		"go.mod":  goMod,
 		"lyn.json": `{
   "sources": {
     "ui": ""
@@ -190,7 +192,7 @@ func NotFound() lyn.Node {
 			return err
 		}
 	}
-	return nil
+	return os.Chmod(filepath.Join(abs, "dev"), 0o755)
 }
 
 // ScaffoldComponent generates a new `.lyng` component file. namePath is `Name` or

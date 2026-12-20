@@ -139,7 +139,7 @@ func TestNewRunsGoModTidyForDownloadedLynGo(t *testing.T) {
 	// Offline: lyn new still succeeds and tells the user what to run.
 	tidyErr = errors.New("exit status 1: dial tcp: no such host")
 	out, errOut := run()
-	if !strings.Contains(out, "  go mod tidy\n  lyn serve") || !strings.Contains(errOut, "go mod tidy failed") {
+	if !strings.Contains(out, "  go mod tidy\n  ./dev") || !strings.Contains(errOut, "go mod tidy failed") {
 		t.Fatalf("offline: output %q, stderr %q", out, errOut)
 	}
 
