@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
@@ -29,6 +31,7 @@ import (
 
 // ServeOptions configures the native Go live-reloading development server (`lyn serve`).
 type ServeOptions struct {
+	Reuse    bool   // When this project's dev server already has the port, return instead of failing
 	Target   string // Directory or single .lyn file
 	Host     string
 	Port     int
@@ -144,6 +147,25 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		}
 	}
 
+	// Take the port before building: a second server must not announce itself, or clean up the binaries of the
+	// one that is running, only to find the port taken.
+	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
+	if opts.Listener == nil {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				return err
+			}
+			if opts.Reuse && servesProject(addr, projDir) {
+				log.Printf("Lyn dev server already running at http://%s", addr)
+				return nil
+			}
+			return fmt.Errorf("%s is already in use by another server: stop it, or choose another port with --port", addr)
+		}
+		opts.Listener = ln
+	}
+	defer opts.Listener.Close()
+
 	codeHash, _ := FingerprintFiles(projDir, []string{".lyng", ".go"})
 	cssHash, _ := FingerprintFiles(projDir, []string{".css"})
 
@@ -172,7 +194,6 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		go ds.watchLoop(ctx, codeHash, cssHash)
 	}
 
-	addr := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
 	srv := lyn.HardenServer(&http.Server{Addr: addr, Handler: ds})
 
 	go func() {
@@ -182,15 +203,32 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 
 	log.Printf("Lyn dev server running at http://%s (Studio: http://%s/_lyn/studio)", addr, addr)
 	log.Printf("Lyn Admin UI:  http://%s/_lyn/admin", addr)
-	if opts.Listener != nil {
-		err = srv.Serve(opts.Listener)
-	} else {
-		err = srv.ListenAndServe()
-	}
-	if err != nil && err != http.ErrServerClosed {
+	if err = srv.Serve(opts.Listener); err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
+}
+
+// projectHeader tells `lyn serve --reuse` which project a running dev server serves.
+const projectHeader = "X-Lyn-Project"
+
+func projectID(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	sum := sha256.Sum256([]byte(dir))
+	return hex.EncodeToString(sum[:8])
+}
+
+// servesProject reports whether the server at addr is the dev server of the project in dir.
+func servesProject(addr, dir string) bool {
+	client := &http.Client{Timeout: 3 * time.Second}
+	res, err := client.Get("http://" + addr + "/_lyn/hmr")
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	return res.Header.Get(projectHeader) == projectID(dir)
 }
 
 func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +239,7 @@ func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Lyn HMR is only available to the local developer", http.StatusForbidden)
 			return
 		}
+		w.Header().Set(projectHeader, projectID(ds.projectDir))
 		ds.hub.ServeHTTP(w, r)
 		return
 	}

@@ -55,6 +55,7 @@ h1{margin:8px 0 4px;font-size:20px;color:#fff}
 .loc{color:#ffa198;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
 .card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:16px 18px;margin-bottom:16px}
 .card h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:#8b949e}
+.card h2 .path{text-transform:none;letter-spacing:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#adbac7}
 pre{margin:0;overflow:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
 .code-line{display:flex;padding:0 8px}
 .code-line.hit{background:rgba(248,81,73,.22);border-left:3px solid #f85149}
@@ -157,7 +158,7 @@ func renderSourceSnippet(rootDir, file string, targetLine int) string {
 	start := max(1, targetLine-8)
 	end := min(len(lines), targetLine+8)
 	var buf strings.Builder
-	buf.WriteString(`<div class="card"><h2>Source (` + html.EscapeString(file) + `)</h2><pre>`)
+	buf.WriteString(`<div class="card"><h2>Source (<span class="path">` + html.EscapeString(file) + `</span>)</h2><pre>`)
 	for ln := start; ln <= end; ln++ {
 		cls := "code-line"
 		if ln == targetLine {

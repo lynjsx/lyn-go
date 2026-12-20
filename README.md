@@ -122,12 +122,13 @@ cd my-app
 | Command | Description |
 |---|---|
 | `lyn new <dir>` | Scaffold a new Lyn-Go application (`--minimal`, `--api`, `--saas`; never overwrites existing files without `--force`) |
-| `lyn serve [target]` | Start live HMR dev server + Lyn Studio (`/_lyn/studio`) & Admin Console (`/_lyn/admin`) (`--host`, `--port`, `--no-hot`, `--split`, `--replicas=N`, `--service=name`) |
+| `lyn serve [target]` | Start live HMR dev server + Lyn Studio (`/_lyn/studio`) & Admin Console (`/_lyn/admin`) (`--host`, `--port`, `--no-hot`, `--reuse`, `--split`, `--replicas=N`, `--service=name`) |
 | `lyn split:plan [target]` | Inspect discovered `//lyn:service` groups and print worker commands + `LYN_SPLIT_SERVICES` (`--replicas=N`, `--port=P`, `--json`) |
 | `lyn lsp` | Start built-in **LSP 3.17** JSON-RPC 2.0 language server over stdio |
 | `lyn check [target]` | Run cross-file compiler & route diagnostics (`--format=text\|github\|json`) |
 | `lyn list [target]` | List pages, JSON endpoints, components, and server RPC functions (`--json`) |
 | `lyn compile <file\|dir>` | Compile `.lyng` to Go & JS (`--out-go`, `--out-js`) |
+| `lyn debug [target] [-- dlv args]` | Run the app in the Delve debugger, with breakpoints on `.lyng` lines (see [docs/dev.md](docs/dev.md#3-step-through-a-server-function-with-delve)) |
 | `lyn build [target]` | Compile all `.lyng` files and produce a single native Go binary (`--out`) |
 | `lyn queue:status` / `queue:failed` / `queue:retry` / `queue:work` | Inspect queue stats & dead-lettered jobs, retry failed jobs (`--all\|<id>`), or run background worker(s) (`--queue=a,b`, `--concurrency=N`, `--stop-when-empty`), in your app's own binary |
 | `lyn schedule:list` / `schedule:run` / `schedule:work` | List registered cron tasks (`--json`), run due tasks once, or start the foreground scheduler loop, in your app's own binary |

@@ -58,6 +58,7 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 	dirs := []string{
 		filepath.Join(abs, "public"),
 		filepath.Join(abs, "ui", "pages"),
+		filepath.Join(abs, ".vscode"),
 	}
 	if preset == "saas" || preset == "default" {
 		dirs = append(dirs, filepath.Join(abs, "database", "migrations"))
@@ -169,6 +170,127 @@ func NotFound() lyn.Node {
 			<p>There is no page at {lyn.PagePath()}. <a href="/">Go home</a></p>
 		</section>
 	)
+}
+`,
+		".vscode/launch.json": `{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: full stack (server + browser)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}",
+      "cwd": "${workspaceFolder}",
+      "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
+      "env": {
+        "LYN_ADDR": "127.0.0.1:8090",
+        "LYN_HOT": "1"
+      },
+      "preLaunchTask": "lyn compile",
+      "serverReadyAction": {
+        "pattern": "Lyn listening on (https?://\\S+)",
+        "action": "startDebugging",
+        "name": "Lyn: browser for full stack"
+      }
+    },
+    {
+      "name": "Lyn: server only",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}",
+      "cwd": "${workspaceFolder}",
+      "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
+      "env": {
+        "LYN_ADDR": "127.0.0.1:8090",
+        "LYN_HOT": "1"
+      },
+      "preLaunchTask": "lyn compile"
+    },
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8080",
+      "webRoot": "${workspaceFolder}",
+      "sourceMapPathOverrides": {
+        "file://*": "${workspaceFolder}/*"
+      },
+      "preLaunchTask": "lyn serve",
+      "skipFiles": [
+        "**/_lyn/**"
+      ]
+    },
+    {
+      "name": "Lyn: browser for full stack",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8090",
+      "webRoot": "${workspaceFolder}",
+      "sourceMapPathOverrides": {
+        "file://*": "${workspaceFolder}/*"
+      },
+      "presentation": {
+        "hidden": true
+      },
+      "skipFiles": [
+        "**/_lyn/**"
+      ]
+    }
+  ]
+}
+`,
+		".vscode/tasks.json": `{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lyn compile",
+      "type": "shell",
+      "command": "lyn compile .",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:HOME}/go/bin:${env:PATH}"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "clear": true
+      }
+    },
+    {
+      "label": "lyn serve",
+      "type": "shell",
+      "command": "lyn serve --reuse",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:HOME}/go/bin:${env:PATH}"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": {
+          "regexp": "^(__lyn_none__)(\\d+)(.*)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "Lyn dev server (already )?running at"
+        }
+      }
+    }
+  ]
+}
+`,
+		".vscode/settings.json": `{
+  "debug.allowBreakpointsEverywhere": true
 }
 `,
 	}

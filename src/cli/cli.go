@@ -278,6 +278,57 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Built single binary: %s (%d .lyng file(s))\n", outBin, len(res.Compiled))
 		return 0
 
+	case "debug":
+		// Compile the project and launch Delve with the generated-code overlay, so breakpoints can be set
+		// directly on .lyng lines (the generated Go carries //line directives back to the source).
+		target := "."
+		var dlvArgs []string
+		for i := 0; i < len(rest); i++ {
+			if rest[i] == "--" {
+				dlvArgs = append(dlvArgs, rest[i+1:]...)
+				break
+			} else if strings.HasPrefix(rest[i], "-") {
+				dlvArgs = append(dlvArgs, rest[i])
+			} else {
+				target = rest[i]
+			}
+		}
+		dlvPath, derr := exec.LookPath("dlv")
+		if derr != nil {
+			fmt.Fprintln(stderr, "Delve (the Go debugger) is not installed. Install it with:\n    go install github.com/go-delve/delve/cmd/dlv@latest")
+			return 1
+		}
+		res, err := safeCompileProject(target, true)
+		if res != nil && len(res.Errors) > 0 {
+			return PrintCheck(stderr, res, "text")
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		absDir, _ := filepath.Abs(target)
+		dbgArgs := []string{"debug"}
+		if res.OverlayPath != "" {
+			dbgArgs = append(dbgArgs, "--build-flags=-overlay="+res.OverlayPath)
+		}
+		dbgArgs = append(dbgArgs, dlvArgs...)
+		dbgArgs = append(dbgArgs, ".")
+		fmt.Fprintf(stdout, "Launching Delve on the server render. Set breakpoints on .lyng lines, e.g.:\n    (dlv) break ui/pages/index.lyng:11\n    (dlv) continue\nthen open the page in the browser to hit them.\n\n")
+		c := exec.Command(dlvPath, dbgArgs...)
+		c.Dir = absDir
+		c.Stdin = os.Stdin
+		c.Stdout = stdout
+		c.Stderr = stderr
+		if err := c.Run(); err != nil {
+			// Delve returns non-zero when the session ends via `quit` with the program running; only report
+			// a genuine launch failure.
+			if _, isExit := err.(*exec.ExitError); !isExit {
+				fmt.Fprintf(stderr, "could not launch dlv: %v\n", err)
+				return 1
+			}
+		}
+		return 0
+
 	case "serve":
 		opts := dev.ServeOptions{Target: ".", Host: "127.0.0.1", Port: 8080, Hot: true}
 		for i := 0; i < len(rest); i++ {
@@ -302,6 +353,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				i = next
 			} else if rest[i] == "--no-hot" {
 				opts.Hot = false
+			} else if rest[i] == "--reuse" {
+				opts.Reuse = true
 			} else if rest[i] == "--split" {
 				opts.Split = true
 			} else if !strings.HasPrefix(rest[i], "-") {
@@ -572,7 +625,7 @@ Usage:
   lyn version                                 Print the Lyn-Go version (also --version, -v)
   lyn new <dir> [--minimal|--api|--saas] [--force]
                                               Scaffold a new Lyn-Go project (never overwrites without --force)
-  lyn serve [target] [--host=] [--port=] [--split] [--replicas=N] [--service=name]
+  lyn serve [target] [--host=] [--port=] [--reuse] [--split] [--replicas=N] [--service=name]
                                               Dev server with live HMR, split cluster & Lyn Studio (/_lyn/studio)
   lyn split:plan [target] [--replicas=N] [--port=P] [--json]
                                               Show discovered //lyn:service workers & LYN_SPLIT_SERVICES plan
@@ -581,6 +634,7 @@ Usage:
   lyn list [target] [--json]                  List pages, JSON endpoints, components, and RPCs
   lyn compile <file.lyng|dir> [--out-go=] [--out-js=] Compile .lyng source to Go + JS
   lyn build [target] [--out=<bin>]            Compile .lyng files and build a single Go binary
+  lyn debug [target] [-- dlv args]            Debug the server render in Delve, breakpoints set on .lyng lines
   lyn test [go test flags] [packages]         Compile, then go test with the overlay (-cover and -coverprofile work)
   lyn cover -func=<profile> | -html=<profile> [-o file.html]
                                               Coverage report by function or as HTML, with .lyng files and lines
