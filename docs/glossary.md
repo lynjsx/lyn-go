@@ -50,7 +50,7 @@ See [queue.md](queue.md).
 
 ### Derived value
 
-A value computed from state, such as `total := price * qty`. When the state changes, the derived value is recomputed automatically in the browser. You never assign to it yourself.
+A value computed from state, such as `total := price * qty`. When the state changes, the derived value is recomputed automatically in the browser. Event handlers never assign to it. A `lyn.State` variable that the component body assigns is a derived value too.
 
 See USERGUIDE §3.4.
 

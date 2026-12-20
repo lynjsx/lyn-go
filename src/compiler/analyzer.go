@@ -114,42 +114,43 @@ type flowReturn struct {
 
 // ComponentInfo holds the analyzed structure of a single `.lyn` component function.
 type ComponentInfo struct {
-	Name           string
-	FQN            string
-	File           string
-	Package        string
-	PkgImport      string
-	Unit           *SourceUnit
-	Offset         int
-	DeclStart      int
-	DeclEnd        int
-	BodyStart      int
-	BodyEnd        int
-	Params         []ParamInfo
-	HasChildren    bool
-	Directives     Directives
-	States         []*StateVar
-	StateMap       map[string]*StateVar
-	Contexts       map[string]string // varName -> contextKey
-	Lives          map[string]bool   // varName -> true for lyn.Live / lyn.LiveChannel
-	Calls          []*CallDecl
-	CallTriggers   map[string]int // trigger varName -> index in Calls
-	PageEffects    []PageEffect
-	Derived        map[string]string // varName -> expr source
-	DerivedOrder   []string
-	Dependents     map[string]bool
-	LocalHandlers  map[string]string     // varName -> func literal source
-	LocalFuncs     map[string]*localFunc // the same functions, for the code that calls them while rendering
-	pointers       map[string]string     // p -> x for `p := &x`
-	Locals         map[string]bool       // non-state local vars & params
-	LocalMapZero   map[string]string     // map value zero JS for local/param vars
-	LocalDecls     map[string]*LocalDecl
-	ReactiveParams map[string]int  // params reassigned depending on state -> offset (not usable in browser code)
-	ReactiveNames  map[string]bool // every name the browser computes from state: Derived and those of inner blocks
-	BodyStmts      []ast.Stmt      // the top-level statements of the body, without the lyn.State, lyn.Live and lyn.Call ones
-	Returns        []*flowReturn   // the returns of the body (not of its func literals), in source order
-	RootReactive   bool            // state decides what it returns: the browser renders its root as one block
-	FuncDecl       *ast.FuncDecl
+	Name            string
+	FQN             string
+	File            string
+	Package         string
+	PkgImport       string
+	Unit            *SourceUnit
+	Offset          int
+	DeclStart       int
+	DeclEnd         int
+	BodyStart       int
+	BodyEnd         int
+	Params          []ParamInfo
+	HasChildren     bool
+	Directives      Directives
+	States          []*StateVar
+	StateMap        map[string]*StateVar
+	Contexts        map[string]string // varName -> contextKey
+	Lives           map[string]bool   // varName -> true for lyn.Live / lyn.LiveChannel
+	Calls           []*CallDecl
+	CallTriggers    map[string]int // trigger varName -> index in Calls
+	PageEffects     []PageEffect
+	Derived         map[string]string // varName -> expr source
+	DerivedOrder    []string
+	Dependents      map[string]bool
+	LocalHandlers   map[string]string     // varName -> func literal source
+	LocalHandlerOff map[string]int        // varName -> offset of that literal, for source maps
+	LocalFuncs      map[string]*localFunc // the same functions, for the code that calls them while rendering
+	pointers        map[string]string     // p -> x for `p := &x`
+	Locals          map[string]bool       // non-state local vars & params
+	LocalMapZero    map[string]string     // map value zero JS for local/param vars
+	LocalDecls      map[string]*LocalDecl
+	ReactiveParams  map[string]int  // params reassigned depending on state -> offset (not usable in browser code)
+	ReactiveNames   map[string]bool // every name the browser computes from state: Derived and those of inner blocks
+	BodyStmts       []ast.Stmt      // the top-level statements of the body, without the lyn.State, lyn.Live and lyn.Call ones
+	Returns         []*flowReturn   // the returns of the body (not of its func literals), in source order
+	RootReactive    bool            // state decides what it returns: the browser renders its root as one block
+	FuncDecl        *ast.FuncDecl
 }
 
 // LocalDecl records how a top-level local of a component body is first declared (for static typing).
@@ -313,28 +314,29 @@ func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
 				}
 			}
 			comp := &ComponentInfo{
-				Name:          fd.Name.Name,
-				FQN:           fqn,
-				File:          file,
-				Package:       u.Package,
-				PkgImport:     pkgImport,
-				Unit:          u,
-				Offset:        fnOffset,
-				DeclStart:     fset.Position(fd.Pos()).Offset,
-				DeclEnd:       fset.Position(fd.End()).Offset,
-				Params:        params,
-				Directives:    dirs,
-				StateMap:      make(map[string]*StateVar),
-				Contexts:      make(map[string]string),
-				Lives:         make(map[string]bool),
-				CallTriggers:  make(map[string]int),
-				Derived:       make(map[string]string),
-				Dependents:    make(map[string]bool),
-				LocalHandlers: make(map[string]string),
-				Locals:        make(map[string]bool),
-				LocalMapZero:  make(map[string]string),
-				LocalDecls:    make(map[string]*LocalDecl),
-				FuncDecl:      fd,
+				Name:            fd.Name.Name,
+				FQN:             fqn,
+				File:            file,
+				Package:         u.Package,
+				PkgImport:       pkgImport,
+				Unit:            u,
+				Offset:          fnOffset,
+				DeclStart:       fset.Position(fd.Pos()).Offset,
+				DeclEnd:         fset.Position(fd.End()).Offset,
+				Params:          params,
+				Directives:      dirs,
+				StateMap:        make(map[string]*StateVar),
+				Contexts:        make(map[string]string),
+				Lives:           make(map[string]bool),
+				CallTriggers:    make(map[string]int),
+				Derived:         make(map[string]string),
+				Dependents:      make(map[string]bool),
+				LocalHandlers:   make(map[string]string),
+				LocalHandlerOff: make(map[string]int),
+				Locals:          make(map[string]bool),
+				LocalMapZero:    make(map[string]string),
+				LocalDecls:      make(map[string]*LocalDecl),
+				FuncDecl:        fd,
 			}
 			if fd.Body != nil {
 				comp.BodyStart = fset.Position(fd.Body.Lbrace).Offset
@@ -429,6 +431,7 @@ func extractStructFieldsFromAST(astFile *ast.File) StructFieldMap {
 
 // analyzeComponent requires comp.FuncDecl.Body: parseUnit rejects body-less functions first.
 func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
+	u.computedStates(comp)
 	goSrc := u.Extracted.GoSource
 	fset := u.Fset
 
@@ -556,6 +559,7 @@ func (u *SourceUnit) analyzeComponent(comp *ComponentInfo) {
 							handlerDecls[id] = true
 						}
 						comp.LocalHandlers[id.Name] = sliceNode(goSrc, fset, fl)
+						comp.LocalHandlerOff[id.Name] = fset.Position(fl.Pos()).Offset
 						continue
 					}
 					if z := inferMapZeroFromExpr(rhs, goSrc, fset); z != "" {
@@ -874,6 +878,122 @@ func localHandlerReassignError(file, src string, offset int, name string) *Compi
 	return NewError(file, src, offset,
 		fmt.Sprintf("local handler %q can't be reassigned: the browser always runs the func literal it was declared with", name),
 		fmt.Sprintf("Choose inside one handler instead, e.g. `%s := func() { if cond { other() } else { ... } }`.", name))
+}
+
+// computedStates turns `x := lyn.State(init)` into `x := init` when the component body assigns x: such a variable is
+// computed, so it is an ordinary local from here on, which the browser recomputes if it depends on state. One that a
+// handler changes too is an error: the next state change would overwrite what the handler set.
+func (u *SourceUnit) computedStates(comp *ComponentInfo) {
+	fset := u.Fset
+	body := comp.FuncDecl.Body
+	declared := map[string]int{} // a second lyn.State for the same name is reported as a duplicate
+	for _, stmt := range body.List {
+		if as, ok := stmt.(*ast.AssignStmt); ok && len(as.Lhs) == 1 && len(as.Rhs) == 1 {
+			id, isIdent := as.Lhs[0].(*ast.Ident)
+			call, isCall := as.Rhs[0].(*ast.CallExpr)
+			if !isIdent || !isCall {
+				continue
+			}
+			if kind, _, _, _, _ := matchStateContextOrLiveCall(call, u.Extracted.GoSource, fset); kind != "" {
+				declared[id.Name]++
+			}
+		}
+	}
+	for _, stmt := range body.List {
+		decl, ok := stmt.(*ast.AssignStmt)
+		if !ok || decl.Tok != token.DEFINE || len(decl.Lhs) != 1 || len(decl.Rhs) != 1 {
+			continue
+		}
+		id, ok := decl.Lhs[0].(*ast.Ident)
+		call, isCall := decl.Rhs[0].(*ast.CallExpr)
+		if !ok || !isCall || id.Obj == nil || id.Obj.Decl != decl || declared[id.Name] > 1 {
+			continue
+		}
+		goSrc := u.Extracted.GoSource
+		kind, _, _, _, init := matchStateContextOrLiveCall(call, goSrc, fset)
+		if kind != "State" {
+			continue
+		}
+		assigned, changed := assignedWhere(body, id)
+		if assigned == nil {
+			continue
+		}
+		if changed || u.markupAssigns(body, id.Name) {
+			u.Errors = append(u.Errors, NewError(u.File, goSrc, fset.Position(assigned.Pos()).Offset,
+				fmt.Sprintf("state variable %q is computed in the component body and also changed in an event handler", id.Name),
+				"Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it."))
+			continue
+		}
+		// Blank what surrounds init, keeping every offset. lyn.State[T](init) becomes the conversion (T)(init).
+		off := func(p token.Pos) int { return fset.Position(p).Offset }
+		out := []byte(goSrc)
+		blank := func(from, to int) {
+			for i := from; i < to; i++ {
+				if out[i] != '\n' {
+					out[i] = ' '
+				}
+			}
+		}
+		if fn, typed := call.Fun.(*ast.IndexExpr); typed {
+			blank(off(call.Pos()), off(fn.Lbrack))
+			out[off(fn.Lbrack)], out[off(fn.Rbrack)] = '(', ')'
+			call.Fun = &ast.ParenExpr{Lparen: fn.Lbrack, X: fn.Index, Rparen: fn.Rbrack}
+		} else {
+			blank(off(call.Pos()), off(init.Pos()))
+			blank(off(init.End()), off(call.End()))
+			decl.Rhs[0] = init
+		}
+		u.Extracted.GoSource = string(out)
+	}
+}
+
+// assignedWhere returns the first statement of the body that gives the variable declared by decl a new value, and
+// whether a func literal in it changes the variable.
+func assignedWhere(body *ast.BlockStmt, decl *ast.Ident) (assigned ast.Stmt, inFunc bool) {
+	var walk func(root ast.Node, nested bool)
+	walk = func(root ast.Node, nested bool) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			var targets []ast.Expr
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				if !nested {
+					walk(x.Body, true)
+					return false
+				}
+			case *ast.AssignStmt:
+				targets = x.Lhs
+			case *ast.IncDecStmt:
+				targets = []ast.Expr{x.X}
+			}
+			for _, t := range targets {
+				id := rootIdent(t)
+				if id == nil || id == decl || id.Obj != decl.Obj {
+					continue
+				}
+				if nested {
+					inFunc = true
+				} else if t == ast.Expr(id) && assigned == nil {
+					assigned = n.(ast.Stmt)
+				}
+			}
+			return true
+		})
+	}
+	walk(body, false)
+	return assigned, inFunc
+}
+
+// markupAssigns reports whether a handler written in the markup changes name.
+func (u *SourceUnit) markupAssigns(body *ast.BlockStmt, name string) bool {
+	re := regexp.MustCompile(`(?:^|[^\w.])` + regexp.QuoteMeta(name) + `(?:[.\[][^=;\n]*)?\s*(?:\+\+|--|[-+*/%&|^]?=[^=])`)
+	for _, el := range componentTrees(body, u.Extracted.Trees) {
+		for _, a := range el.Attrs {
+			if a.Kind == JsxAttrExpr && strings.HasPrefix(a.Name, "on") && re.MatchString(a.Value) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkStateMutations reports state variables or call triggers assigned outside event handlers.

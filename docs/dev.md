@@ -54,12 +54,10 @@ ui/pages/hello.lyng:10: cannot use 42 (untyped int constant) as string value in 
 
 The browser shows the same message on a red "Go Build Error" page or overlay. Read it as: file `ui/pages/hello.lyng`, line 10, the problem (`42` is a number, the function returns a `string`). Undo the change and save: the page updates by itself, and the terminal prints `hot reloaded`. Until you fix an error, every page shows it instead of your app.
 
-**Step 5. Stop at a line with a debugger.** Install Delve once with `go install github.com/go-delve/delve/cmd/dlv@latest`. Stop `lyn serve` (Ctrl+C), then build a debug binary and start it under Delve:
+**Step 5. Stop at a line with a debugger.** Install Delve once with `go install github.com/go-delve/delve/cmd/dlv@latest`. Stop `lyn serve` (Ctrl+C), then start your app under Delve:
 
 ```bash
-lyn compile .
-go build -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/app-debug .
-dlv exec /tmp/app-debug
+lyn debug
 ```
 
 ```text
@@ -67,7 +65,7 @@ dlv exec /tmp/app-debug
 (dlv) continue
 ```
 
-Open `http://127.0.0.1:8080/hello/Ada`. Delve stops at line 10 of `hello.lyng`. Type `print name` to see `"Ada"`, then `continue` to let the request finish, and `exit` to quit. [Use case 3](#3-step-through-a-server-function-with-delve) explains each part.
+Open `http://127.0.0.1:8080/hello/Ada`. Delve stops at line 10 of `hello.lyng`. Type `print name` to see `"Ada"`, then `continue` to let the request finish, and `exit` to quit. [Use case 3](#3-step-through-a-server-function-with-delve) explains each part. Prefer clicking in the margin? See [Debug in VS Code](#7-debug-in-vs-code).
 
 ## How `lyn serve` works
 
@@ -159,6 +157,14 @@ lyn compile . && go vet -overlay=.lyn-cache/overlay.json ./...   # adds Go type 
 
 Use this when a server function returns a wrong value and print statements are not enough. You pause at a line, look at the variables, and run one line at a time.
 
+`lyn debug` does it in one step: it compiles the project and starts Delve with the overlay. `LYN_ADDR` picks the port (the default is 127.0.0.1:8080), and options after `--` go to Delve.
+
+```bash
+LYN_ADDR=127.0.0.1:8090 lyn debug
+```
+
+To keep the debug binary, or to choose the build flags, do the same by hand:
+
 ```bash
 # 1. Generate the Go code and the overlay.
 lyn compile .
@@ -214,7 +220,7 @@ count = 3
 | `stack` (`bt`) | Show the call stack. |
 | `exit` | Quit (this also stops your app). |
 
-Add `LYN_HOT=1` before `dlv exec` if you also want Studio and the detailed panic page in the debug binary.
+Add `LYN_HOT=1` before `lyn debug` or `dlv exec` if you also want Studio and the detailed panic page in the debug binary.
 
 ### 4. Debug a failing test with Delve
 
@@ -310,56 +316,203 @@ curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/profiler
 
 ### 7. Debug in VS Code
 
-Use this if you prefer clicking in the margin to typing Delve commands. With the Go extension installed, add two files.
+Use this if you prefer clicking in the margin to typing Delve commands. You need the Go extension and Delve (`go install github.com/go-delve/delve/cmd/dlv@latest`) for server code, and Chrome for browser code.
 
-`.vscode/tasks.json` runs `lyn compile .` before each debug session, so the overlay is fresh:
+`lyn new` writes the configuration to `.vscode/`. Click left of a line number in a `.lyng` file to set a breakpoint, open **Run and Debug**, choose an option and press F5:
+
+| Option | Stops in | Port | Starts |
+|---|---|---|---|
+| **Lyn: full stack (server + browser)** | both | 8090 | your app under Delve, then Chrome |
+| **Lyn: server only** | Go code: the page's first render, server functions | 8090 | your app under Delve; open the page yourself |
+| **Lyn: browser only** | event handlers and what they update | 8080 | `lyn serve` (or the one that already runs), then Chrome |
+
+Which side a line runs on:
+
+```go
+func Index() lyn.Node {
+	count := lyn.State(0)
+	level := lyn.State("low")
+	add := func() {
+		count = count + 1 // browser only, on a click
+	}
+	if count > 2 { // server for the first render, browser after each click
+		level = "high"
+	}
+	return <button onClick={add}>{count} ({level})</button>
+}
+```
+
+VS Code keeps one set of breakpoints per file. With full stack, a breakpoint on the `if` can therefore stop twice: once on the server and later in the browser. Choose **server only** or **browser only** to see one side. The **Variables** panel tells you where you are: the server has `__lyn`, the browser has `__s` (the state) and `__p` (the props).
+
+`lyn serve` keeps running after you stop **browser only**, so the next start is quick. Close its terminal to stop it.
+
+For a project that has no `.vscode/` yet, add these three files.
+
+`.vscode/settings.json` (VS Code otherwise refuses breakpoints in `.lyng` files):
+
+```json
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+```
+
+`.vscode/tasks.json`:
 
 ```json
 {
   "version": "2.0.0",
   "tasks": [
-    { "label": "lyn compile", "type": "shell", "command": "lyn compile ." }
+    {
+      "label": "lyn compile",
+      "type": "shell",
+      "command": "lyn compile .",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:HOME}/go/bin:${env:PATH}"
+        }
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "clear": true
+      }
+    },
+    {
+      "label": "lyn serve",
+      "type": "shell",
+      "command": "lyn serve --reuse",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${env:HOME}/go/bin:${env:PATH}"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": {
+          "regexp": "^(__lyn_none__)(\\d+)(.*)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "Lyn dev server (already )?running at"
+        }
+      }
+    }
   ]
 }
 ```
 
-`.vscode/launch.json`:
+`.vscode/launch.json` (the last entry is hidden; full stack starts it):
 
 ```json
 {
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Debug app",
+      "name": "Lyn: full stack (server + browser)",
       "type": "go",
       "request": "launch",
       "mode": "debug",
       "program": "${workspaceFolder}",
+      "cwd": "${workspaceFolder}",
       "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
-      "env": { "LYN_ADDR": "127.0.0.1:8090", "LYN_HOT": "1" },
+      "env": {
+        "LYN_ADDR": "127.0.0.1:8090",
+        "LYN_HOT": "1"
+      },
+      "preLaunchTask": "lyn compile",
+      "serverReadyAction": {
+        "pattern": "Lyn listening on (https?://\\S+)",
+        "action": "startDebugging",
+        "name": "Lyn: browser for full stack"
+      }
+    },
+    {
+      "name": "Lyn: server only",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}",
+      "cwd": "${workspaceFolder}",
+      "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
+      "env": {
+        "LYN_ADDR": "127.0.0.1:8090",
+        "LYN_HOT": "1"
+      },
       "preLaunchTask": "lyn compile"
     },
     {
-      "name": "Debug ui/pages tests",
-      "type": "go",
+      "name": "Lyn: browser only",
+      "type": "chrome",
       "request": "launch",
-      "mode": "test",
-      "program": "${workspaceFolder}/ui/pages",
-      "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
-      "preLaunchTask": "lyn compile"
+      "url": "http://127.0.0.1:8080",
+      "webRoot": "${workspaceFolder}",
+      "sourceMapPathOverrides": {
+        "file://*": "${workspaceFolder}/*"
+      },
+      "preLaunchTask": "lyn serve",
+      "skipFiles": [
+        "**/_lyn/**"
+      ]
+    },
+    {
+      "name": "Lyn: browser for full stack",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8090",
+      "webRoot": "${workspaceFolder}",
+      "sourceMapPathOverrides": {
+        "file://*": "${workspaceFolder}/*"
+      },
+      "presentation": {
+        "hidden": true
+      },
+      "skipFiles": [
+        "**/_lyn/**"
+      ]
     }
   ]
 }
 ```
 
-VS Code only lets you click a breakpoint into a `.lyng` file when the setting `"debug.allowBreakpointsEverywhere": true` is on.
+To debug tests too, add this to `configurations`:
+
+```json
+{
+  "name": "Debug ui/pages tests",
+  "type": "go",
+  "request": "launch",
+  "mode": "test",
+  "program": "${workspaceFolder}/ui/pages",
+  "buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json",
+  "preLaunchTask": "lyn compile"
+}
+```
 
 ## Common mistakes
 
 **The port is taken.**
-- Symptom: `Error: listen tcp 127.0.0.1:8080: bind: address already in use`.
-- Cause: another program (often another `lyn serve`) uses port 8080.
-- Fix: stop the other program, or run `lyn serve --port=3000`.
+- Symptom: `Error: 127.0.0.1:8080 is already in use by another server: stop it, or choose another port with --port`.
+- Cause: another program (often another `lyn serve`, or an app left over from a debug session) uses port 8080. On macOS and Linux, `lsof -nP -iTCP:8080 -sTCP:LISTEN` shows which one.
+- Fix: stop the other program, or run `lyn serve --port=3000`. If it may be this project's own dev server, `lyn serve --reuse` accepts that.
+
+**The browser doesn't show `.lyng` files, or a breakpoint in a handler never stops.**
+- Cause: the page comes from an app that isn't in dev mode, so it has no source maps: a binary from `lyn build`, or one started without `LYN_HOT=1`.
+- Fix: check what runs on the port (see above), and use `lyn serve` or set `LYN_HOT=1`.
+
+**VS Code and the browser's DevTools both stop.**
+- Cause: both are attached to the same page. Each has its own breakpoints, and each shows every pause.
+- Fix: use one of them. With VS Code, close DevTools. For DevTools only, run `lyn serve` and open the page in your normal browser.
+
+**The editor shows an error that `lyn check` doesn't.**
+- Cause: the Lyn extension runs another copy of `lyn`, such as a `lyn-go` folder next to your project.
+- Fix: set `"lyn.go.binPath"` in VS Code to the full path of your `lyn`, then run **Developer: Reload Window**.
 
 **Studio answers 404.**
 - Symptom: `/_lyn/studio` is a 404 page.
@@ -421,13 +574,13 @@ Yes. Outside development it returns a disabled Studio that answers 404 and insta
 No. It rebuilds on file changes and runs extra development tools. Use `lyn build` and run the binary it produces.
 
 **Which Lyn version am I running?**
-Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.6.1 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
+Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.7.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
 
 **How do I turn hot reload off?**
 `lyn serve --no-hot` serves the app without watching files.
 
 **How do I debug code that runs in the browser?**
-Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools to see it, and put a `debugger` statement in an event handler to stop there.
+Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools, find the `.lyng` file under **Sources** and click a line of an event handler to stop there, or put a `debugger` statement in it. In VS Code, use **Lyn: browser only** ([use case 7](#7-debug-in-vs-code)).
 
 **What happens when a page panics in production?**
 The visitor gets a plain 500 (`{"error":"Internal server error"}` or a short HTML message), without details. The server writes the panic and its stack to the log (`lyn: panic serving GET /path: ...`, through Go's `log` package, so on stderr unless you call `log.SetOutput`). Under `lyn serve` the panic page and Studio show the details instead.
@@ -442,6 +595,7 @@ The visitor gets a plain 500 (`{"error":"Internal server error"}` or a short HTM
 | `--host=<host>` | Address to listen on (default `127.0.0.1`). A non-loopback host logs a warning; Studio and error details still only answer local clients. |
 | `--port=<n>` | Port to listen on (default `8080`). |
 | `--no-hot` | Do not watch files or reload. |
+| `--reuse` | If this project's dev server already runs on that address, say so and exit with success instead of failing. Editors use it to start the server only when needed. |
 | `--split` | Start a gateway plus worker processes for `//lyn:service` functions (see below). |
 | `--replicas=<n>` | Workers per service with `--split` (default 1). |
 | `--service=<name>` | Run as a single isolated service node (`LYN_SERVICE=<name>`). |
@@ -459,6 +613,7 @@ type ServeOptions struct {
     Split    bool   // Auto-spawn isolated microservice workers for //lyn:service RPCs
     Replicas int    // Number of replicas per split service (default 1)
     Service  string // Run as a single isolated microservice node (LYN_SERVICE=<name>)
+    Reuse    bool   // Return without an error when this project's dev server already has the port
 }
 
 func Serve(ctx context.Context, opts ServeOptions) error
@@ -562,7 +717,7 @@ site/ui.Money(...)
 
 Every declaration and statement keeps its own line, including code after multi-line JSX, inside JSX expressions and in `lyn.Map` callbacks. Lines the compiler adds (registration in `init()`, RPC decoding) still point at the generated file.
 
-To step through server code with [Delve](https://github.com/go-delve/delve), build with the overlay and set breakpoints by `.lyng` file and line:
+To step through server code with [Delve](https://github.com/go-delve/delve), run `lyn debug`, or build with the overlay yourself, and set breakpoints by `.lyng` file and line:
 
 ```bash
 lyn compile .
@@ -572,7 +727,7 @@ dlv exec /tmp/app-debug
 (dlv) continue
 ```
 
-For tests, use `dlv test ./ui --build-flags='-overlay=.lyn-cache/overlay.json' -- -test.run TestName`, or `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/ui.test ./ui` and `dlv exec /tmp/ui.test -- -test.run TestName`. In VS Code (Go extension), add `"buildFlags": "-overlay=${workspaceFolder}/.lyn-cache/overlay.json"` to the launch configuration (see [use case 7](#7-debug-in-vs-code)). Breakpoints in `.lyng` files need the `debug.allowBreakpointsEverywhere` setting.
+For tests, use `dlv test ./ui --build-flags='-overlay=.lyn-cache/overlay.json' -- -test.run TestName`, or `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/ui.test ./ui` and `dlv exec /tmp/ui.test -- -test.run TestName`. In VS Code (Go extension), projects from `lyn new` have launch configurations with the overlay (see [use case 7](#7-debug-in-vs-code)). Breakpoints in `.lyng` files need the `debug.allowBreakpointsEverywhere` setting.
 
 Coverage works the same way: `lyn test -coverprofile=cover.out ./...` then `lyn cover -func=cover.out` or `lyn cover -html=cover.out -o cover.html` reports `.lyng` files and lines (see [lyntest.md](lyntest.md); plain `go test -cover` with an overlay fails because Go's cover tool does not read overlays).
 

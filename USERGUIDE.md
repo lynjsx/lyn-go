@@ -263,6 +263,18 @@ func PriceCalc() lyn.Node {
 }
 ```
 
+A variable that the body assigns with `if` works the same way, and you may declare it with `lyn.State`:
+
+```go
+count := lyn.State(0)
+level := lyn.State("low")
+if count > 2 {
+	level = "high" // recomputed in the browser whenever count changes
+}
+```
+
+Assign a `lyn.State` variable either in the body or in event handlers, not in both: `lyn check` reports that.
+
 ---
 
 ### 3.5 Conditional Rendering (`? :` and `lyn.If`)
@@ -1686,7 +1698,7 @@ In local development, `dev.NewStudio(".", app)` also auto-mounts `/_lyn/admin` (
 
 ### Debugging Server Code at `.lyng` Lines
 
-Generated Go carries `//line` directives: compile and vet errors, panics, stack traces and Delve all name your `.lyng` file and line (`ui/catalog.lyng:27`), not `.lyn-cache/gen/..._lyn.go`. Debug with `go build -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/app-debug .` then `dlv exec /tmp/app-debug` and `break ui/catalog.lyng:27` (details in [`docs/dev.md`](docs/dev.md#debugging-server-code)).
+Generated Go carries `//line` directives: compile and vet errors, panics, stack traces and Delve all name your `.lyng` file and line (`ui/catalog.lyng:27`), not `.lyn-cache/gen/..._lyn.go`. Run `lyn debug` to stop at a `.lyng` line of the server code, or use the VS Code options that `lyn new` writes to `.vscode/` ([docs/dev.md](docs/dev.md#7-debug-in-vs-code)). By hand: Debug with `go build -gcflags='all=-N -l' -overlay=.lyn-cache/overlay.json -o /tmp/app-debug .` then `dlv exec /tmp/app-debug` and `break ui/catalog.lyng:27` (details in [`docs/dev.md`](docs/dev.md#debugging-server-code)).
 
 ### Language Server (`lyn lsp`) for Neovim, Zed, Helix & VS Code
 
@@ -1719,6 +1731,7 @@ Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlig
 | Static-check `.lyng` files | `lyn check` (`--format=json` for CI/agents) |
 | List all pages, APIs, RPCs | `lyn list` (`--json`) |
 | Compile `.lyng` to `.lyn-cache/` | `lyn compile .` |
+| Debug server code at `.lyng` lines | `lyn debug` (needs Delve) |
 | Build standalone single binary | `lyn build --out=./dist/app` |
 | Run tests / coverage | `lyn test ./...`, `lyn test -coverprofile=cover.out ./...`, `lyn cover -func=cover.out`, `lyn cover -html=cover.out -o cover.html` |
 | Run & inspect queues | `lyn queue:status`, `lyn queue:failed`, `lyn queue:retry --all`, `lyn queue:work --queue=default,emails --stop-when-empty` |

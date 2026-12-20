@@ -143,11 +143,11 @@ func Bad(flag bool) lyn.Node {
 		}
 	})
 
-	t.Run("state mutation outside handler", func(t *testing.T) {
+	t.Run("shared state mutation outside handler", func(t *testing.T) {
 		src := `package p
 import "github.com/lynjsx/lyn-go/lyn"
 func Bad() lyn.Node {
-	x := lyn.State(0)
+	x := lyn.Context("x", 0)
 	x++
 	return <div>{x}</div>
 }

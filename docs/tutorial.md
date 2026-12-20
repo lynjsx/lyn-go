@@ -361,7 +361,7 @@ func Todos() lyn.Node {
 
 **What just happened:**
 
-- **`left` is a derived value.** It is computed from `list`, so it updates whenever `list` changes. You never assign to it.
+- **`left` is a derived value.** It is computed from `list`, so it updates whenever `list` changes. Event handlers never assign to it.
 - **`lyn.Filter` keeps the items for which the function returns true.** Here that's the ones not done, and `len(...)` counts them.
 - **Handlers inside `lyn.Map` can use the loop variable.** `onChange={() => list = ToggleTodo(t.ID)}` knows which item was clicked.
 - **Server functions return the whole new list.** The browser simply replaces `list`. That keeps the code simple, and the server stays the source of truth.

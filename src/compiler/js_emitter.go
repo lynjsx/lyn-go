@@ -220,9 +220,11 @@ func assembleComponentJS(b *IslandBindings) string {
 	}
 
 	compJSON, _ := json.Marshal(b.ComponentName)
-	reg := fmt.Sprintf("window.__lyn&&window.__lyn.register(%s,{%s});", string(compJSON), strings.Join(fields, ","))
+	// Load-time code gets lines of its own, so that a breakpoint in a handler can't bind to it. MinifyJS drops
+	// the newlines for production.
+	reg := fmt.Sprintf("window.__lyn&&window.__lyn.register(%s,{\n%s\n});", string(compJSON), strings.Join(fields, ",\n"))
 	if b.Derive != "" {
-		reg = "(()=>{" + deriveDecl(b.Derive) + reg + "})();"
+		reg = "(()=>{\n" + deriveDecl(b.Derive) + "\n" + reg + "\n})();"
 	}
 	out.WriteString(reg)
 	// In lyn.guard(): an exception in this component's code (its helpers, its registration) is reported with its

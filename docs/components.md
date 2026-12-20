@@ -649,7 +649,7 @@ Click **Send** (or press Enter in the box): "HI!" appears and the box empties.
 
 ## Derived values
 
-A local computed from state (a [derived value](glossary.md#derived-value)) is plain Go in the component body. The browser recomputes it whenever the state it reads changes. You never assign it yourself.
+A local computed from state (a [derived value](glossary.md#derived-value)) is plain Go in the component body. The browser recomputes it whenever the state it reads changes. Event handlers never assign it.
 
 `ui/pages/cart_summary.lyng`:
 
@@ -693,7 +693,19 @@ func CartSummary() lyn.Node {
 
 Open `/cart-summary`: "Subtotal: $47.00", "Tax: $3.76", "Total: $50.76". Click **One more coffee**: the subtotal becomes $61.50 and the tax and total follow. Changing a field inside state (`items[0].Qty++`) updates the page like assigning a new slice would.
 
-**Common mistake:** assigning a derived value in a handler (`total = 0`). `lyn check` rejects it: make it a `lyn.State` if the user should change it.
+When the body chooses the value with `if`, you can declare the variable with `lyn.State` to show readers that it changes on the page:
+
+```go
+count := lyn.State(0)
+level := lyn.State("low")
+if count > 2 {
+	level = "high"
+}
+```
+
+`level` starts at `"low"` and follows `count`. Because the body assigns it, it is a derived value and works exactly like `level := "low"`. If nothing it reads is state, it is computed once, on the server.
+
+**Common mistake:** changing one variable in both places. If the body computes it, a handler can't set it (`total = 0`): the next state change would overwrite what the handler set. `lyn check` rejects it. Let handlers change one `lyn.State` variable, and compute a second variable from it.
 
 ## Passing state to child components
 
