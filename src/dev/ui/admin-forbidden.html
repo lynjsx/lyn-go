@@ -30,10 +30,9 @@
     </div>
   </div>
 <script>
-const BASE = __BASE_JSON__;
 document.getElementById('switch-account').onclick = async () => {
-  await fetch(BASE + '/api/logout', { method: 'POST', headers: { 'X-Lyn-Admin': '1' } });
-  window.location.href = BASE;
+  await fetch(__BASE_JSON__ + '/api/logout', { method: 'POST', headers: { 'X-Lyn-Admin': '1' } });
+  window.location.href = __BASE_JSON__;
 };
 </script>
 </body>

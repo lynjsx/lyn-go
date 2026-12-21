@@ -19,13 +19,45 @@ import (
 )
 
 // ProjectConfig mirrors `lyn.json` in a Lyn Go project.
+// The keys are the same in every Lyn port (docs/project-structure.md).
 type ProjectConfig struct {
+	Name       string            `json:"name,omitempty"` // the app's name: the Admin Console is "<name> Admin"
 	Sources    map[string]string `json:"sources"`
-	Cache      string            `json:"cache,omitempty"`
 	Pages      string            `json:"pages,omitempty"`
-	Navigation string            `json:"navigation,omitempty"` // "spa" or "ssr"
+	Components string            `json:"components,omitempty"` // defaults to "ui/components"
 	PublicDir  string            `json:"public,omitempty"`     // defaults to "public"
+	Cache      string            `json:"cache,omitempty"`
+	Navigation string            `json:"navigation,omitempty"` // "spa", or "mpa" (also "ssr")
+	Bootstrap  string            `json:"bootstrap,omitempty"`  // the app's code entry, e.g. "app/boot.go"
+	Database   string            `json:"database,omitempty"`   // the default SQLite database, e.g. "database/app.sqlite"
+	Migrations string            `json:"migrations,omitempty"` // defaults to "database/migrations"
+	Port       int               `json:"port,omitempty"`       // the port `lyn serve` listens on (default 8080)
 	BasePath   string            `json:"basePath,omitempty"`   // see App.Mount
+}
+
+// projectPath resolves a lyn.json path (relative to the project folder) or def when it is empty.
+func (a *App) projectPath(p, def string) string {
+	if p == "" {
+		p = def
+	}
+	if filepath.IsAbs(p) || a == nil || a.BaseDir == "" {
+		return p
+	}
+	return filepath.Join(a.BaseDir, filepath.FromSlash(p))
+}
+
+// ComponentsDir is the components folder: lyn.json's "components", default ui/components.
+func (a *App) ComponentsDir() string { return a.projectPath(a.Config.Components, "ui/components") }
+
+// MigrationsDir is the migrations folder: lyn.json's "migrations", default database/migrations.
+func (a *App) MigrationsDir() string { return a.projectPath(a.Config.Migrations, "database/migrations") }
+
+// DatabasePath is lyn.json's "database" (the default SQLite file) as a path, or "" when it isn't set.
+func (a *App) DatabasePath() string {
+	if a == nil || a.Config.Database == "" {
+		return ""
+	}
+	return a.projectPath(a.Config.Database, "")
 }
 
 // Middleware wraps an http.Handler in the App pipeline.
