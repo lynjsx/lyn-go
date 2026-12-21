@@ -153,6 +153,22 @@ func Index() lyn.Node {
 }
 ```
 
+**Leaving out `lyn.`:** a file may import lyn with a dot, as Go allows, and then write lyn's names bare:
+
+```go
+package pages
+
+import . "github.com/lynjsx/lyn-go/lyn"
+
+func Index() Node {
+    count := State(0)
+    req := PageRequest()
+    return <button onClick={() => count++}>{count} clicks from {req.RemoteAddr}</button>
+}
+```
+
+It works per file and means exactly what `lyn.State`, `lyn.Node` and `lyn.PageRequest` mean. A name the file declares itself (a variable, a parameter) is the file's own, as in Go. A function or type of the package with the name of one of lyn's (say a `Filter` in another file) is a compile error in a file with the dot import, because Go doesn't allow both.
+
 **Important:** Generated `*_lyn.go` files NEVER pollute your `ui/` directory. They live strictly in `.lyn-cache/gen/` and are transparently mapped using Go's `-overlay=.lyn-cache/overlay.json` flag.
 
 ---
@@ -629,7 +645,7 @@ func Search() lyn.Node {
 }
 ```
 
-`lyn.Query`, `lyn.QueryInt`, `lyn.QueryBool`, `lyn.PageCookie`, `lyn.PagePath` and `lyn.PageContext` read the request of the page being rendered, so they work in a component's body only. Anywhere else (a `//lyn:route` endpoint, a server function, a helper) they are a compile error, since they could only return their default. In a GET endpoint, declare the query value as a parameter, or read all of them from the request:
+`lyn.Query`, `lyn.QueryInt`, `lyn.QueryBool`, `lyn.PageCookie`, `lyn.PagePath`, `lyn.PageRequest` (the `*http.Request` itself) and `lyn.PageContext` read the request of the page being rendered, so they work in a component's body only. Anywhere else (a `//lyn:route` endpoint, a server function, a helper) they are a compile error, since they could only return their default. In a GET endpoint, declare the query value as a parameter, or read all of them from the request:
 
 ```go
 package api
@@ -651,7 +667,7 @@ func Search(ctx context.Context, q string, page int) map[string]any { // ?q=tea&
 
 ### 4.4 Reading & Writing Cookies
 
-Inside any RPC or endpoint (or page via `lyn.PageContext()` / `lyn.PageCookie(name)`):
+Inside any RPC or endpoint (or page via `lyn.PageCookie(name)`, or `lyn.PageRequest()` for the whole request):
 
 ```go
 package lib

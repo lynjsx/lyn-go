@@ -197,6 +197,8 @@ type SourceUnit struct {
 	StructFields StructFieldMap
 	Structs      map[string]*StructInfo // canonical struct key -> definition (see types.go)
 	Errors       []*CompileError
+	// LynDotImport is the offset in Original of `import . ".../lyn"`, or -1 (see dot_import.go)
+	LynDotImport int
 }
 
 // ParseUnit parses a `.lyn` file into a SourceUnit with JSX extracted, Go AST parsed,
@@ -221,6 +223,7 @@ func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
 		}
 		return nil, err
 	}
+	dotAt := rewriteLynDotImport(file, ext)
 
 	fset := token.NewFileSet()
 	astFile, parseErr := parser.ParseFile(fset, file, ext.GoSource, parser.ParseComments)
@@ -244,6 +247,7 @@ func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
 		AST:          astFile,
 		Imports:      make(map[string]string),
 		StructFields: make(StructFieldMap),
+		LynDotImport: dotAt,
 	}
 
 	// Collect imports

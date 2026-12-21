@@ -281,9 +281,9 @@ Message bodies are capped at `lsp.MaxContentLength` (64 MiB; larger frames are s
   - after `lyn.`: `lyn.*` builtins (`State`, `Context`, `Live`, `LiveChannel`, `Call`, `CallMethod`, `CallLazy`, `CallBody`, `CallHeaders`, `CallCredentials`, `Navigate`, `WithShallow`, `WithReplace`, `WithReload`, `WithTitle`, `PageTitle`, `PageHead`, `PagePath`, `PageRedirect`, `PageStatus`, `PageContext`, `PageCookie`, `Query`, `QueryInt`, `QueryBool`, `ZIndex*`, `Map`, `MapIndexed`, `Filter`, `If`, `SumBy`, `FormatNumber`, `UploadedFile`, `UploadedFileFromContext`, `NewRpcError`) with snippets;
   - after `<`: project `<Component />` tags across `.lyng` files, then HTML tags;
   - inside a tag: the component's typed props, then JSX attributes and events (`onClick`, `onInput`, `onChange`, `onSubmit`, ...);
-  - elsewhere: `lyn`, project components and functions, and browser-compiled Go stdlib helpers.
+  - elsewhere: `lyn`, project components and functions, and browser-compiled Go stdlib helpers; in a file with `import . "github.com/lynjsx/lyn-go/lyn"` also lyn's builtins by their bare names.
   - `//lyn:` directives are not completed (VS Code has snippets for them).
-- **Rich Markdown Hover (`textDocument/hover`)**: typed Go signatures, kind (Component, Server RPC, Endpoint, Lyn Builtin), `//lyn:*` directives, `lyn.*` builtin docs, and file:line declarations.
+- **Rich Markdown Hover (`textDocument/hover`)**: typed Go signatures, kind (Component, Server RPC, Endpoint, Lyn Builtin), `//lyn:*` directives, `lyn.*` builtin docs (bare names too in a file that imports lyn with a dot), and file:line declarations.
 - **Cross-File Go to Definition (`textDocument/definition`)**: jump from `<Component />` tags and function calls directly to their declarations in other `.lyng` files.
 - **Document Outline (`textDocument/documentSymbol`)**: components, server functions, and `//lyn:route` pages and endpoints (with the route as detail) in the editor symbol tree.
 

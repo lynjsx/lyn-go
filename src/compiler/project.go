@@ -371,6 +371,7 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 		}
 	}
 	res.Hash = hex.EncodeToString(h.Sum(nil))[:16]
+	res.Errors = append(res.Errors, checkLynDotImports(res.Units, symTable)...)
 
 	// Pass 2a: Compile each file to discover cross-file RPC calls
 	crossRPC := make(map[string]bool)

@@ -161,6 +161,18 @@ func TestComponentRegistryAndRenderContext(t *testing.T) {
 	if got := nilRC.PageCookie("sid"); got != "" {
 		t.Errorf("nilRC.PageCookie = %q", got)
 	}
+	if rc2.PageRequest() == nil || rc2.PageRequest() != s2.Page.Request {
+		t.Errorf("PageRequest should be the page's request")
+	}
+	if rcCtxCookie.PageRequest() != httpReq {
+		t.Errorf("PageRequest ctx fallback = %v", rcCtxCookie.PageRequest())
+	}
+	if nilRC.PageRequest() != nil {
+		t.Errorf("nilRC.PageRequest should be nil")
+	}
+	if lyn.PageRequest() != nil {
+		t.Errorf("PageRequest() stub should be nil")
+	}
 	if got := rc2.PageURL("Product", map[string]any{"id": 99}); got != "/products/99" {
 		t.Errorf("PageURL = %q", got)
 	}

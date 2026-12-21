@@ -501,7 +501,7 @@ func SendMessage(ctx context.Context, toUserID string) {
 
 func Inbox() lyn.Node {
 	userID := ""
-	if u := auth.Default.User(lyn.Request(lyn.PageContext())); u != nil {
+	if u := auth.Default.User(lyn.PageRequest()); u != nil {
 		userID = u.ID
 	}
 	// A plain value (not a function call), so each event's payload becomes the new value.

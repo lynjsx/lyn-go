@@ -152,7 +152,7 @@ import (
 //lyn:auth redirect=/login
 func Inbox() lyn.Node {
 	sent := lyn.State(false) // declare state before any early "return"
-	u := auth.Default.User(lyn.Request(lyn.PageContext()))
+	u := auth.Default.User(lyn.PageRequest())
 	if u == nil {
 		lyn.PageRedirect("/login")
 		return nil
@@ -323,7 +323,7 @@ import (
 
 //lyn:auth redirect=/login
 func Notifications() lyn.Node {
-	u := auth.Default.User(lyn.Request(lyn.PageContext()))
+	u := auth.Default.User(lyn.PageRequest())
 	var unread []notifications.InboxItem
 	if u != nil {
 		unread, _ = notifications.Unread(lyn.PageContext(), u.ID)

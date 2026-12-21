@@ -1526,7 +1526,7 @@ func (st *compEmitState) allocElID(el *JsxElementNode) int {
 var pageOnlyCalls = map[string]string{
 	"Query": "lyn.Request(ctx).URL.Query().Get(name)", "QueryInt": "strconv.Atoi(lyn.Request(ctx).URL.Query().Get(name))",
 	"QueryBool": "lyn.Request(ctx).URL.Query().Get(name)", "PageCookie": "lyn.Request(ctx).Cookie(name)",
-	"PagePath": "lyn.Request(ctx).URL.Path", "PageContext": "the ctx parameter",
+	"PagePath": "lyn.Request(ctx).URL.Path", "PageContext": "the ctx parameter", "PageRequest": "lyn.Request(ctx)",
 }
 
 // checkPageOnlyCalls reports a page-only call (lyn.Query, ...) outside a component's body (DC-21), which would
@@ -1567,7 +1567,7 @@ var (
 	reStateAssign    = regexp.MustCompile(`(\b[A-Za-z_]\w*)\s*:=\s*(?:lyn\.State(?:\[[^\]]+\])?|state|useState)\s*\(`)
 	reContextAssign  = regexp.MustCompile(`(\b[A-Za-z_]\w*)\s*:=\s*(?:lyn\.Context(?:\[[^\]]+\])?|context)\s*\(`)
 	reLynPageContext = regexp.MustCompile(`\b(?:__)?lyn\.PageContext\(\s*\)`)
-	reLynPageCall    = regexp.MustCompile(`\blyn\.(PageTitle|PageHead|PageStatus|PageRedirect|PageNotFound|PageURL|PagePath|PageContext|PageCookie|Query|QueryInt|QueryBool)\(`)
+	reLynPageCall    = regexp.MustCompile(`\blyn\.(PageTitle|PageHead|PageStatus|PageRedirect|PageNotFound|PageURL|PagePath|PageContext|PageRequest|PageCookie|Query|QueryInt|QueryBool)\(`)
 )
 
 func rewriteComponentBody(body string) string {

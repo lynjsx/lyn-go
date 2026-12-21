@@ -332,7 +332,7 @@ import (
 //lyn:auth redirect=/login
 func Dashboard() lyn.Node {
 	lyn.PageTitle("Dashboard")
-	u := auth.Default.User(lyn.Request(lyn.PageContext()))
+	u := auth.Default.User(lyn.PageRequest())
 	if u == nil {
 		// //lyn:auth already sent guests away. This check is a second safety net,
 		// for example if app.Enforcer was forgotten in main.go.
@@ -385,7 +385,7 @@ import (
 
 // The home page is public. It greets signed-in users and invites guests to sign in.
 func Index() lyn.Node {
-	u := auth.Default.User(lyn.Request(lyn.PageContext())) // nil for guests
+	u := auth.Default.User(lyn.PageRequest()) // nil for guests
 
 	if u == nil {
 		return (

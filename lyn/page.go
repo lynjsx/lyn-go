@@ -73,9 +73,12 @@ func PageStatus(code int)      {}
 func PageRedirect(target string, status ...int) {
 	panic(RedirectErr{URL: target, Status: http.StatusFound})
 }
-func PageNotFound()                 { panic(NotFoundErr{}) }
-func PagePath() string              { return "/" }
-func PageContext() context.Context  { return context.Background() }
+func PageNotFound()                { panic(NotFoundErr{}) }
+func PagePath() string             { return "/" }
+func PageContext() context.Context { return context.Background() }
+
+// PageRequest is the request of the page being rendered: the compiler gives it to a component's body.
+func PageRequest() *http.Request    { return nil }
 func PageCookie(name string) string { return "" }
 func PageURL(component string, params ...map[string]any) string {
 	var p map[string]any
