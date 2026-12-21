@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"io"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -275,8 +276,28 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, sub string) {
 				"components": len(comps),
 			},
 			"live": live.Default.Stats(),
-			"env":  config.MaskedEnv(),
+			"env":  config.PartlyMaskedEnv(),
 		})
+
+	case "env/reveal":
+		// A secret's full value: a POST from Studio's own page only (X-Lyn-Studio and same-origin were checked
+		// in ServeHTTP), and only values loaded from .env files, never the rest of the process environment.
+		if !s.verifyMutate(w, r) {
+			return
+		}
+		var req struct {
+			Key string `json:"key"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+		v, ok := "", false
+		if req.Key != "" {
+			v, ok = config.LoadedEnv(req.Key)
+		}
+		if !ok {
+			writeStudioJSON(w, http.StatusNotFound, map[string]any{"error": "Unknown .env variable"})
+			return
+		}
+		writeStudioJSON(w, http.StatusOK, map[string]any{"key": req.Key, "value": v})
 
 	case "routes":
 		writeStudioJSON(w, http.StatusOK, map[string]any{
@@ -650,6 +671,8 @@ const studioPage = `<!doctype html>
   .btn:hover{filter:brightness(1.08)}
   .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
   .btn.danger{background:var(--err);color:#fff}
+  .btn.sm{padding:4px 9px;font-size:11px}
+  .env-val{word-break:break-all} .env-actions{white-space:nowrap;text-align:right;width:1%}
   .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
   input,textarea,select{background:var(--code-bg);border:1px solid var(--border);color:var(--text);border-radius:3px;padding:7px 10px;font:13px ui-monospace,monospace}
   textarea{width:100%;min-height:84px;resize:vertical}
@@ -787,6 +810,64 @@ async function loadTab(tab, sub = null) {
   if (tab === 'diagnostics') return renderDiagnostics();
 }
 
+// --- .env values: a secret arrives with its middle hidden; its full value is fetched only for Unmask or Copy ---
+let envShown = [];
+function envRowsFrom(env) {
+  envShown = Array.isArray(env)
+    ? env.map(e => ({ key: e.key, value: e.value, masked: !!e.masked, full: e.masked ? null : e.value, open: false }))
+    : Object.entries(env || {}).map(([key, value]) => ({ key, value, masked: false, full: value, open: false }));
+  return envShown;
+}
+async function envFull(e) {
+  if (e.full !== null) return e.full;
+  const res = await api('env/reveal', { method: 'POST', body: JSON.stringify({ key: e.key }) });
+  if (typeof res.value !== 'string') throw new Error(res.error || 'Could not read the value');
+  e.full = res.value;
+  return e.full;
+}
+window.toggleEnv = async (i) => {
+  const e = envShown[i];
+  const val = document.getElementById('env-val-' + i);
+  const eye = document.getElementById('env-eye-' + i);
+  if (!e || !val || !eye) return;
+  try {
+    e.open = !e.open;
+    val.textContent = e.open ? await envFull(e) : e.value;
+    eye.textContent = e.open ? 'Mask' : 'Unmask';
+  } catch (err) {
+    e.open = false;
+    eye.textContent = 'Unmask';
+    val.textContent = e.value + ' (' + err.message + ')';
+  }
+};
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+  area.remove();
+  return ok ? Promise.resolve() : Promise.reject(new Error('Copy is blocked by the browser'));
+}
+window.copyEnv = async (i) => {
+  const e = envShown[i];
+  const btn = document.getElementById('env-copy-' + i);
+  if (!e || !btn) return;
+  try {
+    await copyText(await envFull(e));
+    btn.textContent = 'Copied';
+  } catch (err) {
+    btn.textContent = 'Copy failed';
+    btn.title = err.message;
+  }
+  setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+};
+
 // --- COMPONENT GRAPH (the same view in every Lyn port: studio-graph.js) ---
 async function renderGraph() {
   setSidebar('<div class="side-group">Components</div><div class="pad muted" style="padding:8px 10px;font-size:12px">Props, what renders what, and who reads or writes each context. Click a box to see its details; scroll to zoom, drag to move.</div>');
@@ -804,7 +885,7 @@ window.renderGraph = renderGraph;
 async function renderOverview(sub) {
   activeSub = sub;
   const [d, rt] = await Promise.all([api('overview'), api('runtime')]);
-  const envEntries = Object.entries(d.env || {});
+  const envList = envRowsFrom(d.env);
   const counts = d.counts || { pages: 0, endpoints: 0, rpcs: 0, components: 0 };
   const liveInfo = d.live || {};
   const mailList = rt.mail || [];
@@ -813,7 +894,7 @@ async function renderOverview(sub) {
   setSidebar(
     '<div class="side-group">Overview</div>' +
     '<button class="nav ' + (sub === 'summary' ? 'active' : '') + '" onclick="renderOverview(\'summary\')"><span>Health &amp; Summary</span></button>' +
-    '<button class="nav ' + (sub === 'env' ? 'active' : '') + '" onclick="renderOverview(\'env\')"><span>Environment (.env)</span><span class="nav-count">' + envEntries.length + '</span></button>' +
+    '<button class="nav ' + (sub === 'env' ? 'active' : '') + '" onclick="renderOverview(\'env\')"><span>Environment (.env)</span><span class="nav-count">' + envList.length + '</span></button>' +
     '<button class="nav ' + (sub === 'runtime' ? 'active' : '') + '" onclick="renderOverview(\'runtime\')"><span>Mail &amp; Cache</span><span class="nav-count">' + (mailList.length + cacheKeys.length) + '</span></button>' +
     '<div class="side-group">Quick Jump</div>' +
     '<button class="nav" onclick="switchTab(\'routes\',\'pages\')"><span>Pages</span><span class="nav-count">' + counts.pages + '</span></button>' +
@@ -824,12 +905,17 @@ async function renderOverview(sub) {
   );
 
   if (sub === 'env') {
-    const envRows = envEntries.map(([k, v]) => '<tr><td><code>' + esc(k) + '</code></td><td><code>' + esc(v) + '</code></td></tr>').join('') ||
-      '<tr><td colspan="2" class="muted">No .env variables loaded.</td></tr>';
+    const envRows = envList.map((e, i) => '<tr><td><code>' + esc(e.key) + '</code></td>' +
+        '<td><code id="env-val-' + i + '" class="env-val">' + esc(e.value) + '</code></td>' +
+        '<td class="env-actions">' +
+          (e.masked ? '<button class="btn sec sm" id="env-eye-' + i + '" onclick="toggleEnv(' + i + ')">Unmask</button> ' : '') +
+          '<button class="btn sec sm" id="env-copy-' + i + '" onclick="copyEnv(' + i + ')">Copy</button>' +
+        '</td></tr>').join('') ||
+      '<tr><td colspan="3" class="muted">No .env variables loaded.</td></tr>';
     setMain(
-      '<h1>Environment Variables (Redacted) <button class="btn sec" onclick="renderOverview(\'env\')">Refresh</button></h1>' +
-      '<div class="card"><div class="card-head"><span>Runtime ENV</span><span>' + envEntries.length + ' entries</span></div>' +
-      '<table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>' + envRows + '</tbody></table></div>'
+      '<h1>Environment Variables (the middle of secrets is hidden) <button class="btn sec" onclick="renderOverview(\'env\')">Refresh</button></h1>' +
+      '<div class="card"><div class="card-head"><span>Runtime ENV</span><span>' + envList.length + ' entries</span></div>' +
+      '<table><thead><tr><th>Key</th><th>Value</th><th></th></tr></thead><tbody>' + envRows + '</tbody></table></div>'
     );
     return;
   }
@@ -1151,7 +1237,7 @@ async function renderDb(sub) {
       '<div class="pad">' +
         '<textarea id="sql-in" placeholder="SELECT * FROM ... LIMIT 25"></textarea>' +
         '<div class="row" style="margin-top:10px"><button class="btn" onclick="runSql()">Execute Query</button></div>' +
-        '<pre id="sql-out" style="margin-top:12px" class="muted">Query results will appear here...</pre>' +
+        '<div id="sql-out" style="margin-top:12px" class="muted">Query results will appear here...</div>' +
       '</div></div>'
     );
     return;
@@ -1168,8 +1254,52 @@ async function renderDb(sub) {
 window.renderDb = renderDb;
 window.runSql = async () => {
   const sql = document.getElementById('sql-in').value;
-  const r = await api('db/query', { method: 'POST', body: JSON.stringify({ sql }) });
-  document.getElementById('sql-out').textContent = JSON.stringify(r, null, 2);
+  const out = document.getElementById('sql-out');
+  out.className = 'muted';
+  out.textContent = 'Running...';
+  let res;
+  try {
+    res = await api('db/query', { method: 'POST', body: JSON.stringify({ sql }) });
+  } catch (err) {
+    res = { error: err.message };
+  }
+  sqlResult = res;
+  showSqlResult('table');
+};
+// The last result, shown as a table of its rows, or as the JSON the server sent
+let sqlResult = null;
+function sqlCell(v) {
+  if (v === null || v === undefined) return '<span class="muted">NULL</span>';
+  if (typeof v === 'object') return '<code>' + esc(JSON.stringify(v)) + '</code>';
+  const s = String(v);
+  return s.length > 300 ? '<span title="' + esc(s) + '">' + esc(s.slice(0, 300)) + '…</span>' : esc(s);
+}
+function sqlTable(rows) {
+  const cols = [];
+  rows.forEach(r => Object.keys(r || {}).forEach(k => { if (!cols.includes(k)) cols.push(k); }));
+  if (!cols.length) return '<div class="muted">No rows.</div>';
+  const head = cols.map(c => '<th>' + esc(c) + '</th>').join('');
+  const body = rows.map(r => '<tr>' + cols.map(c => '<td>' + sqlCell((r || {})[c]) + '</td>').join('') + '</tr>').join('');
+  return '<div class="card" style="margin:0"><div style="overflow:auto;max-height:60vh"><table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div></div>';
+}
+window.showSqlResult = (view) => {
+  const out = document.getElementById('sql-out');
+  const res = sqlResult;
+  if (!out || !res) return;
+  out.className = '';
+  if (res.error) {
+    out.innerHTML = '<span class="badge b-err">Error</span> ' + esc(res.error);
+    return;
+  }
+  const rows = Array.isArray(res.rows) ? res.rows : [];
+  const total = res.count ?? rows.length;
+  const shown = rows.length < total ? ', first ' + rows.length + ' shown' : '';
+  const views = '<div class="row" style="gap:6px">' +
+      '<button class="btn sm ' + (view === 'table' ? '' : 'sec') + '" onclick="showSqlResult(\'table\')">Table</button>' +
+      '<button class="btn sm ' + (view === 'json' ? '' : 'sec') + '" onclick="showSqlResult(\'json\')">JSON</button></div>';
+  out.innerHTML = '<div class="row" style="justify-content:space-between;margin-bottom:8px">' +
+      '<span class="muted">' + esc(total) + ' row(s)' + shown + '</span>' + views + '</div>' +
+    (view === 'json' ? '<pre>' + esc(JSON.stringify(res, null, 2)) + '</pre>' : sqlTable(rows));
 };
 window.makeCrud = async () => {
   const value = id => document.getElementById(id).value.trim();

@@ -20,6 +20,7 @@ import (
 	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/broadcast"
 	"github.com/lynjsx/lyn-go/src/cache"
+	"github.com/lynjsx/lyn-go/src/config"
 	"github.com/lynjsx/lyn-go/src/db"
 	"github.com/lynjsx/lyn-go/src/live"
 	"github.com/lynjsx/lyn-go/src/mail"
@@ -688,6 +689,76 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	html := w.Body.String()
 	for _, want := range []string{"Live Subscriptions", "Queue Progress", `class="topbar"`, `class="php-mark"`, "toggle-theme", "toggle-sidebar", "lyn_studio_theme"} {
 		if !strings.Contains(html, want) {
+			t.Fatalf("expected %q in Studio HTML", want)
+		}
+	}
+}
+
+func TestStudioEnvPartlyMaskedAndReveal(t *testing.T) {
+	const secret = "ghp_studio_reveal_full_secret_9z8y"
+	envFile := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(envFile, []byte("LYN_ST_REVEAL_TOKEN="+secret+"\nLYN_ST_REVEAL_PLAIN=visible\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Unsetenv("LYN_ST_REVEAL_TOKEN"); _ = os.Unsetenv("LYN_ST_REVEAL_PLAIN") })
+	if err := config.LoadEnv(envFile); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LYN_ST_PROCESS_ONLY_TOKEN", "process-only-value")
+
+	app := lyn.NewApp()
+	app.SetHot(true)
+	s := NewStudio(t.TempDir(), app)
+	defer s.Close()
+
+	// The overview sends the masked value, never the full secret
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/overview", "", false))
+	body := w.Body.String()
+	if w.Code != http.StatusOK || strings.Contains(body, secret) {
+		t.Fatalf("overview leaked the secret or failed: %d %s", w.Code, body)
+	}
+	if !strings.Contains(body, `{"key":"LYN_ST_REVEAL_TOKEN","value":"ghp_••••••••9z8y","masked":true}`) ||
+		!strings.Contains(body, `{"key":"LYN_ST_REVEAL_PLAIN","value":"visible","masked":false}`) {
+		t.Fatalf("overview env entries: %s", body)
+	}
+
+	reveal := func(method, body string, edit func(*http.Request)) *httptest.ResponseRecorder {
+		req := studioReq(method, "/_lyn/studio/api/env/reveal", body, true)
+		if edit != nil {
+			edit(req)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w
+	}
+	if w := reveal("POST", `{"key":"LYN_ST_REVEAL_TOKEN"}`, nil); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"value":"`+secret+`"`) {
+		t.Fatalf("reveal: %d %s", w.Code, w.Body.String())
+	}
+	if w := reveal("GET", "", nil); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET reveal: want 405, got %d", w.Code)
+	}
+	if w := reveal("POST", `{"key":"LYN_ST_REVEAL_TOKEN"}`, func(r *http.Request) { r.Header.Del("X-Lyn-Studio") }); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("reveal without header: want 403, got %d", w.Code)
+	}
+	if w := reveal("POST", `{"key":"LYN_ST_REVEAL_TOKEN"}`, func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-site reveal: want 403, got %d", w.Code)
+	}
+	if w := reveal("POST", `{"key":"LYN_ST_REVEAL_TOKEN"}`, func(r *http.Request) { r.Header.Set("Origin", "http://evil.example") }); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin reveal: want 403, got %d", w.Code)
+	}
+	for _, body := range []string{`{"key":"LYN_ST_PROCESS_ONLY_TOKEN"}`, `{"key":"PATH"}`, `{"key":"LYN_ST_NOPE"}`, `{}`, `not json`} {
+		if w := reveal("POST", body, nil); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "process-only-value") {
+			t.Fatalf("reveal %s: want 404, got %d %s", body, w.Code, w.Body.String())
+		}
+	}
+
+	// The page has the new controls
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio", "", false))
+	for _, want := range []string{"env/reveal", "copyEnv", "toggleEnv", "isSecureContext", "execCommand('copy')", "showSqlResult", "sqlTable"} {
+		if !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("expected %q in Studio HTML", want)
 		}
 	}
