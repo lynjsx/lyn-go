@@ -10,7 +10,7 @@ import (
 	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
-// runTool powers editor plugins (e.g. editors/vscode) over stdin/stdout JSON.
+// runTool powers editor plugins (e.g. the Lyn extension in lynjsx/lyn-editors) over stdin/stdout JSON.
 //
 // Modes:
 //
