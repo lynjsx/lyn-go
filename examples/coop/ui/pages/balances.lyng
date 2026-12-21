@@ -9,7 +9,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"coop/data"
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -24,7 +23,7 @@ func Balances() lyn.Node {
 	canSeeCoopSheet := m.IsEmployee || m.IsDirector
 
 	return (
-		<components.Shell title="Balance View" subtitle="Member Equity, Loan Obligations, Co-Maker Liability & Cooperative Balance Sheet" activePath="/balances" member={member} badges={data.GetNavBadges(m.ID)}>
+		<Shell title="Balance View" subtitle="Member Equity, Loan Obligations, Co-Maker Liability & Cooperative Balance Sheet" activePath="/balances" member={member} badges={data.GetNavBadges(m.ID)}>
 			<div class="grid grid-4">
 				<div class="stat-card">
 					<span class="stat-label">Share Capital (CBU)</span>
@@ -85,7 +84,7 @@ func Balances() lyn.Node {
 				</div>
 			) : nil}
 
-			<components.StatementFilter txns={view.Transactions} />
+			<StatementFilter txns={view.Transactions} />
 
 			{canSeeCoopSheet ? (
 				<div class="card">
@@ -136,7 +135,7 @@ func Balances() lyn.Node {
 					</div>
 				</div>
 			) : nil}
-		</components.Shell>
+		</Shell>
 	)
 }
 

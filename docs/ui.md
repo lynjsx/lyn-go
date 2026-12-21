@@ -49,7 +49,7 @@ func Customers() lyn.Node {
 	return (
 		<main>
 			<h1>Customers</h1>
-			<components.DataTable columns={columns} rows={rows} pageSize={5} />
+			<DataTable columns={columns} rows={rows} pageSize={5} />
 		</main>
 	)
 }
@@ -299,18 +299,17 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 func Dashboard() lyn.Node {
 	return (
 		<main>
-			<components.Panel title="Inbox" count={3}>
+			<Panel title="Inbox" count={3}>
 				<p>3 unread messages</p>
-			</components.Panel>
-			<components.Panel title="Billing" note="Next invoice on the 1st">
+			</Panel>
+			<Panel title="Billing" note="Next invoice on the 1st">
 				<p>Plan: Pro</p>
-			</components.Panel>
+			</Panel>
 		</main>
 	)
 }

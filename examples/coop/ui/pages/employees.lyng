@@ -4,7 +4,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"coop/data"
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -12,8 +11,8 @@ func Employees() lyn.Node {
 	m := lib.PageMember(lyn.PageContext())
 	view := data.GetEmployeesPortalData(m.ID)
 	return (
-		<components.Shell title="Employees & Config" subtitle="Configurable Loan Products, Staff Appointments, Inventory & Audit Trail" activePath="/employees" member={view.Actor} badges={data.GetNavBadges(m.ID)}>
-			<components.EmployeesPortal initial={view} />
-		</components.Shell>
+		<Shell title="Employees & Config" subtitle="Configurable Loan Products, Staff Appointments, Inventory & Audit Trail" activePath="/employees" member={view.Actor} badges={data.GetNavBadges(m.ID)}>
+			<EmployeesPortal initial={view} />
+		</Shell>
 	)
 }

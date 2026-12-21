@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -121,6 +122,46 @@ type goFileEmitter struct {
 	needContext    bool
 	needJSON       bool
 	needLyn        bool
+	// packages of components that markup names without their package: import path -> name in this file
+	tagImports map[string]string
+}
+
+// componentPackages is implemented by symbol tables that can say which packages have a component of a name.
+type componentPackages interface {
+	ComponentPackages(unit *SourceUnit, name string) []string
+}
+
+// qualifier is the name by which this file reaches the package at path: its own import of it, or one the compiler adds.
+func (e *goFileEmitter) qualifier(path string) string {
+	for _, imp := range e.unit.AST.Imports {
+		if strings.Trim(imp.Path.Value, `"`) != path {
+			continue
+		}
+		if imp.Name == nil {
+			return path[strings.LastIndex(path, "/")+1:]
+		}
+		if imp.Name.Name == "." {
+			return ""
+		}
+		if imp.Name.Name != "_" {
+			return imp.Name.Name
+		}
+	}
+	if q, ok := e.tagImports[path]; ok {
+		return q
+	}
+	if e.tagImports == nil {
+		e.tagImports = map[string]string{}
+	}
+	q := fmt.Sprintf("lyntag%d_%s", len(e.tagImports), path[strings.LastIndex(path, "/")+1:])
+	q = strings.Map(func(r rune) rune {
+		if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+		return '_'
+	}, q)
+	e.tagImports[path] = q
+	return q
 }
 
 type compEmitState struct {
@@ -333,6 +374,10 @@ func (e *goFileEmitter) emit() (string, error) {
 		if bodyReferencesIdent(bodyStr, identName) {
 			addImp(alias, impPath)
 		}
+	}
+
+	for path, q := range e.tagImports {
+		addImp(q, path)
 	}
 
 	sort.SliceStable(imports, func(i, j int) bool {
@@ -974,6 +1019,26 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 			}
 		}
 	}
+	if target == nil && pkgAlias == "" {
+		if cp, ok := e.symbols.(componentPackages); ok {
+			if pkgs := cp.ComponentPackages(e.unit, name); len(pkgs) > 1 {
+				var tags []string
+				for _, p := range pkgs {
+					tags = append(tags, fmt.Sprintf("<%s.%s>", p[strings.LastIndex(p, "/")+1:], name))
+				}
+				return "", NewError(e.unit.File, e.unit.Original, el.StartOffset,
+					fmt.Sprintf("<%s> is a component in %d packages: %s", name, len(pkgs), strings.Join(pkgs, ", ")),
+					fmt.Sprintf("Say which one: %s.", strings.Join(tags, " or ")))
+			}
+		}
+	}
+	// <Badge /> of another package: the call names the package
+	qualified := el.Tag
+	if target != nil && pkgAlias == "" && target.PkgImport != "" && target.PkgImport != e.unit.PkgImport {
+		if q := e.qualifier(target.PkgImport); q != "" {
+			qualified = q + "." + name
+		}
+	}
 
 	// Build prop map from JSX attributes
 	var permAttr *JsxAttributeNode
@@ -1043,7 +1108,7 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 	var callArgs []string
 	callee := el.Tag
 	if target != nil {
-		callee = el.Tag + "__lyn"
+		callee = qualified + "__lyn"
 		callArgs = append(callArgs, fmt.Sprintf("__lyn.Child(%q)", target.FQN))
 		for _, p := range target.Params {
 			if p.Name == "children" && p.IsNode {

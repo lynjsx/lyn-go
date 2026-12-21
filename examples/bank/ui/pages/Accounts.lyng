@@ -4,7 +4,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"bank/core"
-	"bank/ui/components"
 	"bank/ui/lib"
 )
 
@@ -19,9 +18,9 @@ func Accounts() lyn.Node {
 	}
 	dash := core.Default().GetCustomerDashboard(ctx, user.ID)
 	return (
-		<components.BankShell user={user} active="accounts">
-			<components.CustomerPortal initial={dash} />
-			<components.TransferFee />
-		</components.BankShell>
+		<BankShell user={user} active="accounts">
+			<CustomerPortal initial={dash} />
+			<TransferFee />
+		</BankShell>
 	)
 }

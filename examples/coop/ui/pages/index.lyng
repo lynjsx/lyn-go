@@ -4,7 +4,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"coop/data"
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -16,7 +15,7 @@ func Index() lyn.Node {
 	netEquity := totalSavings - dash.LoanBalance
 
 	return (
-		<components.Shell title="Cooperative Dashboard" subtitle="Welcome back to BayaniCoop Multi-Purpose Cooperative" activePath="/" member={member} badges={dash.Badges}>
+		<Shell title="Cooperative Dashboard" subtitle="Welcome back to BayaniCoop Multi-Purpose Cooperative" activePath="/" member={member} badges={dash.Badges}>
 			<div class="grid grid-4">
 				<div class="stat-card">
 					<span class="stat-label">Total Savings &amp; CBU</span>
@@ -47,11 +46,11 @@ func Index() lyn.Node {
 						<div class="card-sub">Switch perspectives across Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
 					</div>
 				</div>
-				<components.RoleSwitcher />
+				<RoleSwitcher />
 			</div>
 
 			<div class="grid grid-2">
-				<components.DashboardCoMakerAlerts initial={dash.PendingCoMakerList} />
+				<DashboardCoMakerAlerts initial={dash.PendingCoMakerList} />
 
 				<div class="card">
 					<div class="card-header">
@@ -143,6 +142,6 @@ func Index() lyn.Node {
 					</div>
 				</div>
 			</div>
-		</components.Shell>
+		</Shell>
 	)
 }

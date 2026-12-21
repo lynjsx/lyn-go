@@ -3,7 +3,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"taskboard/ui/components"
 )
 
 // Layout wraps every route. In SPA mode it remains mounted across / and /about,
@@ -21,7 +20,7 @@ func Layout(children lyn.Node) lyn.Node {
 				<div class="tb-topbar-inner">
 					<a class="tb-brand" href="/">
 						<span class="tb-brand-icon">
-							<components.IconKanban />
+							<IconKanban />
 						</span>
 						<span class="tb-brand-text">Go TaskBoard</span>
 						<span class="tb-lang-pill">.lyng</span>

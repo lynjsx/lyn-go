@@ -3,7 +3,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"taskboard/ui/components"
 )
 
 func NotFound() lyn.Node {
@@ -15,7 +14,7 @@ func NotFound() lyn.Node {
 				<h1 class="tb-title">Page Not Found</h1>
 				<p class="tb-about-lead">The page you requested does not exist on this TaskBoard.</p>
 				<a class="tb-btn tb-btn-primary" href="/">
-					<components.IconArrowLeft />
+					<IconArrowLeft />
 					<span>Return to Board</span>
 				</a>
 			</section>

@@ -9,7 +9,6 @@ import (
 
 	"roster/store"
 
-	"roster/ui/components"
 )
 
 func Staff() lyn.Node {
@@ -215,7 +214,7 @@ func Staff() lyn.Node {
 					})}
 				</section>
 			)}
-			<components.ShiftCheck />
+			<ShiftCheck />
 		</div>
 	)
 }

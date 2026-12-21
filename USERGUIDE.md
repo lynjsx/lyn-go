@@ -356,7 +356,7 @@ func Todos() lyn.Node {
 
 ### 3.7 Reusable Child Components
 
-Put reusable components in `ui/components/` and call them using JSX tags `<components.Badge ... />`.
+Put reusable components in `ui/components/` and call them using JSX tags `<Badge ... />`.
 
 **File 1:** `ui/components/Badge.lyng`
 ```go
@@ -375,14 +375,13 @@ package pages
 
 import (
 	"github.com/lynjsx/lyn-go/lyn"
-	"hello-lyn/ui/components"
 )
 
 func Status() lyn.Node {
 	return (
 		<main>
 			<h1>System Status</h1>
-			<components.Badge label="Online" color="#059669" />
+			<Badge label="Online" color="#059669" />
 		</main>
 	)
 }

@@ -4,7 +4,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"coop/data"
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -12,8 +11,8 @@ func PettyCash() lyn.Node {
 	m := lib.PageMember(lyn.PageContext())
 	view := data.GetPettyCashData(m.ID)
 	return (
-		<components.Shell title="Petty Cash Management" subtitle="Revolving petty cash fund, vouchers, disbursements & liquidations" activePath="/petty-cash" member={view.Actor} badges={data.GetNavBadges(m.ID)}>
-			<components.PettyCashPortal initial={view} />
-		</components.Shell>
+		<Shell title="Petty Cash Management" subtitle="Revolving petty cash fund, vouchers, disbursements & liquidations" activePath="/petty-cash" member={view.Actor} badges={data.GetNavBadges(m.ID)}>
+			<PettyCashPortal initial={view} />
+		</Shell>
 	)
 }

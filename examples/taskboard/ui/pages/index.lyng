@@ -7,7 +7,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"taskboard/store"
-	"taskboard/ui/components"
 )
 
 // Server RPC functions (automatically exposed via typed POST /_lyn/rpc)
@@ -197,7 +196,7 @@ func Index() lyn.Node {
 						class="tb-btn tb-btn-primary"
 						disabled={strings.TrimSpace(draft) == "" || busy}
 					>
-						<components.IconPlus />
+						<IconPlus />
 						<span>Add Task</span>
 					</button>
 				</form>
@@ -222,7 +221,7 @@ func Index() lyn.Node {
 							busy = false
 						}}
 					>
-						<components.IconRotateCcw />
+						<IconRotateCcw />
 						<span>Reset</span>
 					</button>
 				</div>
@@ -396,7 +395,7 @@ func Index() lyn.Node {
 					)
 				})}
 			</section>
-			<components.SizeCheck />
+			<SizeCheck />
 		</div>
 	)
 }
