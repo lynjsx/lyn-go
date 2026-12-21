@@ -112,6 +112,36 @@ type ProjectSymbolTable struct {
 	StructJSONFields map[string]map[string]string         // alias of AllStructFields (includes plain .go structs)
 	FieldFallback    map[string]string                    // unique exported GoField -> JSONKey (unknown-type fallback)
 	Structs          map[string]*StructInfo               // canonical "{pkg}.Name" -> struct definition
+	DeclaredByPkg    map[string]map[string]bool           // pkgImport -> every package-level name of its .lyng and .go files
+}
+
+// declare records the package-level names of a Go file of package pkg.
+func (t *ProjectSymbolTable) declare(pkg string, f *ast.File) {
+	if t.DeclaredByPkg == nil {
+		t.DeclaredByPkg = make(map[string]map[string]bool)
+	}
+	if t.DeclaredByPkg[pkg] == nil {
+		t.DeclaredByPkg[pkg] = make(map[string]bool)
+	}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				t.DeclaredByPkg[pkg][d.Name.Name] = true
+			}
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.TypeSpec:
+					t.DeclaredByPkg[pkg][s.Name.Name] = true
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						t.DeclaredByPkg[pkg][n.Name] = true
+					}
+				}
+			}
+		}
+	}
 }
 
 func newProjectSymbolTable() *ProjectSymbolTable {
@@ -124,6 +154,7 @@ func newProjectSymbolTable() *ProjectSymbolTable {
 		StructJSONFields: sf,
 		FieldFallback:    make(map[string]string),
 		Structs:          make(map[string]*StructInfo),
+		DeclaredByPkg:    make(map[string]map[string]bool),
 	}
 }
 
@@ -142,6 +173,9 @@ func (t *ProjectSymbolTable) addUnit(u *SourceUnit) {
 	}
 	t.addStructFields(u.StructFields)
 	t.addStructs(u.Structs)
+	if u.AST != nil {
+		t.declare(u.PkgImport, u.AST)
+	}
 }
 
 func (t *ProjectSymbolTable) addStructFields(sf StructFieldMap) {
@@ -371,7 +405,7 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 		}
 	}
 	res.Hash = hex.EncodeToString(h.Sum(nil))[:16]
-	res.Errors = append(res.Errors, checkLynDotImports(res.Units, symTable)...)
+	reparseLynDotImports(res, symTable)
 
 	// Pass 2a: Compile each file to discover cross-file RPC calls
 	crossRPC := make(map[string]bool)
@@ -1358,6 +1392,7 @@ func scanPlainGoPackages(absDir, modPath string, overrides map[string]string, sy
 			imports[alias] = impPath
 		}
 		symTable.addStructs(extractStructs(astFile, srcStr, fset, imports, pkgImport))
+		symTable.declare(pkgImport, astFile)
 		for _, decl := range astFile.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if !ok || fd.Recv != nil {

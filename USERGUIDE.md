@@ -167,7 +167,7 @@ func Index() Node {
 }
 ```
 
-It works per file and means exactly what `lyn.State`, `lyn.Node` and `lyn.PageRequest` mean. A name the file declares itself (a variable, a parameter) is the file's own, as in Go. A function or type of the package with the name of one of lyn's (say a `Filter` in another file) is a compile error in a file with the dot import, because Go doesn't allow both.
+It works per file and means exactly what `lyn.State`, `lyn.Node` and `lyn.PageRequest` mean. Your own names come first: a variable or parameter of the file, and a function, type, variable or constant of the package (in any `.lyng` or `.go` file of it) keep their meaning even when lyn has the same name. For example, if your package has an `AdminStats` type, a bare `AdminStats` is yours; to use lyn's in that file, import lyn by name too and write `lyn.AdminStats`.
 
 **Important:** Generated `*_lyn.go` files NEVER pollute your `ui/` directory. They live strictly in `.lyn-cache/gen/` and are transparently mapped using Go's `-overlay=.lyn-cache/overlay.json` flag.
 

@@ -215,6 +215,12 @@ func ParseUnit(file, pkgImport, src string) (unit *SourceUnit, err error) {
 }
 
 func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
+	return parseUnitKeeping(file, pkgImport, src, nil)
+}
+
+// parseUnitKeeping parses like ParseUnit; in a file that imports lyn with a dot, the names in keep are the package's
+// own, not lyn's.
+func parseUnitKeeping(file, pkgImport, src string, keep map[string]bool) (*SourceUnit, error) {
 	runPanicHook("parse")
 	ext, err := ExtractJSX(file, src)
 	if err != nil {
@@ -223,7 +229,7 @@ func parseUnit(file, pkgImport, src string) (*SourceUnit, error) {
 		}
 		return nil, err
 	}
-	dotAt := rewriteLynDotImport(file, ext)
+	dotAt := rewriteLynDotImport(file, ext, keep)
 
 	fset := token.NewFileSet()
 	astFile, parseErr := parser.ParseFile(fset, file, ext.GoSource, parser.ParseComments)

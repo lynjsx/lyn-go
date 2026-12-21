@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -147,17 +149,27 @@ func TestDotImportLynWithNamedImportToo(t *testing.T) {
 	}
 }
 
-func TestDotImportLynNameThePackageDeclares(t *testing.T) {
-	page := "package demo\n\nimport . \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Page() Node {\n\treturn <p>{Filter(\"x\")}</p>\n}\n"
-	helper := "package demo\n\nfunc Filter(s string) string { return s }\n"
-	t1, _ := ParseUnit("page.lyng", "demo", page)
-	t2, _ := ParseUnit("helper.lyng", "demo", helper)
-	syms := newProjectSymbolTable()
-	syms.addUnit(t1)
-	syms.addUnit(t2)
-	errs := checkLynDotImports([]*SourceUnit{t1, t2}, syms)
-	if len(errs) != 1 || !strings.Contains(errs[0].Message, "package demo declares Filter, which this file also gets from import . lyn") || errs[0].File != "page.lyng" || errs[0].Line != 3 {
-		t.Fatalf("errors: %v", errs)
+func TestDotImportLynPackageNamesComeFirst(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "go.mod", "module shop\n\ngo 1.24\n")
+	writeFile(t, dir, "ui/pages/index.lyng", "package pages\n\nimport . \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Index() Node {\n\tc := State(1)\n\ts := AdminStats{Users: c}\n\treturn <p>{Filter(\"x\")} {s.Users} {c}</p>\n}\n")
+	// the package's own AdminStats (lyn has one too) in a plain .go file, and a Filter (lyn has one too) in a .lyng file
+	writeFile(t, dir, "ui/pages/stats.go", "package pages\n\ntype AdminStats struct{ Users int }\n")
+	writeFile(t, dir, "ui/pages/helpers.lyng", "package pages\n\nfunc Filter(s string) string { return s }\n")
+	res, err := CompileProject(dir, true)
+	if err != nil || len(res.Errors) > 0 {
+		t.Fatalf("CompileProject failed: %v %v", err, res.Errors)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, ".lyn-cache", "gen", "ui", "pages", "index_lyn.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := string(b)
+	if strings.Contains(gen, "lyn.AdminStats") || strings.Contains(gen, "lyn.Filter") {
+		t.Errorf("the package's own names should win:\n%s", gen)
+	}
+	if !strings.Contains(gen, `lyn.RenderState(__lyn, "c"`) || !strings.Contains(gen, "AdminStats{Users: c}") {
+		t.Errorf("generated:\n%s", gen)
 	}
 }
 

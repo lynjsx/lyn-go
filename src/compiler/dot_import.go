@@ -1,7 +1,6 @@
 package compiler
 
 import (
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/scanner"
@@ -20,8 +19,9 @@ import (
 //		...
 //
 // The compiler knows lyn's calls by their `lyn.` (lyn.State, lyn.Map, lyn.PagePath, ...), so right after the JSX is
-// taken out such a file is read as if it said `lyn.State(0)`: a bare name of lyn that the file doesn't declare gets
-// `lyn.` in front, and the import is named lyn. Offset segments record each insertion, so errors and source maps
+// taken out such a file is read as if it said `lyn.State(0)`: a bare name of lyn that neither the file nor its
+// package declares gets `lyn.` in front, and the import is named lyn. (Go would reject a package-level name that the
+// dot import also brings; here the package's own name wins, as with plain component tags.) Offset segments record each insertion, so errors and source maps
 // still point at what the developer wrote.
 
 // dotImportLynSpec finds `import . ".../lyn"` in Go source and says whether the file also imports lyn by the name lyn.
@@ -55,10 +55,11 @@ type goSrcEdit struct {
 	text       string
 }
 
-// rewriteLynDotImport puts `lyn.` before the bare lyn names of a file that imports lyn with a dot. It changes
+// rewriteLynDotImport puts `lyn.` before the bare lyn names of a file that imports lyn with a dot, except the names
+// in keep, which its package declares. It changes
 // ext.GoSource, ext.Segments and the expressions of ext.Trees, and gives the import's offset in the original text; a
 // file without that import is left as it is (-1).
-func rewriteLynDotImport(file string, ext *ExtractedSource) int {
+func rewriteLynDotImport(file string, ext *ExtractedSource, keep map[string]bool) int {
 	if !strings.Contains(ext.GoSource, lynImportPath) {
 		return -1
 	}
@@ -82,7 +83,7 @@ func rewriteLynDotImport(file string, ext *ExtractedSource) int {
 
 	// Go code: go/parser resolves names in the file's own scopes; what stays unresolved and is lyn's is lyn's.
 	for _, id := range f.Unresolved {
-		if lynExports[id.Name] {
+		if lynExports[id.Name] && !keep[id.Name] {
 			at := off(id.Pos())
 			edits = append(edits, goSrcEdit{start: at, end: at, text: "lyn."})
 		}
@@ -90,6 +91,9 @@ func rewriteLynDotImport(file string, ext *ExtractedSource) int {
 
 	// Names the file declares anywhere: a markup expression may use a local of the code around it.
 	declared := map[string]bool{}
+	for name := range keep {
+		declared[name] = true
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok && id.Obj != nil && id.Obj.Pos() == id.Pos() {
 			declared[id.Name] = true
@@ -140,30 +144,42 @@ func rewriteLynDotImport(file string, ext *ExtractedSource) int {
 	return at
 }
 
-// checkLynDotImports reports a name that a package declares and that a file of it also gets from lyn's dot import:
-// Go doesn't allow both, and the file would quietly use lyn's.
-func checkLynDotImports(units []*SourceUnit, t *ProjectSymbolTable) []*CompileError {
-	var errs []*CompileError
-	for _, u := range units {
+// reparseLynDotImports reads again each file that imports lyn with a dot and whose package declares, in another file,
+// a name that lyn has too: that name is the package's (the package's own names come first, as with plain tags).
+func reparseLynDotImports(res *ProjectResult, t *ProjectSymbolTable) {
+	for i, u := range res.Units {
 		if u.LynDotImport < 0 || u.AST == nil {
 			continue
 		}
-		var clash []string
-		for name := range lynExports {
-			if t.ComponentsByPkg[u.PkgImport][name] != nil || t.FuncsByPkg[u.PkgImport][name] != nil ||
-				t.PlainGoFuncs[u.PkgImport][name] != nil || t.Structs[structKey(u.PkgImport, name)] != nil {
-				clash = append(clash, name)
+		keep := map[string]bool{}
+		for name := range t.DeclaredByPkg[u.PkgImport] {
+			if lynExports[name] {
+				keep[name] = true
 			}
 		}
-		if len(clash) == 0 {
+		if len(keep) == 0 {
 			continue
 		}
-		sort.Strings(clash)
-		errs = append(errs, NewError(u.File, u.Original, u.LynDotImport,
-			fmt.Sprintf("package %s declares %s, which this file also gets from import . lyn", u.Package, strings.Join(clash, ", ")),
-			fmt.Sprintf("Go allows only one of them: rename %s, or import lyn by name in this file.", clash[0])))
+		nu, _ := parseUnitKeeping(u.File, u.PkgImport, u.Original, keep)
+		if nu == nil {
+			continue
+		}
+		old := map[*CompileError]bool{}
+		for _, e := range u.Errors {
+			old[e] = true
+		}
+		errs := res.Errors[:0]
+		for _, e := range res.Errors {
+			if !old[e] {
+				errs = append(errs, e)
+			}
+		}
+		res.Errors = append(errs, nu.Errors...)
+		res.Units[i] = nu
+		if nu.AST != nil {
+			t.addUnit(nu)
+		}
 	}
-	return errs
 }
 
 // exprDeclaredNames gives the names an expression declares (`x :=`, `var x`, parameters of its func literals).
