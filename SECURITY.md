@@ -24,4 +24,5 @@ Security fixes are made on the latest release line only.
 ## Scope
 
 This policy covers the Go module `github.com/lynjsx/lyn-go` (the `lyn` package, `src/*`,
-the `lyn` CLI and the embedded browser runtime) and the VS Code extension in `editors/vscode`.
+the `lyn` CLI and the embedded browser runtime). Editor plugins are in
+[lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors).

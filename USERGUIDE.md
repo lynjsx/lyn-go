@@ -1744,14 +1744,11 @@ vim.lsp.config('lyn', { cmd = { 'lyn', 'lsp' }, filetypes = { 'lyng' }, root_mar
 vim.lsp.enable('lyn')
 ```
 
-### Install the VS Code Extension (`0.2.0`)
+### Install the VS Code Extension
 
-From the `lyn-go` repository:
-```bash
-code --install-extension editors/vscode/lyn-go-vscode-0.2.0.vsix --force
-```
+Download the `.vsix` of the latest `vscode-v…` release of [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors/releases?q=vscode-v&expanded=true) and run "Extensions: Install from VSIX" (or `code --install-extension lyn-vscode-<version>.vsix`).
 
-Includes light/dark `.lyng` file icons, `//lyn:service` & v0.8.0 builtin highlighting/snippets, live diagnostics, and optional `"lyn.lsp.enable": true` stdio LSP mode.
+It works in VS Code, Cursor, Windsurf and VSCodium, and includes light/dark `.lyng` file icons, highlighting, snippets, hover and go to definition across packages, and live diagnostics from `lyn lsp`. Plugins for other editors are in the same repository.
 
 ### CLI Command Quick Reference
 

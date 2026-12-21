@@ -44,7 +44,7 @@ If you see `"name":"lyn-lsp"`, the server works. The `version` is the Lyn-Go rel
 
 **Step 3. Tell your editor about it.** Pick your editor:
 
-- **VS Code**: install the extension from the `lyn-go` repository with `code --install-extension editors/vscode/lyn-go-vscode-0.2.0.vsix --force`. It works without more setup; see [VS Code](#vs-code) for its two modes.
+- **VS Code** (and Cursor, Windsurf, VSCodium): install the Lyn extension from [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors); see [VS Code](#vs-code). It works without more setup.
 - **Neovim 0.11+**: add the [Neovim snippet](#neovim-vimlspconfig-neovim-011) to your `init.lua`.
 - **Helix**: add the [Helix snippet](#helix-confighelixlanguagestoml) to `~/.config/helix/languages.toml`.
 - **Zed**: see the [Zed snippet](#zed-configzedsettingsjson) and its note.
@@ -214,7 +214,7 @@ Pass the file's absolute path: with a relative path the analyzer may not find th
 **The editor cannot start the server.**
 - Symptom: the editor logs "command not found", "spawn lyn ENOENT" or "server exited", and nothing is underlined.
 - Cause: the editor does not find `lyn`. Editors started from the Dock or a desktop menu (common on macOS) do not read your shell's PATH settings.
-- Fix: use the full path in the editor config, such as `cmd = { '/usr/local/bin/lyn', 'lsp' }` in Neovim, `command = "/usr/local/bin/lyn"` in Helix, or `"lyng.binPath"` in VS Code.
+- Fix: use the full path in the editor config, such as `cmd = { '/usr/local/bin/lyn', 'lsp' }` in Neovim, `command = "/usr/local/bin/lyn"` in Helix, or `"lyn.go.binPath"` in VS Code.
 
 **The server never starts for `.lyng` files.**
 - Cause: the editor does not know that `.lyng` is a file type, so it never starts the server.
@@ -245,7 +245,7 @@ Pass the file's absolute path: with a relative path the analyzer may not find th
 ## FAQ
 
 **Do I need `lyn lsp` if I use the VS Code extension?**
-No. By default the extension runs `lyn tool check`, `lyn tool lookup` and `lyn tool symbols` for each request. Set `"lyn.lsp.enable": true` to make it use `lyn lsp` instead. Both give diagnostics, hover, Go to Definition and completion.
+The extension starts it for you, for the errors as you type. Hover, Go to Definition and completion across packages also work without it (`"lyn.lsp.enable": false`).
 
 **Does the server change or save my files?**
 No. It only reads the text the editor sends (including unsaved changes) and the other `.lyng` files of the project on disk.
@@ -377,19 +377,13 @@ language-servers = ["lyn-lsp"]
 
 #### VS Code
 
-Install the packaged `lyn-go-vscode-0.2.0.vsix` extension (`editors/vscode/`):
+Download the `.vsix` of the latest `vscode-v…` release of [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors/releases?q=vscode-v&expanded=true) and run "Extensions: Install from VSIX" (or `code --install-extension lyn-vscode-<version>.vsix`).
 
-```bash
-code --install-extension editors/vscode/lyn-go-vscode-0.2.0.vsix --force
-```
-
-It adds `.lyng` syntax highlighting, light and dark file icons, snippets (`lcomp`, `lpage`, `llayout`, `lstate`, `lroute`, `lapi`, `lauth`, `lservice`, `lcall`, `llive`, `lupload`, ...), auto-closing JSX tags, and the commands "Lyn-Go: Compile & Preview Go + JS", "Start Dev Server", "Build Single Binary", "Check Project", "List Routes & RPCs" and "Open Lyn Studio".
-
-By default the VS Code extension runs in built-in CLI tool mode (`lyn tool check|lookup|symbols`). To switch VS Code to the stdio `lyn lsp` server instead, add to `.vscode/settings.json` or User Settings:
+It adds `.lyng` syntax highlighting, light and dark file icons, snippets (`lcomp`, `lpage`, `llayout`, `lstate`, `lroute`, `lapi`, `lauth`, `lservice`, `lcall`, `llive`, `lupload`, ...), auto-closing JSX tags, hover and go to definition across packages, and Lyn's commands (compile and preview, start the dev server, check the project, list routes, open Lyn Studio). It starts `lyn lsp` for `.lyng` files; to turn that off, add to `.vscode/settings.json` or User Settings:
 
 ```json
 {
-  "lyn.lsp.enable": true
+  "lyn.lsp.enable": false
 }
 ```
 
@@ -397,15 +391,14 @@ Settings of the extension:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `lyng.binPath` | `""` | Path to the `lyn` binary. Empty: look for `bin/lyn` in the file's folders and the workspace, then a `lyn-go` checkout (`go run ./cmd/lyn`), then `lyn` on PATH. |
-| `lyng.goPath` | `"go"` | Go binary used for the `go run` fallback. |
-| `lyng.diagnostics.enable` | `true` | Live diagnostics for `.lyng` files. |
-| `lyng.autoCloseTags` | `true` | Insert the closing JSX tag when you type `>`. |
-| `lyng.serve.host` | `"127.0.0.1"` | Host for "Start Dev Server". |
-| `lyng.serve.port` | `8080` | Port for "Start Dev Server" and "Open Lyn Studio". |
-| `lyn.lsp.enable` | `false` | Use `lyn lsp` instead of the CLI tool mode. |
+| `lyn.go.binPath` | `""` | Path to the `lyn` binary. Empty: look for `bin/lyn` in the file's folders and the workspace, then a `lyn-go` checkout (`go run ./cmd/lyn`), then `lyn` on PATH. |
+| `lyn.lsp.enable` | `true` | Start `lyn lsp` for `.lyng` files. |
+| `lyn.diagnostics.enable` | `true` | Live diagnostics. |
+| `lyn.autoCloseTags` | `true` | Insert the closing JSX tag when you type `>`. |
+| `lyn.serve.host` | `"127.0.0.1"` | Host for "Start Dev Server". |
+| `lyn.serve.port` | `8080` | Port for "Start Dev Server" and "Open Lyn Studio". |
 
-#### `lyn tool` (used by the VS Code extension)
+#### `lyn tool` (for editor plugins without a language server client)
 
 `lyn tool <mode> <file.lyng> [name]` reads the file's current text from stdin (or from disk if stdin is empty) and prints one JSON object:
 
