@@ -4,7 +4,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"coop/data"
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -17,9 +16,9 @@ func Loans() lyn.Node {
 	}
 	initQuote := data.PreviewLoanQuote(cfgID, 20000, 12, 0)
 	return (
-		<components.Shell title="Loans & Co-Makers" subtitle="Configurable Loan Products, Live Amortization Quote, Co-Maker Guarantees & Repayments" activePath="/loans" member={view.Member} badges={data.GetNavBadges(m.ID)}>
-			<components.LoansPortal initial={view} initialQuote={initQuote} />
-			<components.CoMakerCheck />
-		</components.Shell>
+		<Shell title="Loans & Co-Makers" subtitle="Configurable Loan Products, Live Amortization Quote, Co-Maker Guarantees & Repayments" activePath="/loans" member={view.Member} badges={data.GetNavBadges(m.ID)}>
+			<LoansPortal initial={view} initialQuote={initQuote} />
+			<CoMakerCheck />
+		</Shell>
 	)
 }

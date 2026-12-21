@@ -426,7 +426,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 func Inbox() lyn.Node {
@@ -435,7 +434,7 @@ func Inbox() lyn.Node {
 	return (
 		<main>
 			<p>{messages} messages</p>
-			<components.ConfirmButton label="Delete all" onConfirm={() => messages = 0} />
+			<ConfirmButton label="Delete all" onConfirm={() => messages = 0} />
 		</main>
 	)
 }

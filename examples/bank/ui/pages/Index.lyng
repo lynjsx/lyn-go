@@ -6,7 +6,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"bank/core"
-	"bank/ui/components"
 	"bank/ui/lib"
 )
 
@@ -22,7 +21,7 @@ func Index() lyn.Node {
 	sum, _ := core.Default().GetBranchSummary(ctx)
 
 	return (
-		<components.BankShell user={user} active="home">
+		<BankShell user={user} active="home">
 			<div class="page-head">
 				<div>
 					<h1>Welcome back, {user.Name}</h1>
@@ -78,6 +77,6 @@ func Index() lyn.Node {
 					)}
 				</div>
 			</div>
-		</components.BankShell>
+		</BankShell>
 	)
 }

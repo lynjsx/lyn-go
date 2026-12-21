@@ -6,7 +6,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 
 	"coop/data"
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -26,8 +25,8 @@ func Appliances() lyn.Node {
 		initQuote = data.PreviewLoanQuote(appCfg.ID, fin, 12, 2500)
 	}
 	return (
-		<components.Shell title="Appliance Loans" subtitle="Coop Mart Appliance & Gadget Installment Configurator & Delivery Tracker" activePath="/appliances" member={view.Member} badges={data.GetNavBadges(m.ID)}>
-			<components.AppliancePortal initial={view} appCfg={appCfg} initialQuote={initQuote} />
-		</components.Shell>
+		<Shell title="Appliance Loans" subtitle="Coop Mart Appliance & Gadget Installment Configurator & Delivery Tracker" activePath="/appliances" member={view.Member} badges={data.GetNavBadges(m.ID)}>
+			<AppliancePortal initial={view} appCfg={appCfg} initialQuote={initQuote} />
+		</Shell>
 	)
 }

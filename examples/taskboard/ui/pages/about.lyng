@@ -3,7 +3,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"taskboard/ui/components"
 )
 
 // /about — zero state, zero event handlers, zero bytes of component JavaScript.
@@ -23,17 +22,17 @@ func About() lyn.Node {
 
 				<div class="tb-feature-grid">
 					<div class="tb-feature-item">
-						<div class="tb-feature-icon"><components.IconBolt /></div>
+						<div class="tb-feature-icon"><IconBolt /></div>
 						<h2>Single Static Binary</h2>
 						<p>Compiles via <code>CGO_ENABLED=0 lyn build</code> into one standalone executable with embedded styles and pure-Go state.</p>
 					</div>
 					<div class="tb-feature-item">
-						<div class="tb-feature-icon"><components.IconLayers /></div>
+						<div class="tb-feature-icon"><IconLayers /></div>
 						<h2>Typed Go RPCs</h2>
 						<p>Drag-and-drop transitions, task creation, and deletion compile into strongly typed <code>POST /_lyn/rpc</code> calls.</p>
 					</div>
 					<div class="tb-feature-item">
-						<div class="tb-feature-icon"><components.IconCheckCircle /></div>
+						<div class="tb-feature-icon"><IconCheckCircle /></div>
 						<h2>Shallow URL Sync</h2>
 						<p>Priority filters synchronize cleanly with the URL query string via <code>lyn.Navigate</code> without full page reloads.</p>
 					</div>
@@ -41,7 +40,7 @@ func About() lyn.Node {
 
 				<div class="tb-about-foot">
 					<a class="tb-btn tb-btn-primary" href="/">
-						<components.IconArrowLeft />
+						<IconArrowLeft />
 						<span>Back to TaskBoard</span>
 					</a>
 				</div>

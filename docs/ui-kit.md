@@ -28,24 +28,17 @@ lyn ui:install ../status_badge.lyn-ui.json                                  # in
 
 ## Using a kit component on a page
 
-After `lyn ui:add`, the component lives in the Go package `components` (folder `ui/components/`). A page in `ui/pages/` is a different package, so it imports the folder and calls the component with the package name in front, like any Go function from another package:
+After `lyn ui:add`, the component lives in the Go package `components` (folder `ui/components/`). Any page uses it by its name, as in its own package. Lyn finds the package and imports it:
 
 ```go
-import (
-	"github.com/lynjsx/lyn-go/lyn"
-
-	"app/ui/components" // <module name from go.mod>/ui/components
-)
-
-// ...
-<components.DataTable columns={columns} rows={rows} pageSize={10} />
+<DataTable columns={columns} rows={rows} pageSize={10} />
 ```
 
+- Types that come with a component are Go types of the package `components`, so for them the page imports it and writes the package name: `components.TableColumn`, `components.VirtualColumn`, `components.CrudRecord`.
 - **The import path starts with your module name**, the first line of `go.mod`. `lyn new app` gives `module app`, so the path is `"app/ui/components"`. If your `go.mod` says `module my-shop`, write `"my-shop/ui/components"`. Every example below uses `app`.
-- Types that come with a component also need the prefix: `components.TableColumn`, `components.VirtualColumn`, `components.CrudRecord`.
-- Inside `ui/components/` itself (the same package) you write `<DataTable ... />` without the prefix, for example in a `TeamTable` component that wraps a DataTable with fixed columns.
-- Props are written like HTML attributes. Wrap Go values in `{ }`; a plain string can use quotes: `<components.Modal title="Edit" triggerLabel={label}>`. Prop names are the Go parameter names (camelCase: `pageSize`, `rowHeight`).
-- A prop is required unless the component lists it in a `//lyn:optional` comment. Leaving out a required prop is an error from `lyn check` (`<components.DataTable> is missing required prop "pageSize"`). Optional props you leave out get Go's zero value (`0`, `""`), and the component replaces that zero with its default.
+- When two packages of the app have a component of the same name, `lyn check` asks which one you mean. Write it with the package name: `<components.DataTable ... />`.
+- Props are written like HTML attributes. Wrap Go values in `{ }`; a plain string can use quotes: `<Modal title="Edit" triggerLabel={label}>`. Prop names are the Go parameter names (camelCase: `pageSize`, `rowHeight`).
+- A prop is required unless the component lists it in a `//lyn:optional` comment. Leaving out a required prop is an error from `lyn check` (`<DataTable> is missing required prop "pageSize"`). Optional props you leave out get Go's zero value (`0`, `""`), and the component replaces that zero with its default.
 
 ## Which component should I use?
 
@@ -208,7 +201,7 @@ func Customers() lyn.Node {
 	return (
 		<main>
 			<h1>Customers</h1>
-			<components.DataTable columns={columns} rows={rows} pageSize={5} />
+			<DataTable columns={columns} rows={rows} pageSize={5} />
 		</main>
 	)
 }
@@ -272,7 +265,7 @@ func Orders() lyn.Node {
 	return (
 		<main>
 			<h1>Open orders</h1>
-			<components.DataTable columns={columns} rows={loadOrders()} pageSize={10} />
+			<DataTable columns={columns} rows={loadOrders()} pageSize={10} />
 		</main>
 	)
 }
@@ -317,7 +310,7 @@ func DataTable(columns []TableColumn, rows []map[string]string, pageSize int, em
 				<div class="empty-state">{emptyText}</div>
 ```
 
-Pages can now write `<components.DataTable ... emptyText="No invoices yet." />`.
+Pages can now write `<DataTable ... emptyText="No invoices yet." />`.
 
 **A colored badge in one column.** Find the cell (`return <td key={c.Key}>{r[c.Key]}</td>`) and decide per column:
 
@@ -360,7 +353,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/db"
 
-	"app/ui/components"
 )
 
 const postsPerPage = 20
@@ -404,7 +396,7 @@ func Posts() lyn.Node {
 					return <li key={p.ID}>{p.Title}</li>
 				})}
 			</ul>
-			<components.Pagination totalItems={int(total)} perPage={postsPerPage} initialPage={page} baseURL="/posts?page=" />
+			<Pagination totalItems={int(total)} perPage={postsPerPage} initialPage={page} baseURL="/posts?page=" />
 		</main>
 	)
 }
@@ -435,7 +427,6 @@ import (
 
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 var allFruits = []string{"apple", "apricot", "avocado", "banana", "blackberry", "blueberry", "cherry", "coconut", "cranberry", "date", "fig", "grape", "grapefruit", "guava", "kiwi", "lemon", "lime", "mango", "melon", "orange", "papaya", "peach", "pear", "pineapple", "plum", "raspberry", "strawberry"}
@@ -466,7 +457,7 @@ func Fruits() lyn.Node {
 					return <li key={f}>{f}</li>
 				})}
 			</ul>
-			<components.Pagination totalItems={len(matches)} perPage={perPage} initialPage={page} baseURL={"/fruits?q=" + url.QueryEscape(q) + "&page="} />
+			<Pagination totalItems={len(matches)} perPage={perPage} initialPage={page} baseURL={"/fruits?q=" + url.QueryEscape(q) + "&page="} />
 		</main>
 	)
 }
@@ -495,7 +486,7 @@ After `lyn ui:add Pagination`, edit `ui/components/pagination.lyng`. The link-mo
 
 ## Modal
 
-A button that opens a dialog over the page. Whatever you put between `<components.Modal ...>` and `</components.Modal>` (the **children**) appears inside the dialog, including forms with their own handlers. The dark backdrop uses the `overlay` z-index layer and the dialog takes the next number in the `modal` layer, so dialogs opened from dialogs stack correctly (see [ui.md](ui.md#open-a-dialog-on-top-of-another-dialog)).
+A button that opens a dialog over the page. Whatever you put between `<Modal ...>` and `</Modal>` (the **children**) appears inside the dialog, including forms with their own handlers. The dark backdrop uses the `overlay` z-index layer and the dialog takes the next number in the `modal` layer, so dialogs opened from dialogs stack correctly (see [ui.md](ui.md#open-a-dialog-on-top-of-another-dialog)).
 
 ### Quick start: a form inside a dialog
 
@@ -515,7 +506,6 @@ import (
 
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 // SendFeedback runs on the server; the form's submit handler calls it as an RPC.
@@ -539,7 +529,7 @@ func Contact() lyn.Node {
 	return (
 		<main>
 			<h1>Contact us</h1>
-			<components.Modal triggerLabel="Send feedback" title="Send feedback" bodyText="We usually answer within a day.">
+			<Modal triggerLabel="Send feedback" title="Send feedback" bodyText="We usually answer within a day.">
 				<form onSubmit={(e) => {
 					e.preventDefault()
 					reply, err := SendFeedback(email, message)
@@ -556,7 +546,7 @@ func Contact() lyn.Node {
 					<button type="submit">Send</button>
 					{status != "" ? <p role="status">{status}</p> : nil}
 				</form>
-			</components.Modal>
+			</Modal>
 		</main>
 	)
 }
@@ -665,7 +655,7 @@ func Events() lyn.Node {
 	return (
 		<main>
 			<h1>Events</h1>
-			<components.VirtualList rows={eventRows()} columns={columns} rowHeight={36} height={400} />
+			<VirtualList rows={eventRows()} columns={columns} rowHeight={36} height={400} />
 		</main>
 	)
 }
@@ -740,7 +730,7 @@ func Contacts() lyn.Node {
 
 	return (
 		<main>
-			<components.CrudPanel title="Contacts" initial={people} />
+			<CrudPanel title="Contacts" initial={people} />
 		</main>
 	)
 }
@@ -897,7 +887,7 @@ func AddressBook() lyn.Node {
 
 	return (
 		<main>
-			<components.ContactsPanel title="Contacts" initial={initial} />
+			<ContactsPanel title="Contacts" initial={initial} />
 		</main>
 	)
 }
@@ -974,7 +964,7 @@ path, err := ui.InstallRemote(ctx, "", "", "DataTable", ".") // downloads, compi
 Cause: the import path doesn't start with your module name. `lyn check` doesn't catch this; `lyn build` does.
 Fix: use the first line of `go.mod`: `module my-shop` means `import "my-shop/ui/components"`.
 
-**`lyn check` says `<components.DataTable> is missing required prop "pageSize"`.**
+**`lyn check` says `<DataTable> is missing required prop "pageSize"`.**
 Cause: `pageSize` (DataTable), `perPage` and `initialPage` (Pagination), `title` and `triggerLabel` (Modal) and `title`/`initial` (CrudPanel) are required props.
 Fix: pass them. `pageSize={0}` means "use the default of 10".
 

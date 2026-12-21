@@ -3,7 +3,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -15,5 +14,5 @@ func Login() lyn.Node {
 		lyn.PageRedirect("/")
 	}
 	lyn.PageTitle("Sign In — BayaniCoop")
-	return <div class="auth-page"><components.LoginCard /></div>
+	return <div class="auth-page"><LoginCard /></div>
 }

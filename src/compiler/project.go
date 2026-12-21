@@ -219,10 +219,43 @@ func (t *ProjectSymbolTable) ResolveComponent(unit *SourceUnit, pkgAlias, name s
 			return nil
 		}
 	}
-	if m, ok := t.ComponentsByPkg[targetPkg]; ok {
+	if m, ok := t.ComponentsByPkg[targetPkg]; ok && m[name] != nil {
 		return m[name]
 	}
+	if pkgAlias != "" || t.FuncsByPkg[targetPkg][name] != nil || t.PlainGoFuncs[targetPkg][name] != nil {
+		return nil
+	}
+	// <Badge /> names a component of another package of the project, when only one package has it
+	if found := t.componentsNamed(name); len(found) == 1 {
+		return found[0]
+	}
 	return nil
+}
+
+// componentsNamed gives the components called name in all packages of the project, by import path.
+func (t *ProjectSymbolTable) componentsNamed(name string) []*ComponentInfo {
+	var out []*ComponentInfo
+	for _, m := range t.ComponentsByPkg {
+		if c := m[name]; c != nil {
+			out = append(out, c)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PkgImport < out[j].PkgImport })
+	return out
+}
+
+// ComponentPackages gives the import paths of the packages that have a component called name, when a plain
+// <name /> in unit's package could mean any of them: nothing when that package has a component or function of the name.
+func (t *ProjectSymbolTable) ComponentPackages(unit *SourceUnit, name string) []string {
+	own := unit.PkgImport
+	if t.ComponentsByPkg[own][name] != nil || t.FuncsByPkg[own][name] != nil || t.PlainGoFuncs[own][name] != nil {
+		return nil
+	}
+	var out []string
+	for _, c := range t.componentsNamed(name) {
+		out = append(out, c.PkgImport)
+	}
+	return out
 }
 
 // ResolveStructField maps a Go field of a struct (by bare struct name) to its JSON key; with structName "" it

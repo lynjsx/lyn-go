@@ -3,7 +3,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"coop/ui/components"
 	"coop/ui/lib"
 )
 
@@ -30,7 +29,7 @@ func Pending() lyn.Node {
 				</div>
 				<div class="row-actions">
 					<a class="btn btn-primary" href="/pending">Refresh Status</a>
-					<components.SignOutButton btnClass="btn" btnStyle="" />
+					<SignOutButton btnClass="btn" btnStyle="" />
 				</div>
 			</div>
 		</div>

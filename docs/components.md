@@ -1,6 +1,6 @@
 # Components, state and server functions
 
-A **component** is a piece of a web page written as a Go function. It returns markup (HTML written inside Go, called [JSX](glossary.md#jsx)), and you use it like an HTML tag: `<components.Badge label="New" />`. This page shows how to write components in `.lyng` files: how to make them react to clicks and typing, how they talk to the server, and how to build lists, forms, dialogs and uploads with them.
+A **component** is a piece of a web page written as a Go function. It returns markup (HTML written inside Go, called [JSX](glossary.md#jsx)), and you use it like an HTML tag: `<Badge label="New" />`. This page shows how to write components in `.lyng` files: how to make them react to clicks and typing, how they talk to the server, and how to build lists, forms, dialogs and uploads with them.
 
 Read it after [USERGUIDE §3](../USERGUIDE.md#3-tiny-ui-examples-one-concept-at-a-time) (or the [tutorial](tutorial.md)). For the exact Go you can write inside event handlers, see [browser-code.md](browser-code.md).
 
@@ -10,7 +10,7 @@ Every snippet below is a complete file. Put pages in `ui/pages/`, shared compone
 
 ## The rules
 
-- **A function that returns `lyn.Node` is a component.** Start its name with a capital letter. `func Badge(label string) lyn.Node` is used as `<Badge label="New" />` in the same package, or `<components.Badge label="New" />` from another one. Its parameters are the tag's attributes, called **props**.
+- **A function that returns `lyn.Node` is a component.** Start its name with a capital letter. `func Badge(label string) lyn.Node` is used as `<Badge label="New" />`, in its own package and in any other package of the app: Lyn finds the package and imports it. When two packages have a component of the same name, `lyn check` asks which one you mean: write `<components.Badge ... />`. Its parameters are the tag's attributes, called **props**.
 - **Any other function is plain Go.** `func pluralize(n int, word string) string` stays a normal function you can call anywhere. When browser code calls it, an **unexported** function like this one runs as a copy compiled to JavaScript; only **exported** functions (and ones with a guard such as `//lyn:auth`) are server functions, which the browser calls over HTTP.
 - **`lyn.State(...)` makes a value reactive.** `count := lyn.State(0)` renders `0` on the server. When an event handler changes `count`, every place on the page that shows it updates. See [reactive state](glossary.md#reactive-state).
 - **The component body runs on the server.** It runs once per request, so you can query the database, read files or call any Go package there to build the HTML and the first value of your state.
@@ -411,7 +411,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 type Chore struct {
@@ -437,7 +436,7 @@ func Chores() lyn.Node {
 							}
 							return x
 						})}>{c.Title}</button>
-						<components.StatusPill done={c.Done} />
+						<StatusPill done={c.Done} />
 					</li>
 				)
 			})}
@@ -736,7 +735,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 func Dashboard() lyn.Node {
@@ -746,7 +744,7 @@ func Dashboard() lyn.Node {
 	return (
 		<div>
 			<button onClick={() => current++}>Increment</button>
-			<components.CounterBadge label="Clicks" count={current} double={double} />
+			<CounterBadge label="Clicks" count={current} double={double} />
 		</div>
 	)
 }
@@ -770,7 +768,7 @@ func Stepper(total int) lyn.Node {
 }
 ```
 
-Use it as `<components.Stepper total={total} />` in a page that has `total := lyn.State(0)` (the page in the next section does). Click "mine" and then the parent's button: the text shows "Parent total 1, my clicks 1".
+Use it as `<Stepper total={total} />` in a page that has `total := lyn.State(0)` (the page in the next section does). Click "mine" and then the parent's button: the text shows "Parent total 1, my clicks 1".
 
 To let a child run code that belongs to the parent (a "Delete" button inside a reusable dialog), give it a `lyn.Handler` prop. See [Let a child component run the parent's handler](browser-code.md#let-a-child-component-run-the-parents-handler).
 
@@ -787,7 +785,7 @@ package components
 
 import "github.com/lynjsx/lyn-go/lyn"
 
-// Panel wraps whatever you put between <components.Panel> and </components.Panel>.
+// Panel wraps whatever you put between <Panel> and </Panel>.
 // note is optional: callers may leave it out, and it is then "".
 //
 //lyn:optional note
@@ -830,7 +828,6 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 func Settings() lyn.Node {
@@ -839,20 +836,20 @@ func Settings() lyn.Node {
 
 	return (
 		<main>
-			<components.Panel title="Profile">
+			<Panel title="Profile">
 				<p>Signed in as Ana.</p>
-			</components.Panel>
+			</Panel>
 
-			<components.Panel title="Appearance" note="Saved in this browser only.">
+			<Panel title="Appearance" note="Saved in this browser only.">
 				<button onClick={() => dark = !dark}>{dark ? "Use light theme" : "Use dark theme"}</button>
-			</components.Panel>
+			</Panel>
 
-			<components.Drawer title="shipping info">
+			<Drawer title="shipping info">
 				<p>We ship within 2 days.</p>
-			</components.Drawer>
+			</Drawer>
 
 			<button onClick={() => total++}>Parent +1</button>
-			<components.Stepper total={total} />
+			<Stepper total={total} />
 		</main>
 	)
 }
@@ -1160,15 +1157,14 @@ package pages
 import (
 	"github.com/lynjsx/lyn-go/lyn"
 
-	"app/ui/components"
 )
 
 func Shop() lyn.Node {
 	return (
 		<main>
-			<header><components.CartBadge /></header>
-			<components.AddToCart sku="TEA-1" />
-			<components.AddToCart sku="MUG-2" />
+			<header><CartBadge /></header>
+			<AddToCart sku="TEA-1" />
+			<AddToCart sku="MUG-2" />
 		</main>
 	)
 }
@@ -1500,7 +1496,7 @@ You can gate HTML elements, child components, and whole components or server end
   <div permission="catalog.manage" class="admin-tools">
   	<a href="/_lyn/admin#catalog">Manage Catalog</a>
   </div>
-  <components.PricingEditor permission="catalog.pricing" />
+  <PricingEditor permission="catalog.pricing" />
   ```
 - **`isAllowed("key")` / `is_allowed("key")` (or `lyn.IsAllowed("key")`)**: check permissions in component bodies and inline JSX expressions (supports OR expressions like `"catalog.export|catalog.admin"` and wildcards like `"catalog.*"`). When RBAC is active, Lyn injects `<meta name="lyn-permissions" content='[...]'>` into rendered pages so browser updates evaluate the same grants:
   ```go
