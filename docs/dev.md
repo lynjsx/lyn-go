@@ -43,7 +43,7 @@ Open `http://127.0.0.1:8080/hello/Ada`. The first line is your app itself, on a 
 
 The browser tab now shows `Hi, Ada!` without a reload. Change it back.
 
-**Step 3. Open Studio (and jump to Admin).** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Auth & Middleware, Database, Live Hub, Jobs & Queue, Profiler and Diagnostics, plus an `Admin ↗` button in the topbar that opens the built-in Application Admin Console at `/_lyn/admin` (see [admin.md](admin.md)). Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
+**Step 3. Open Studio (and jump to Admin).** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Components (the component graph), Auth & Middleware, Database, Live Hub, Jobs & Queue, Profiler and Diagnostics, plus an `Admin ↗` button in the topbar that opens the built-in Application Admin Console at `/_lyn/admin` (see [admin.md](admin.md)). Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
 
 **Step 4. Cause an error and read it.** In `Greeting`, replace `return "Hello, " + name + "!"` with `return 42` and save. The terminal prints:
 
@@ -495,6 +495,34 @@ To debug tests too, add this to `configurations`:
 }
 ```
 
+### 8. See which component uses which (the component graph)
+
+Use this to find your way around a project: which pages use a component, which props they pass, and who changes a shared value. Open **Studio → Components**.
+
+- Every component is a box: pages (with their route), layouts and components, in columns from the pages to what they render. The `NotFound` page is a page without a route.
+- **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). Tags inside `{...}` count too, for example `<Card />` in a `lyn.Map` callback. A layout's dashed arrow points to the pages it wraps.
+- **Contexts**: each `lyn.Context("cart", map[string]int{})` key is a round box. An orange arrow goes from each component that writes it (a handler assigns to the variable: `cart[sku]++`, `cart = ...`, `delete(cart, sku)`), and from the Go code that gives it its value on the server with `lyn.DefineContext("cart", ...)` (main.go, for example); a dotted one goes to each component that only reads it.
+- Click a box for its details: the props with their Go types (`//lyn:optional` props, handlers and `children` are not required), what it renders and with which props, who renders it (and a required prop they leave out), the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
+- The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and `.lyng` files that couldn't be parsed, are listed when nothing is selected.
+
+The graph comes from the compiler itself (the same parse, symbol table and tag resolution as `lyn check`), so `<Card />` points to the component the compiler would call, in this package or the one other package that has it. The same data as JSON:
+
+```bash
+curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/graph
+```
+
+```text
+{"components":[{"id":"site/ui/pages/products.Product","name":"Product","file":"ui/pages/products/product.lyng","line":11,
+  "kind":"page","route":"/products/{sku}","layouts":["site/ui/pages.Layout"],
+  "props":[{"name":"sku","type":"string","required":true,"default":null}],"renders":[],
+  "contexts":[{"id":"client:cart","key":"cart","kind":"client","access":"write","variable":"cart"}]},...],
+ "contexts":[{"id":"client:cart","key":"cart","kind":"client","default":"map[string]int{}",
+  "readers":["site/ui/pages.Layout","site/ui/pages/products.Product"],"writers":["site/ui/pages/products.Product"]}],
+ "problems":[]}
+```
+
+A component's `id` is its package's import path and its name. `renders` has `{component, tag, props, line}` per tag (`component` is `null` when the tag names no component of the project). Go parameters have no default values, so `default` is always `null`. Every Lyn port answers this shape and draws it with the same view.
+
 ## Common mistakes
 
 **The port is taken.**
@@ -684,6 +712,7 @@ JSON APIs under `/_lyn/studio/api/` (the `POST` ones answer `405 POST required` 
 
 - `GET overview`: counts of pages, endpoints, RPCs and components, Go version, `hot`, `spa`, live hub stats and masked `.env` values.
 - `GET routes`: registered pages, JSON endpoints and RPCs (powers the interactive RPC Playground).
+- `GET graph`: the component graph (components with props, what they render, layouts and the contexts they read or write; see [use case 8](#8-see-which-component-uses-which-the-component-graph)).
 - `GET middlewares`: named middlewares plus pages, endpoints and RPCs with their directives (powers the Middleware Audit).
 - `GET impersonation`, `POST impersonation/start`, `POST impersonation/stop`: dev user impersonation for your own browser session.
 - `GET queues`: `stats` (`queue.QueueStats`), live job `progress` (`queue.Default.AllProgress()`), `pending`, `failed`, `schedules` and `workflows`, plus `POST queues/retry`.

@@ -2,6 +2,7 @@ package dev
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"html"
@@ -284,6 +285,23 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, sub string) {
 			"rpcs":      s.App.Server.All(),
 		})
 
+	case "graph":
+		// Components, props, what renders what, and the contexts each component reads or writes
+		if s.RootDir == "" {
+			writeStudioJSON(w, http.StatusOK, &compiler.Graph{Components: []compiler.GraphComponent{}, Contexts: []compiler.GraphContext{}, Problems: []compiler.GraphProblem{}})
+			return
+		}
+		res, err := safeCompileProject(s.RootDir, false)
+		if res == nil {
+			msg := "the project could not be read"
+			if err != nil {
+				msg = err.Error()
+			}
+			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": msg})
+			return
+		}
+		writeStudioJSON(w, http.StatusOK, res.Graph())
+
 	case "middlewares":
 		writeStudioJSON(w, http.StatusOK, map[string]any{
 			"named":     auth.NamedMiddlewares(),
@@ -559,7 +577,15 @@ func writeStudioJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-const studioHTML = `<!doctype html>
+// studioGraphJS is the component graph view, one file shared by every Lyn port (keep it identical to theirs).
+//
+//go:embed studio-graph.js
+var studioGraphJS string
+
+// studioHTML is the Studio page with the graph view in it.
+var studioHTML = strings.Replace(studioPage, "</body>", "<script>\n"+studioGraphJS+"</script>\n</body>", 1)
+
+const studioPage = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -643,6 +669,7 @@ const studioHTML = `<!doctype html>
   <nav class="tb-center" aria-label="Primary sections">
     <button class="top-nav active" data-tab="overview">Overview</button>
     <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
+    <button class="top-nav" data-tab="graph">Components</button>
     <button class="top-nav" data-tab="auth">Auth &amp; Middleware</button>
     <button class="top-nav" data-tab="db">Database</button>
     <button class="top-nav" data-tab="live">Live Hub</button>
@@ -751,6 +778,7 @@ async function loadTab(tab, sub = null) {
   refreshChrome();
   if (tab === 'overview') return renderOverview(sub || 'summary');
   if (tab === 'routes') return renderRoutes(sub || 'pages');
+  if (tab === 'graph') return renderGraph();
   if (tab === 'auth') return renderAuth(sub || 'impersonation');
   if (tab === 'db') return renderDb(sub || 'tables');
   if (tab === 'live') return renderLive(sub || 'subscriptions');
@@ -758,6 +786,19 @@ async function loadTab(tab, sub = null) {
   if (tab === 'profiler') return renderProfiler(sub || 'all');
   if (tab === 'diagnostics') return renderDiagnostics();
 }
+
+// --- COMPONENT GRAPH (the same view in every Lyn port: studio-graph.js) ---
+async function renderGraph() {
+  setSidebar('<div class="side-group">Components</div><div class="pad muted" style="padding:8px 10px;font-size:12px">Props, what renders what, and who reads or writes each context. Click a box to see its details; scroll to zoom, drag to move.</div>');
+  setMain('<h1>Component graph <button class="btn sec" onclick="renderGraph()">Refresh</button></h1><div id="lyn-graph"><p class="muted">Reading the project…</p></div>');
+  let data;
+  try { data = await api('graph'); } catch (e) { data = { error: String(e) }; }
+  const box = document.getElementById('lyn-graph');
+  if (!box) return;
+  if (data.error) { box.innerHTML = '<div class="card pad"><span class="badge b-err">Error</span> ' + esc(data.error) + '</div>'; return; }
+  LynGraph.mount(box, data);
+}
+window.renderGraph = renderGraph;
 
 // --- 1. OVERVIEW ---
 async function renderOverview(sub) {
