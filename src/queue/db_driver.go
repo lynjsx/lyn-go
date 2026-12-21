@@ -579,3 +579,29 @@ func toInt(v any) int64 {
 		return 0
 	}
 }
+
+// ForgetFailed deletes one dead-lettered job.
+func (d *DatabaseDriver) ForgetFailed(ctx context.Context, id string) (bool, error) {
+	if err := d.ensureTables(ctx); err != nil {
+		return false, err
+	}
+	res, err := d.Conn.Table(failedJobsTable).WhereEq("id", id).Delete(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// FlushFailed deletes every dead-lettered job.
+func (d *DatabaseDriver) FlushFailed(ctx context.Context) (int, error) {
+	if err := d.ensureTables(ctx); err != nil {
+		return 0, err
+	}
+	res, err := d.Conn.Exec(ctx, "DELETE FROM "+failedJobsTable)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}

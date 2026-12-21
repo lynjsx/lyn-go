@@ -91,7 +91,7 @@ func Example_{slugIdent}() map[string]any { return map[string]any{"items": []any
 `,
 		"permissionAttr":    "//lyn:permission",
 		"rbacDbWarn":        "<strong>Database not connected:</strong> Discovered Permission Objects from <code>.lyng</code> files are shown read-only. Connect a database via <code>db.Connect()</code> to create Roles and User Groups.",
-		"rbacNoPermissions": "No permission objects match. Add <code>&lt;div permission=\"key\"&gt;</code> or <code>lyn.IsAllowed(\"key\")</code> in a <code>.lyng</code> component, or define a custom permission object in the Permission Objects tab.",
+		"rbacNoPermissions": "No permission objects match. Add <code>&lt;div permission=\"key\"&gt;</code> or <code>isAllowed(\"key\")</code> in a <code>.lyng</code> component, or define a custom permission object in the Permission Objects tab.",
 	}
 }
 
@@ -105,4 +105,15 @@ func adminDocs() map[string]any {
 		return map[string]any{"sections": []any{}}
 	}
 	return docs
+}
+
+// builtinMiddlewares is the "Built-in" list of Studio's Auth & Middleware tab, in Go.
+func builtinMiddlewares() []map[string]any {
+	return []map[string]any{
+		{"name": "Security headers", "usage": `app.SecurityHeaders = map[string]string{"Content-Security-Policy": "default-src 'self'"}`, "description": "Every answer gets X-Content-Type-Options, X-Frame-Options, Referrer-Policy and Cross-Origin-Opener-Policy; set App.SecurityHeaders to change or add some"},
+		{"name": "auth.CORS", "usage": `app.Use(auth.CORS(auth.CORSOptions{AllowOrigins: []string{"https://example.com"}}))`, "description": "Configurable CORS headers and OPTIONS preflight"},
+		{"name": "//lyn:auth", "usage": "//lyn:auth  or  //lyn:auth admin", "description": "Requires a signed-in user and optionally a gate (302 on pages, 401/403 on endpoints and server functions)"},
+		{"name": "//lyn:ratelimit", "usage": "//lyn:ratelimit 60 60", "description": "Per-client rate limit (requests per seconds) with HTTP 429 and Retry-After"},
+		{"name": "//lyn:middleware", "usage": "//lyn:middleware audit", "description": `Runs a middleware registered with auth.RegisterMiddleware("audit", fn) before a page, endpoint or server function`},
+	}
 }

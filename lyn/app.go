@@ -2,9 +2,11 @@ package lyn
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -12,27 +14,96 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	runtimedebug "runtime/debug"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 // ProjectConfig mirrors `lyn.json` in a Lyn Go project.
 // The keys are the same in every Lyn port (docs/project-structure.md).
 type ProjectConfig struct {
-	Name       string            `json:"name,omitempty"` // the app's name: the Admin Console is "<name> Admin"
-	Sources    map[string]string `json:"sources"`
-	Pages      string            `json:"pages,omitempty"`
-	Components string            `json:"components,omitempty"` // defaults to "ui/components"
-	PublicDir  string            `json:"public,omitempty"`     // defaults to "public"
-	Cache      string            `json:"cache,omitempty"`
-	Navigation string            `json:"navigation,omitempty"` // "spa", or "mpa" (also "ssr")
-	Bootstrap  string            `json:"bootstrap,omitempty"`  // the app's code entry, e.g. "app/boot.go"
-	Database   string            `json:"database,omitempty"`   // the default SQLite database, e.g. "database/app.sqlite"
-	Migrations string            `json:"migrations,omitempty"` // defaults to "database/migrations"
-	Port       int               `json:"port,omitempty"`       // the port `lyn serve` listens on (default 8080)
-	BasePath   string            `json:"basePath,omitempty"`   // see App.Mount
+	Name       string     `json:"name,omitempty"` // the app's name: the Admin Console is "<name> Admin"
+	Sources    SourceDirs `json:"sources"`
+	Pages      string     `json:"pages,omitempty"`
+	Components string     `json:"components,omitempty"` // defaults to "ui/components"
+	PublicDir  string     `json:"public,omitempty"`     // defaults to "public"
+	Cache      string     `json:"cache,omitempty"`
+	Navigation string     `json:"navigation,omitempty"` // "spa", or "mpa" (also "ssr")
+	Bootstrap  string     `json:"bootstrap,omitempty"`  // the app's code entry, e.g. "app/boot.go"
+	Database   string     `json:"database,omitempty"`   // the default SQLite database, e.g. "database/app.sqlite"
+	Migrations string     `json:"migrations,omitempty"` // defaults to "database/migrations"
+	Port       int        `json:"port,omitempty"`       // the port `lyn serve` listens on (default 8080)
+	BasePath   string     `json:"basePath,omitempty"`   // see App.Mount
+}
+
+// SourceDirs is lyn.json's "sources": the folders whose .lyng files belong to the project. Go takes each file's
+// package from its `package` line, so the value of each folder is unused (other Lyn ports put a namespace
+// there); a list (["ui"]) works too.
+type SourceDirs map[string]string
+
+// UnmarshalJSON accepts {"ui": ""} and ["ui"].
+func (s *SourceDirs) UnmarshalJSON(b []byte) error {
+	var list []string
+	if json.Unmarshal(b, &list) == nil {
+		m := SourceDirs{}
+		for _, d := range list {
+			m[d] = ""
+		}
+		*s = m
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	*s = m
+	return nil
+}
+
+// ReadProjectConfig reads the lyn.json at path. A missing file gives the zero ProjectConfig and no error.
+// Old spellings still work and print one notice each per process naming the new one.
+func ReadProjectConfig(path string) (ProjectConfig, error) {
+	var cfg ProjectConfig
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return ProjectConfig{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if cfg.Navigation == "ssr" {
+		// "ssr" was Lyn-Go's name for what every Lyn port now calls "mpa"
+		configNotice(`lyn.json: "navigation": "ssr" is now "mpa" (both work)`)
+	}
+	return cfg, nil
+}
+
+// IsMPA reports whether lyn.json asks for whole-page navigation ("mpa", or its old name "ssr").
+func (c ProjectConfig) IsMPA() bool { return c.Navigation == "mpa" || c.Navigation == "ssr" }
+
+var (
+	configNoticeMu   sync.Mutex
+	configNoticeSeen = map[string]bool{}
+	// ConfigNoticeOutput is where lyn.json compatibility notices go (stderr).
+	ConfigNoticeOutput io.Writer = os.Stderr
+)
+
+// configNotice prints msg once per process.
+func configNotice(msg string) {
+	configNoticeMu.Lock()
+	defer configNoticeMu.Unlock()
+	if configNoticeSeen[msg] {
+		return
+	}
+	configNoticeSeen[msg] = true
+	fmt.Fprintln(ConfigNoticeOutput, msg)
 }
 
 // projectPath resolves a lyn.json path (relative to the project folder) or def when it is empty.
@@ -50,7 +121,9 @@ func (a *App) projectPath(p, def string) string {
 func (a *App) ComponentsDir() string { return a.projectPath(a.Config.Components, "ui/components") }
 
 // MigrationsDir is the migrations folder: lyn.json's "migrations", default database/migrations.
-func (a *App) MigrationsDir() string { return a.projectPath(a.Config.Migrations, "database/migrations") }
+func (a *App) MigrationsDir() string {
+	return a.projectPath(a.Config.Migrations, "database/migrations")
+}
 
 // DatabasePath is lyn.json's "database" (the default SQLite file) as a path, or "" when it isn't set.
 func (a *App) DatabasePath() string {
@@ -74,7 +147,27 @@ type RequestRecord struct {
 	Timestamp  time.Time   `json:"timestamp"`
 	Headers    http.Header `json:"headers,omitempty"`
 	Error      string      `json:"error,omitempty"`
+
+	// What Studio's profiler shows besides (filled in only while OnRequest is set)
+	URI             string            `json:"uri,omitempty"`     // path and query
+	IP              string            `json:"ip,omitempty"`      // the peer's address
+	Pattern         string            `json:"pattern,omitempty"` // the matched page or endpoint pattern
+	Handler         string            `json:"handler,omitempty"` // its component or function (an RPC: the function)
+	RouteParams     map[string]string `json:"routeParams,omitempty"`
+	RPCArgs         json.RawMessage   `json:"rpcArgs,omitempty"`
+	ResponseHeaders http.Header       `json:"responseHeaders,omitempty"`
+	ResponseSize    int64             `json:"responseSize"`
+	ResponsePreview string            `json:"responsePreview,omitempty"` // the start of a JSON or text answer
+	Queries         []QueryNote       `json:"queries,omitempty"`
+	QueryCount      int               `json:"queryCount"`
+	TotalSQLMs      float64           `json:"totalSqlMs"`
+	// Request is the request as the handlers saw it (its context holds the session): the profiler reads the
+	// signed-in user from it.
+	Request *http.Request `json:"-"`
 }
+
+// responsePreviewBytes is how much of a JSON or text answer the profiler keeps.
+const responsePreviewBytes = 4096
 
 // ProfilerHook records HTTP requests when Lyn Studio / dev profiling is enabled.
 type ProfilerHook func(rec RequestRecord)
@@ -159,16 +252,15 @@ func FromConfig(path string) *App {
 	if err == nil {
 		app.BaseDir = filepath.Dir(abs)
 	}
-	if data, err := os.ReadFile(path); err == nil {
-		var cfg ProjectConfig
-		if json.Unmarshal(data, &cfg) == nil {
-			app.Config = cfg
-			if cfg.Navigation == "ssr" {
-				app.SPA = false
-			} else if cfg.Navigation == "spa" {
-				app.SPA = true
-			}
+	if cfg, err := ReadProjectConfig(path); err == nil {
+		app.Config = cfg
+		if cfg.IsMPA() {
+			app.SPA = false
+		} else if cfg.Navigation == "spa" {
+			app.SPA = true
 		}
+	} else {
+		log.Printf("lyn: %v", err)
 	}
 	if app.Config.PublicDir == "" {
 		app.Config.PublicDir = "public"
@@ -230,6 +322,10 @@ type statusRecorder struct {
 	status      int
 	wroteHeader bool
 	hijacked    bool
+	// with a profiler: the bytes written and the start of a JSON or text answer
+	profiled bool
+	size     int64
+	preview  []byte
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
@@ -251,7 +347,24 @@ func (sr *statusRecorder) ok() {
 
 func (sr *statusRecorder) Write(b []byte) (int, error) {
 	sr.ok()
-	return sr.ResponseWriter.Write(b)
+	n, err := sr.ResponseWriter.Write(b)
+	if sr.profiled {
+		sr.size += int64(n)
+		if room := responsePreviewBytes - len(sr.preview); room > 0 && previewable(sr.Header().Get("Content-Type")) {
+			if room > n {
+				room = n
+			}
+			sr.preview = append(sr.preview, b[:room]...)
+		}
+	}
+	return n, err
+}
+
+// previewable reports whether a profiler may keep the start of an answer of this content type: JSON and
+// plain text (HTML pages are long and binary files unreadable).
+func previewable(contentType string) bool {
+	ct := strings.ToLower(contentType)
+	return strings.Contains(ct, "json") || strings.HasPrefix(ct, "text/plain")
 }
 
 func (sr *statusRecorder) Flush() {
@@ -276,24 +389,58 @@ func (sr *statusRecorder) Unwrap() http.ResponseWriter {
 func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	var notes *requestNotes
+	var pattern, handler string
+	var routeParams map[string]string
+	if a.OnRequest != nil {
+		sr.profiled = true
+		var ctx context.Context
+		ctx, notes = withRequestNotes(r.Context())
+		r = r.WithContext(ctx)
+	}
 	r = r.WithContext(WithHTTP(r.Context(), sr, r))
 	kind := "page"
 	debug := a.debugOutput()
 	applySecurityHeaders(sr.Header(), a.SecurityHeaders)
+	record := func(status int, errText string) RequestRecord {
+		queries, count, totalMs, fn, args := notes.snapshot()
+		h := handler
+		if fn != "" {
+			h = fn
+		}
+		uri := r.URL.Path
+		if r.URL.RawQuery != "" {
+			uri += "?" + r.URL.RawQuery
+		}
+		return RequestRecord{
+			Method:          r.Method,
+			Path:            r.URL.Path,
+			Status:          status,
+			DurationMs:      float64(time.Since(start).Microseconds()) / 1000.0,
+			Kind:            kind,
+			Timestamp:       start,
+			Headers:         r.Header.Clone(),
+			Error:           errText,
+			URI:             uri,
+			IP:              r.RemoteAddr,
+			Pattern:         pattern,
+			Handler:         h,
+			RouteParams:     routeParams,
+			RPCArgs:         args,
+			ResponseHeaders: sr.Header().Clone(),
+			ResponseSize:    sr.size,
+			ResponsePreview: string(sr.preview),
+			Queries:         queries,
+			QueryCount:      count,
+			TotalSQLMs:      totalMs,
+			Request:         r,
+		}
+	}
 
 	defer func() {
 		if rec := recover(); rec != nil {
 			if a.OnRequest != nil {
-				a.OnRequest(RequestRecord{
-					Method:     r.Method,
-					Path:       r.URL.Path,
-					Status:     http.StatusInternalServerError,
-					DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
-					Kind:       kind,
-					Timestamp:  start,
-					Headers:    r.Header.Clone(),
-					Error:      fmt.Sprint(rec),
-				})
+				a.OnRequest(record(http.StatusInternalServerError, fmt.Sprint(rec)))
 			}
 			if rec == http.ErrAbortHandler {
 				panic(rec)
@@ -309,15 +456,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		}
 		sr.ok()
 		if a.OnRequest != nil && !strings.HasPrefix(r.URL.Path, "/_lyn/studio") && r.URL.Path != "/_lyn/hmr" {
-			a.OnRequest(RequestRecord{
-				Method:     r.Method,
-				Path:       r.URL.Path,
-				Status:     sr.status,
-				DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
-				Kind:       kind,
-				Timestamp:  start,
-				Headers:    r.Header.Clone(),
-			})
+			a.OnRequest(record(sr.status, ""))
 		}
 	}()
 
@@ -409,6 +548,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	ep, params, allowed := a.Routes.MatchEndpoint(r.Method, esc)
 	if ep != nil {
 		kind = "endpoint"
+		pattern, handler, routeParams = ep.Pattern, ep.Name, params
 		ServeEndpointWith(sr, r, ep, params, a.endpointOptions())
 		return
 	}
@@ -438,6 +578,9 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if matched {
+		pattern, handler, routeParams = route.Pattern, route.Component, pathParams
+	}
 	if matched {
 		if err := enforcePolicy(a.Enforcer, sr, r, route.Component, route.Auth, route.RateLimit, route.Middleware); err != nil {
 			status, msg := errorStatusAndMessage(err, debug)
@@ -707,13 +850,21 @@ func Addr() string {
 	return "127.0.0.1:8080"
 }
 
-// ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR or "127.0.0.1:8080") with the
+// listenAddr is LYN_ADDR, else 127.0.0.1 with lyn.json's "port", else Addr()'s default.
+func (a *App) listenAddr() string {
+	if os.Getenv("LYN_ADDR") == "" && a.Config.Port > 0 {
+		return fmt.Sprintf("127.0.0.1:%d", a.Config.Port)
+	}
+	return Addr()
+}
+
+// ListenAndServe starts the HTTP server on addr (defaults to LYN_ADDR, lyn.json's "port", or "127.0.0.1:8080") with the
 // limits HardenServer describes. In a process started for a console command (see RunConsole) it runs
 // that command and exits instead.
 func (a *App) ListenAndServe(addr string) error {
 	RunConsole()
 	if addr == "" {
-		addr = Addr()
+		addr = a.listenAddr()
 	}
 	return HardenServer(&http.Server{Addr: addr, Handler: a}).ListenAndServe()
 }
@@ -722,9 +873,23 @@ func (a *App) ListenAndServe(addr string) error {
 // (see RunConsole) it runs that command and exits instead.
 func (a *App) MustRun() {
 	RunConsole()
-	addr := Addr()
+	addr := a.listenAddr()
 	log.Printf("Lyn listening on http://%s", addr)
 	if err := a.ListenAndServe(addr); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// MiddlewareNames names the app's global middleware (App.Use), in order, by their Go function names, as
+// Lyn Studio lists them.
+func (a *App) MiddlewareNames() []string {
+	out := make([]string, 0, len(a.middlewares))
+	for _, mw := range a.middlewares {
+		name := "middleware"
+		if fn := runtime.FuncForPC(reflect.ValueOf(mw).Pointer()); fn != nil {
+			name = fn.Name()
+		}
+		out = append(out, name)
+	}
+	return out
 }

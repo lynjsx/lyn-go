@@ -354,6 +354,7 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		writeRPCError(w, http.StatusBadRequest, "Missing 'fn' field", nil)
 		return
 	}
+	noteRPC(r.Context(), env.Fn, env.Args)
 	res, rpcErr := s.invoke(w, r, enforcer, env.Fn, env.Args)
 	if rpcErr != nil {
 		writeRPCError(w, rpcErr.Status, rpcErr.Message, rpcErr.Data)

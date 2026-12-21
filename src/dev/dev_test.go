@@ -61,7 +61,7 @@ func TestHMRHubJSONFallbackAndStudioEndpoints(t *testing.T) {
 		t.Fatalf("profiler API failed: %d", w.Code)
 	}
 	var profResp struct {
-		Requests []dev.ProfiledRequest `json:"requests"`
+		Requests []dev.ProfiledRequest `json:"entries"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &profResp)
 	if len(profResp.Requests) == 0 || profResp.Requests[0].Headers["Authorization"] != "••••••••" {

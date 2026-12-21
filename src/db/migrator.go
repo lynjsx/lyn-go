@@ -28,6 +28,7 @@ type MigrationStatus struct {
 	Name    string `json:"name"`
 	Applied bool   `json:"applied"`
 	Batch   int    `json:"batch,omitempty"`
+	RanAt   string `json:"ranAt,omitempty"` // when it was applied, as the database stored it
 }
 
 // Migrator tracks and runs schema migrations in `_lyn_migrations`.
@@ -348,6 +349,18 @@ func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	ranAt := map[string]string{}
+	if rows, err := m.Conn.Table("_lyn_migrations").Get(ctx); err == nil {
+		for _, r := range rows {
+			if v := r["ran_at"]; v != nil {
+				if t, ok := v.(time.Time); ok {
+					ranAt[fmt.Sprint(r["name"])] = t.UTC().Format(time.RFC3339)
+				} else {
+					ranAt[fmt.Sprint(r["name"])] = fmt.Sprint(v)
+				}
+			}
+		}
+	}
 	all, err := m.allMigrations()
 	if err != nil {
 		return nil, err
@@ -355,7 +368,7 @@ func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
 	out := make([]MigrationStatus, len(all))
 	for i, mig := range all {
 		batch, ok := applied[mig.Name]
-		out[i] = MigrationStatus{Name: mig.Name, Applied: ok, Batch: batch}
+		out[i] = MigrationStatus{Name: mig.Name, Applied: ok, Batch: batch, RanAt: ranAt[mig.Name]}
 	}
 	return out, nil
 }

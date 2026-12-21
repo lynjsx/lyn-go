@@ -112,7 +112,7 @@ func TestStudioOriginAndHeaderRequirements(t *testing.T) {
 		t.Fatalf("cross-site fetch: expected 403, got %d", w.Code)
 	}
 	// The Studio UI sends the header on every API call.
-	if !strings.Contains(studioHTML, `'X-Lyn-Studio': '1'`) {
+	if !strings.Contains(studioPageFile, `'X-Lyn-Studio': '1'`) {
 		t.Fatal("Studio UI must send X-Lyn-Studio on every request")
 	}
 }

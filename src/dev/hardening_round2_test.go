@@ -268,12 +268,17 @@ func TestH44CsvExportNeutralisesFormulas(t *testing.T) {
 	if err != nil {
 		t.Skip("node not available")
 	}
-	_, rest, ok := strings.Cut(adminUIHTML, "function csvCell(v) {")
-	if !ok {
-		t.Fatal("the CSV export has no csvCell: cells are exported as typed")
+	// The shared admin.html escapes cells with csvText and escCsv inside exportCsv
+	var lines []string
+	for _, l := range strings.Split(adminPageFile, "\n") {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "const csvText = ") || strings.HasPrefix(t, "const escCsv = ") {
+			lines = append(lines, t)
+		}
 	}
-	body, _, _ := strings.Cut(rest, "\n}\n")
-	script := "function csvCell(v) {" + body + "\n}\n" +
+	if len(lines) != 2 {
+		t.Fatal("the CSV export has no csvText/escCsv: cells are exported as typed")
+	}
+	script := strings.Join(lines, "\n") + "\nconst csvCell = escCsv;\n" +
 		`console.log(JSON.stringify(['=HYPERLINK("http://x")','+1+cmd','-2+3','@SUM(1)','\tx','\r=1','-5','-5.25',-7,'+3','1e5','plain','a=b',null].map(csvCell)))`
 	out, err := exec.Command(node, "-e", script).Output()
 	if err != nil {

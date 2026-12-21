@@ -42,7 +42,10 @@ func (a *Admin) renderLoginHTML(r *http.Request) string {
 		}
 	}
 	values := a.basePlaceholders()
-	values["__LOGIN_JSON__"] = scriptJSON(map[string]any{"studioUrl": studioURL, "devAccounts": accounts})
+	values["__LOGIN_JSON__"] = scriptJSON(struct {
+		StudioURL   any              `json:"studioUrl"`
+		DevAccounts []map[string]any `json:"devAccounts"`
+	}{studioURL, accounts})
 	return fillPlaceholders(adminLoginFile, values)
 }
 

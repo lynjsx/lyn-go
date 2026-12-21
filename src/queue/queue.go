@@ -1082,3 +1082,47 @@ func (d *MemoryDriver) RetryFailed(_ context.Context, id string) error {
 	}
 	return fmt.Errorf("failed job %q not found", id)
 }
+
+// FailedForgetter is implemented by drivers that can delete dead-lettered jobs (Memory and Database).
+type FailedForgetter interface {
+	// ForgetFailed deletes one failed job and reports whether it was there.
+	ForgetFailed(ctx context.Context, id string) (bool, error)
+	// FlushFailed deletes every failed job and returns how many there were.
+	FlushFailed(ctx context.Context) (int, error)
+}
+
+// ForgetFailed deletes the failed job id from the driver's dead-letter list.
+func (m *Manager) ForgetFailed(ctx context.Context, id string) (bool, error) {
+	if f, ok := m.Driver().(FailedForgetter); ok {
+		return f.ForgetFailed(ctx, id)
+	}
+	return false, errors.New("queue: this driver can't delete failed jobs")
+}
+
+// FlushFailed deletes every failed job of the driver and returns how many it deleted.
+func (m *Manager) FlushFailed(ctx context.Context) (int, error) {
+	if f, ok := m.Driver().(FailedForgetter); ok {
+		return f.FlushFailed(ctx)
+	}
+	return 0, errors.New("queue: this driver can't delete failed jobs")
+}
+
+func (d *MemoryDriver) ForgetFailed(_ context.Context, id string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, fj := range d.failed {
+		if fj.ID == id {
+			d.failed = append(d.failed[:i], d.failed[i+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (d *MemoryDriver) FlushFailed(context.Context) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := len(d.failed)
+	d.failed = nil
+	return n, nil
+}

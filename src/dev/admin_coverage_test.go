@@ -523,7 +523,7 @@ func TestAdminLoginBackendsDevLoginAndLogout(t *testing.T) {
 	// Render login HTML with StudioURL + dev picker covering Name=="" -> Email and Name=="" && Email=="" -> #ID
 	wLoginPage := httptest.NewRecorder()
 	aProv.ServeHTTP(wLoginPage, mkAdminReq(http.MethodGet, "/_lyn/admin/login", nil, false))
-	if wLoginPage.Code != http.StatusOK || !strings.Contains(wLoginPage.Body.String(), "noname@example.com") || !strings.Contains(wLoginPage.Body.String(), "#u2") {
+	if wLoginPage.Code != http.StatusOK || !strings.Contains(wLoginPage.Body.String(), "noname@example.com") || !strings.Contains(wLoginPage.Body.String(), `"id":"u2"`) {
 		t.Fatalf("expected login HTML to include dev picker fallback names, status=%d", wLoginPage.Code)
 	}
 

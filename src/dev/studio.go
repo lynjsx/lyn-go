@@ -2,15 +2,19 @@ package dev
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
-	"html"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
@@ -22,13 +26,14 @@ import (
 	"github.com/lynjsx/lyn-go/src/live"
 	"github.com/lynjsx/lyn-go/src/mail"
 	"github.com/lynjsx/lyn-go/src/queue"
-	"github.com/lynjsx/lyn-go/src/scaffold"
 	"github.com/lynjsx/lyn-go/src/schedule"
+	"github.com/lynjsx/lyn-go/src/service"
 	"github.com/lynjsx/lyn-go/src/trace"
 	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
-// Studio serves the zero-dependency Lyn Studio management UI at `/_lyn/studio`.
+// Studio serves Lyn Studio at `/_lyn/studio`: the page every Lyn port shares (src/dev/ui/studio.html) and the
+// API it calls (docs/studio-api.md).
 type Studio struct {
 	RootDir  string
 	App      *lyn.App
@@ -45,6 +50,9 @@ type Studio struct {
 
 	disabled        bool
 	removeQueryHook func()
+
+	compileMu   sync.Mutex
+	lastCompile map[string]any
 }
 
 var defaultDB = db.Default
@@ -83,6 +91,7 @@ func NewStudio(rootDir string, app *lyn.App) *Studio {
 		s.disabled = true
 		return s
 	}
+	prof.UserOf = s.requestUser
 	if app != nil {
 		app.OnRequest = prof.RecordRequest
 		app.OnPanic = PanicHook(rootDir)
@@ -117,6 +126,35 @@ func (s *Studio) Close() {
 // Enabled reports whether this Studio serves requests (see NewStudio).
 func (s *Studio) Enabled() bool { return s != nil && !s.disabled }
 
+// The checks an action needs besides the ones every request passes (docs/studio-api.md). lyn-go asks every
+// API call except a frame for X-Lyn-Studio, reads included: stricter than the contract's "read".
+type studioGuard int
+
+const (
+	guardRead     studioGuard = iota // X-Lyn-Studio and a same-origin Sec-Fetch-Site
+	guardMutation                    // POST, then as guardRead
+	guardFrame                       // a page in Studio's own iframe: Sec-Fetch-Site: same-origin
+)
+
+var studioActions = map[string]studioGuard{
+	"overview": guardRead, "routes": guardRead, "graph": guardRead, "services": guardRead,
+	"middlewares": guardRead, "impersonation": guardRead,
+	"impersonation/start": guardMutation, "impersonation/stop": guardMutation,
+	"env/reveal": guardMutation,
+	"db/tables":  guardRead, "db/rows": guardRead, "db/query": guardMutation,
+	"migrations": guardRead, "migrations/run": guardMutation, "migrations/rollback": guardMutation,
+	"queue": guardRead, "queue/work": guardMutation, "queue/retry": guardMutation, "queue/forget": guardMutation,
+	"cache": guardRead, "cache/forget": guardMutation, "cache/flush": guardMutation,
+	"profiler": guardRead, "profiler/clear": guardMutation,
+	"ui/catalog": guardRead, "ui/remote": guardRead, "ui/remote/preview": guardRead,
+	"ui/remote/demo": guardFrame, "ui/remote/install": guardMutation,
+	"ui/add": guardMutation, "ui/crud": guardMutation, "ui/export": guardMutation, "ui/install": guardMutation,
+	"diagnostics": guardRead,
+	// lyn-go's own, which the shared page doesn't use
+	"traces": guardRead, "traces/clear": guardMutation, "live": guardRead, "live/notify": guardMutation,
+	"runtime": guardRead, "queues": guardRead, "queues/retry": guardMutation,
+}
+
 func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Studio is never readable cross-origin: drop Access-Control-* set by app-wide middleware.
 	stripCORSHeaders(w.Header())
@@ -134,109 +172,545 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !hostAllowed(r.Host, s.AllowedHosts) {
-		http.Error(w, "Lyn Studio: Host not allowed", http.StatusForbidden)
+		name, _ := broadcast.SplitHostPortLoose(r.Host)
+		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Lyn Studio doesn't answer to the host name '" + name +
+			"': only to localhost, *.localhost, loopback addresses and the names you allow, so that a page on another site can't reach it through DNS rebinding. To open Studio at this name, add " +
+			EnvStudioHosts + "=" + name + " to the environment (or set Studio.AllowedHosts)."})
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Lyn dev tools do not answer requests from other sites. Open the URL directly."})
 		return
 	}
 	if !originAllowed(r) {
-		http.Error(w, "Lyn Studio: cross-origin request refused", http.StatusForbidden)
+		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Cross-origin requests to Lyn Studio are not allowed"})
 		return
 	}
-	if !s.isAllowed(r) {
-		http.Error(w, "Lyn Studio is only accessible from localhost", http.StatusForbidden)
+	if s.Guard != nil {
+		if !s.Guard(r) {
+			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			return
+		}
+	} else if !isLocalClient(r) {
+		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Lyn Studio is restricted to localhost unless an explicit guard is configured"})
 		return
 	}
 
 	p := r.URL.Path
 	if p == "/_lyn/studio" || p == "/_lyn/studio/" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		page := studioHTML
-		if lyn.BasePath() != "" {
-			page = strings.NewReplacer(`"/_lyn/admin"`, jsonForInlineScript(lyn.URL("/_lyn/admin")),
-				"'/_lyn/", "'"+html.EscapeString(lyn.BasePath())+"/_lyn/").Replace(page)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			h.Set("Allow", "GET, HEAD")
+			writeStudioJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "Method Not Allowed"})
+			return
 		}
-		_, _ = w.Write([]byte(page))
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, studioPage())
 		return
 	}
-
-	if strings.HasPrefix(p, "/_lyn/studio/api/") {
-		// Every API call (GETs included) needs the custom header: browsers cannot attach it
-		// cross-site without a CORS preflight, and Sec-Fetch-Site must not be cross-site.
+	action, ok := strings.CutPrefix(p, "/_lyn/studio/api/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	guard, known := studioActions[action]
+	if !known {
+		writeStudioJSON(w, http.StatusNotFound, map[string]any{"error": "Unknown studio endpoint"})
+		return
+	}
+	switch guard {
+	case guardFrame:
+		if !strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "same-origin") {
+			h.Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "Lyn Studio only shows this page inside Studio itself (it needs a browser that sends Sec-Fetch-Site: same-origin).")
+			return
+		}
+	default:
+		if guard == guardMutation && r.Method != http.MethodPost {
+			h.Set("Allow", "POST")
+			writeStudioJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "Method Not Allowed"})
+			return
+		}
+		// Every API call needs the custom header: browsers cannot attach it cross-site without a CORS
+		// preflight, which Studio never answers.
 		if r.Header.Get("X-Lyn-Studio") != "1" {
 			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Missing X-Lyn-Studio header"})
 			return
 		}
-		if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
-			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Cross-site request refused"})
+		if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" && site != "same-origin" && site != "none" {
+			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Cross-site requests to Lyn Studio are not allowed"})
 			return
 		}
-		s.handleAPI(w, r, strings.TrimPrefix(p, "/_lyn/studio/api/"))
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprint(rec)})
+		}
+	}()
+	s.handleAPI(w, r, action)
+}
+
+// studioPage is studio.html with its placeholder filled. An app mounted under a base path (App.Mount) gets
+// the page's own absolute paths (/_lyn/..., the app's /) moved under it: Go apps can be mounted inside another
+// router, which the shared page knows nothing of.
+func studioPage() string {
+	page := renderStudioHTML()
+	if base := lyn.BasePath(); base != "" {
+		attr := htmlText(base)
+		page = strings.NewReplacer(
+			"const API = '/_lyn/", "const API = '"+base+"/_lyn/",
+			"fetch('/_lyn/rpc'", "fetch('"+base+"/_lyn/rpc'",
+			`href="/_lyn/`, `href="`+attr+`/_lyn/`,
+			`href="/"`, `href="`+attr+`/"`,
+		).Replace(page)
+	}
+	return page
+}
+
+// studioError is an error with the HTTP status the API answers it with.
+type studioError struct {
+	status int
+	msg    string
+}
+
+func (e *studioError) Error() string { return e.msg }
+
+func errStatus(status int, msg string) error { return &studioError{status, msg} }
+
+func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, action string) {
+	var (
+		out any
+		err error
+	)
+	ctx := r.Context()
+	switch action {
+	case "overview":
+		out = s.apiOverview(ctx)
+	case "routes":
+		out = s.apiRoutes()
+	case "graph":
+		out, err = s.apiGraph()
+	case "services":
+		out = s.apiServices()
+	case "middlewares":
+		out = s.apiMiddlewares()
+	case "impersonation":
+		out = s.apiImpersonation(r)
+	case "impersonation/start":
+		out, err = s.apiImpersonateStart(w, r)
+	case "impersonation/stop":
+		out, err = s.apiImpersonateStop(w, r)
+	case "env/reveal":
+		out, err = s.apiEnvReveal(r)
+	case "db/tables":
+		out, err = s.apiDbTables(ctx)
+	case "db/rows":
+		out, err = s.apiDbRows(r)
+	case "db/query":
+		out, err = s.apiDbQuery(r)
+	case "migrations":
+		out, err = s.apiMigrations(ctx)
+	case "migrations/run":
+		out, err = s.apiMigrationsChange(ctx, false)
+	case "migrations/rollback":
+		out, err = s.apiMigrationsChange(ctx, true)
+	case "queue":
+		out, err = s.apiQueue(ctx)
+	case "queue/work":
+		out, err = s.apiQueueWork(r)
+	case "queue/retry":
+		out, err = s.apiQueueRetry(r)
+	case "queue/forget":
+		out, err = s.apiQueueForget(r)
+	case "cache":
+		out = s.apiCache(ctx)
+	case "cache/forget":
+		out, err = s.apiCacheForget(r)
+	case "cache/flush":
+		out = map[string]any{"ok": cache.Default().Flush(ctx) == nil}
+	case "profiler":
+		out = map[string]any{"entries": s.Profiler.Entries()}
+	case "profiler/clear":
+		s.Profiler.Clear()
+		out = map[string]any{"ok": true}
+	case "ui/catalog":
+		out, err = s.apiUiCatalog(ctx)
+	case "ui/remote":
+		out, err = s.apiUiRemote(r)
+	case "ui/remote/preview":
+		out, err = s.apiUiRemotePreview(r)
+	case "ui/remote/demo":
+		s.apiUiRemoteDemo(w, r)
 		return
-	}
-
-	http.NotFound(w, r)
-}
-
-func (s *Studio) isAllowed(r *http.Request) bool {
-	if s.Guard != nil {
-		return s.Guard(r)
-	}
-	return isLocalClient(r)
-}
-
-func (s *Studio) verifyMutate(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		writeStudioJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "POST required"})
-		return false
-	}
-	// X-Lyn-Studio, Host and Origin were already enforced for every API request in ServeHTTP.
-	return true
-}
-
-// makeCrud writes the page of `lyn make:crud` from the Database tab's form. It never overwrites a page, and the page
-// asks for sign-in unless the form says public.
-func (s *Studio) makeCrud(r *http.Request) (map[string]any, error) {
-	var req struct {
-		Model   string `json:"model"`
-		Fields  string `json:"fields"`
-		Ability string `json:"ability"`
-		Public  bool   `json:"public"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		return nil, errors.New("send the form as JSON")
-	}
-	if err := scaffold.CheckModel(req.Model); err != nil {
-		return nil, err
-	}
-	opt := scaffold.CrudOptions{Ability: strings.TrimSpace(req.Ability), Public: req.Public}
-	var err error
-	if opt.Fields, err = scaffold.ParseCrudFields(req.Fields); err != nil {
-		return nil, err
-	}
-	if len(opt.Fields) == 0 {
-		conn := s.activeDB()
-		if conn == nil {
-			return nil, errors.New("no database is connected: name the fields of a new table")
+	case "ui/remote/install":
+		out, err = s.apiUiRemoteInstall(r)
+	case "ui/add":
+		out, err = s.apiUiAdd(r)
+	case "ui/crud":
+		out, err = s.apiUiCrud(r)
+	case "ui/export":
+		out, err = s.apiUiExport(r)
+	case "ui/install":
+		out, err = s.apiUiInstall(r)
+	case "diagnostics":
+		out = s.apiDiagnostics()
+	case "traces":
+		out = map[string]any{"spans": trace.RecentSpans()}
+	case "traces/clear":
+		trace.ClearRecent()
+		out = map[string]any{"ok": true}
+	case "live":
+		out = live.Default.Stats()
+	case "live/notify":
+		out, err = s.apiLiveNotify(r)
+	case "queues":
+		// the queue with lyn-go's workflows and schedules
+		ctx := r.Context()
+		pending, _ := queue.Default.Driver().Pending(ctx)
+		failed, _ := queue.Default.Driver().Failed(ctx)
+		wfRuns, _ := workflow.Default.Store.ListRuns(ctx)
+		tasks := schedule.Default.Tasks()
+		out = map[string]any{
+			"stats": queue.Default.Stats(ctx), "progress": queue.Default.AllProgress(), "pending": pending,
+			"failed": failed, "schedules": tasks, "scheduled": tasks, "workflows": wfRuns,
 		}
-		if opt.Columns, err = conn.Columns(r.Context(), scaffold.TableName(req.Model)); err != nil {
-			return nil, err
+	case "queues/retry":
+		var req struct {
+			ID string `json:"id"`
 		}
-	}
-	res, err := scaffold.Crud(s.RootDir, req.Model, opt)
-	if err != nil {
-		return nil, err
-	}
-	short := func(file string) string {
-		if root, err := filepath.Abs(s.RootDir); err == nil && file != "" {
-			if rel, err := filepath.Rel(root, file); err == nil {
-				return filepath.ToSlash(rel)
+		if err = readJSON(r, &req, 64<<10); err == nil {
+			if e := queue.Default.Driver().RetryFailed(ctx, req.ID); e != nil {
+				err = errStatus(http.StatusBadRequest, e.Error())
+			} else {
+				out = map[string]any{"ok": true}
 			}
 		}
+	case "runtime":
+		var cacheKeys []string
+		if mem, ok := cache.Default().(*cache.MemoryStore); ok {
+			cacheKeys = mem.Keys()
+		}
+		out = map[string]any{"mail": mail.SentHistory(), "cacheKeys": cacheKeys, "channels": broadcast.Default.Stats()}
+	}
+	if err != nil {
+		var se *studioError
+		if errors.As(err, &se) {
+			writeStudioJSON(w, se.status, map[string]any{"error": se.msg})
+		} else {
+			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		}
+		return
+	}
+	writeStudioJSON(w, http.StatusOK, out)
+}
+
+// readJSON decodes the request's JSON body (at most limit bytes) into v. An empty body leaves v as it is.
+func readJSON(r *http.Request, v any, limit int64) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return errStatus(http.StatusBadRequest, "Failed to read the request")
+	}
+	if int64(len(body)) > limit {
+		return errStatus(http.StatusRequestEntityTooLarge, "Request too large")
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return errStatus(http.StatusBadRequest, "Send the request as JSON")
+	}
+	return nil
+}
+
+// project compiles the project's .lyng files (without writing anything) and remembers how long it took.
+func (s *Studio) project() (*compiler.ProjectResult, error) {
+	if s.RootDir == "" {
+		return nil, errors.New("Studio has no project folder")
+	}
+	start := time.Now()
+	res, err := safeCompileProject(s.RootDir, false)
+	if res != nil {
+		ms := float64(time.Since(start).Microseconds()) / 1000
+		now := time.Now()
+		s.compileMu.Lock()
+		s.lastCompile = map[string]any{
+			"durationMs": ms, "compiledFiles": len(res.Compiled), "totalFiles": len(res.Units),
+			"time": now.Format("15:04:05"), "timestamp": float64(now.UnixMilli()) / 1000,
+		}
+		s.compileMu.Unlock()
+	}
+	return res, err
+}
+
+func (s *Studio) relPath(file string) string {
+	if file == "" {
+		return ""
+	}
+	root, err := filepath.Abs(s.RootDir)
+	if err != nil {
 		return file
 	}
+	abs := file
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(root, file)
+	}
+	if rel, err := filepath.Rel(root, abs); err == nil && !strings.HasPrefix(rel, "..") {
+		return filepath.ToSlash(rel)
+	}
+	return file
+}
+
+func (s *Studio) apiOverview(ctx context.Context) map[string]any {
+	start := time.Now()
+	res, _ := s.project()
+	refreshMs := float64(time.Since(start).Microseconds()) / 1000
+	files, components, interactive := 0, 0, 0
+	if res != nil {
+		files = len(res.Units)
+		js := map[string]bool{}
+		for _, cf := range res.Compiled {
+			for name := range cf.ComponentJS {
+				js[name] = true
+			}
+		}
+		for _, u := range res.Units {
+			components += len(u.Components)
+		}
+		interactive = len(js)
+		if interactive > components {
+			components = interactive
+		}
+	}
+	entries := s.Profiler.Entries()
+	errorsCount := 0
+	for _, e := range entries {
+		if e.Status >= 500 || e.Error != nil {
+			errorsCount++
+		}
+	}
+	conn := s.activeDB()
+	tables := []string{}
+	var driver any
+	if conn != nil {
+		driver = string(conn.Dialect)
+		if t, err := conn.Tables(ctx); err == nil {
+			tables = t
+		}
+	}
+	navigation := "spa"
+	if s.App != nil && !s.App.SPA {
+		navigation = "mpa"
+	}
+	pages, endpoints, fns := 0, 0, 0
+	if s.App != nil {
+		pages, endpoints, fns = len(s.App.Routes.Pages()), len(s.App.Routes.Endpoints()), len(s.App.Server.All())
+	}
+	root, _ := filepath.Abs(s.RootDir)
+	s.compileMu.Lock()
+	last := s.lastCompile
+	s.compileMu.Unlock()
 	return map[string]any{
-		"ok": true, "page": short(res.Page), "migration": short(res.Migration), "route": res.Route, "url": lyn.URL(res.Route),
-		"table": res.Table, "leftOut": res.LeftOut,
-	}, nil
+		"goVersion":                  runtime.Version(),
+		"root":                       root,
+		"navigation":                 navigation,
+		"filesCount":                 files,
+		"componentsCount":            components,
+		"interactiveComponentsCount": interactive,
+		"staticComponentsCount":      components - interactive,
+		"pagesCount":                 pages,
+		"endpointsCount":             endpoints,
+		"serverFunctionsCount":       fns,
+		"dbConnected":                conn != nil,
+		"dbDriver":                   driver,
+		"tablesCount":                len(tables),
+		"recentRequests":             len(entries),
+		"recentErrors":               errorsCount,
+		"lastCompile":                last,
+		"refreshMs":                  refreshMs,
+		"env":                        config.PartlyMaskedEnv(),
+		"framework":                  portFramework(),
+		"features":                   StudioFeatures,
+		"text":                       studioText(),
+		"live":                       live.Default.Stats(), // lyn-go's own
+	}
+}
+
+func (s *Studio) apiGraph() (any, error) {
+	if s.RootDir == "" {
+		return &compiler.Graph{Components: []compiler.GraphComponent{}, Contexts: []compiler.GraphContext{}, Problems: []compiler.GraphProblem{}}, nil
+	}
+	res, err := s.project()
+	if res == nil {
+		msg := "the project could not be read"
+		if err != nil {
+			msg = err.Error()
+		}
+		return nil, errors.New(msg)
+	}
+	return res.Graph(), nil
+}
+
+func paramList(params []lyn.ParamMeta) []map[string]any {
+	out := []map[string]any{}
+	for _, p := range params {
+		out = append(out, map[string]any{"name": p.Name, "type": p.Type, "optional": p.Optional})
+	}
+	return out
+}
+
+// shortFQN turns "github.com/x/app/ui/pages.SaveName" into "pages.SaveName", as server functions are named.
+func shortFQN(fqn string) string {
+	if i := strings.LastIndex(fqn, "/"); i >= 0 {
+		return fqn[i+1:]
+	}
+	return fqn
+}
+
+// fnSites finds the line each server function is declared on and the files that call it.
+func (s *Studio) fnSites() (lines map[string]int, callers map[string][]string) {
+	lines, callers = map[string]int{}, map[string][]string{}
+	res, _ := s.project()
+	if res == nil {
+		return
+	}
+	for _, fn := range res.RPCFuncs {
+		if fn.Unit != nil && fn.FuncDecl != nil && fn.Unit.Fset != nil {
+			lines[shortFQN(fn.FQN)] = fn.Unit.Fset.Position(fn.FuncDecl.Pos()).Line
+		}
+	}
+	for _, cf := range res.Compiled {
+		for fqn := range cf.ServerCalls {
+			k := shortFQN(fqn)
+			callers[k] = append(callers[k], s.relPath(cf.SourceFile))
+		}
+	}
+	for k := range callers {
+		sort.Strings(callers[k])
+		callers[k] = sortedUnique(callers[k])
+	}
+	return
+}
+
+func sortedUnique(in []string) []string {
+	out := []string{}
+	for i, v := range in {
+		if i == 0 || in[i-1] != v {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (s *Studio) apiRoutes() map[string]any {
+	pages, endpoints, fns := []map[string]any{}, []map[string]any{}, []map[string]any{}
+	if s.App == nil {
+		return map[string]any{"pages": pages, "endpoints": endpoints, "serverFunctions": fns}
+	}
+	for _, p := range s.App.Routes.Pages() {
+		layouts := p.Layouts
+		if layouts == nil {
+			layouts = []string{}
+		}
+		pages = append(pages, map[string]any{
+			"method": "GET", "path": p.Pattern, "component": p.Component, "layouts": layouts,
+			"attributes": DirectiveBadges(p.Auth, p.RateLimit, p.Middleware, nil, p.Permissions),
+		})
+	}
+	for _, ep := range s.App.Routes.Endpoints() {
+		endpoints = append(endpoints, map[string]any{
+			"method": ep.Method, "path": ep.Pattern, "function": ep.Name, "params": paramList(ep.Params),
+			"attributes": DirectiveBadges(ep.Auth, ep.RateLimit, ep.Middleware, ep.Admin, ep.Permissions),
+		})
+	}
+	lines, callers := s.fnSites()
+	for _, fn := range s.App.Server.All() {
+		sig := make([]string, 0, len(fn.Params))
+		for _, p := range fn.Params {
+			sig = append(sig, p.Name+" "+p.Type)
+		}
+		c := callers[fn.Name]
+		if c == nil {
+			c = []string{}
+		}
+		fns = append(fns, map[string]any{
+			"function": fn.Name, "path": s.relPath(fn.SourceFile), "line": lines[fn.Name], "callers": c,
+			"params": paramList(fn.Params), "signature": fn.Name + "(" + strings.Join(sig, ", ") + ")",
+			"attributes": DirectiveBadges(fn.Auth, fn.RateLimit, fn.Middleware, fn.Admin, fn.Permissions),
+		})
+	}
+	return map[string]any{"pages": pages, "endpoints": endpoints, "serverFunctions": fns}
+}
+
+func (s *Studio) apiServices() map[string]any {
+	services := []map[string]any{}
+	for _, sv := range service.Services() {
+		prefixes := sv.Prefixes
+		if prefixes == nil {
+			prefixes = []string{}
+		}
+		urls := sv.URLs
+		if len(urls) == 0 && sv.URL != "" {
+			urls = []string{sv.URL}
+		}
+		timeout := sv.Timeout
+		if timeout == 0 {
+			timeout = 10 * time.Second
+		}
+		replicas := sv.Replicas
+		if replicas == 0 {
+			replicas = len(urls)
+		}
+		services = append(services, map[string]any{
+			"name": sv.Name, "url": sv.URL, "urls": urls, "replicas": replicas, "prefixes": prefixes,
+			"timeoutSeconds": timeout.Seconds(), "retries": sv.Retries, "signed": sv.Signed,
+		})
+	}
+	return map[string]any{"self": service.SelfName(), "services": services}
+}
+
+func hasAuthBadge(badges []string) bool {
+	for _, b := range badges {
+		if strings.HasPrefix(b, "//lyn:auth") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Studio) apiMiddlewares() map[string]any {
+	global := []string{}
+	routes := []map[string]any{}
+	if s.App != nil {
+		global = s.App.MiddlewareNames()
+		for _, p := range s.App.Routes.Pages() {
+			b := DirectiveBadges(p.Auth, p.RateLimit, p.Middleware, nil, p.Permissions)
+			routes = append(routes, map[string]any{"kind": "page", "method": "GET", "target": p.Pattern, "symbol": p.Component, "middlewares": b, "protected": hasAuthBadge(b)})
+		}
+		for _, ep := range s.App.Routes.Endpoints() {
+			b := DirectiveBadges(ep.Auth, ep.RateLimit, ep.Middleware, nil, ep.Permissions)
+			routes = append(routes, map[string]any{"kind": "endpoint", "method": ep.Method, "target": ep.Pattern, "symbol": ep.Name, "middlewares": b, "protected": hasAuthBadge(b)})
+		}
+		for _, fn := range s.App.Server.All() {
+			b := DirectiveBadges(fn.Auth, fn.RateLimit, fn.Middleware, nil, fn.Permissions)
+			routes = append(routes, map[string]any{"kind": "rpc", "method": "RPC", "target": fn.Name + "()", "symbol": fn.Name, "middlewares": b, "protected": hasAuthBadge(b)})
+		}
+	}
+	return map[string]any{"global": global, "builtin": builtinMiddlewares(), "routes": routes}
+}
+
+// userMap is how Studio shows a user: id, name, email and role (never the password hash).
+func userMap(u *auth.User) map[string]any {
+	if u == nil {
+		return nil
+	}
+	return map[string]any{"id": u.ID, "name": u.Name, "email": u.Email, "role": u.Role}
+}
+
+func (s *Studio) requestUser(r *http.Request) (map[string]any, bool) {
+	if s.Auth == nil {
+		return nil, false
+	}
+	return userMap(s.Auth.User(r)), s.sessionImpersonation(r) != nil
 }
 
 // sessionImpersonation returns the user impersonated for r's own session (falling back to
@@ -257,331 +731,125 @@ func (s *Studio) sessionImpersonation(r *http.Request) *auth.User {
 	return s.Auth.ImpersonatedUser()
 }
 
-func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, sub string) {
-	switch sub {
-	case "overview":
-		pages := s.App.Routes.Pages()
-		eps := s.App.Routes.Endpoints()
-		rpcs := s.App.Server.All()
-		comps := s.App.Components.All()
-		writeStudioJSON(w, http.StatusOK, map[string]any{
-			"goVersion": runtime.Version(),
-			"rootDir":   s.RootDir,
-			"spa":       s.App.SPA,
-			"hot":       s.App.Hot,
-			"counts": map[string]int{
-				"pages":      len(pages),
-				"endpoints":  len(eps),
-				"rpcs":       len(rpcs),
-				"components": len(comps),
-			},
-			"live": live.Default.Stats(),
-			"env":  config.PartlyMaskedEnv(),
-		})
-
-	case "env/reveal":
-		// A secret's full value: a POST from Studio's own page only (X-Lyn-Studio and same-origin were checked
-		// in ServeHTTP), and only values loaded from .env files, never the rest of the process environment.
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		var req struct {
-			Key string `json:"key"`
-		}
-		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
-		v, ok := "", false
-		if req.Key != "" {
-			v, ok = config.LoadedEnv(req.Key)
-		}
-		if !ok {
-			writeStudioJSON(w, http.StatusNotFound, map[string]any{"error": "Unknown .env variable"})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"key": req.Key, "value": v})
-
-	case "routes":
-		writeStudioJSON(w, http.StatusOK, map[string]any{
-			"pages":     s.App.Routes.Pages(),
-			"endpoints": s.App.Routes.Endpoints(),
-			"rpcs":      s.App.Server.All(),
-		})
-
-	case "graph":
-		// Components, props, what renders what, and the contexts each component reads or writes
-		if s.RootDir == "" {
-			writeStudioJSON(w, http.StatusOK, &compiler.Graph{Components: []compiler.GraphComponent{}, Contexts: []compiler.GraphContext{}, Problems: []compiler.GraphProblem{}})
-			return
-		}
-		res, err := safeCompileProject(s.RootDir, false)
-		if res == nil {
-			msg := "the project could not be read"
-			if err != nil {
-				msg = err.Error()
+// accounts lists up to limit users to impersonate: the auth provider's, else the database's users table.
+func (s *Studio) accounts(ctx context.Context, limit int) []*auth.User {
+	var users []*auth.User
+	if s.Auth != nil && s.Auth.Provider != nil {
+		users, _ = s.Auth.Provider.ListUsers()
+	} else if conn := s.activeDB(); conn != nil && s.hasTable(ctx, conn, "users") {
+		if rows, err := conn.Table("users").Limit(limit).Get(ctx); err == nil {
+			for _, row := range rows {
+				str := func(k string) string {
+					if v, ok := row[k]; ok && v != nil {
+						return fmt.Sprint(v)
+					}
+					return ""
+				}
+				users = append(users, &auth.User{ID: str("id"), Name: str("name"), Email: str("email"), Role: str("role")})
 			}
-			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": msg})
-			return
 		}
-		writeStudioJSON(w, http.StatusOK, res.Graph())
-
-	case "middlewares":
-		writeStudioJSON(w, http.StatusOK, map[string]any{
-			"named":     auth.NamedMiddlewares(),
-			"pages":     s.App.Routes.Pages(),
-			"endpoints": s.App.Routes.Endpoints(),
-			"rpcs":      s.App.Server.All(),
-		})
-
-	case "impersonation":
-		var users []*auth.User
-		if s.Auth != nil && s.Auth.Provider != nil {
-			users, _ = s.Auth.Provider.ListUsers()
-		}
-		active := s.sessionImpersonation(r)
-		writeStudioJSON(w, http.StatusOK, map[string]any{
-			"active": active,
-			"users":  users,
-		})
-
-	case "impersonation/start":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		var req struct {
-			ID string `json:"id"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if s.Auth == nil || s.Auth.Provider == nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": "No auth.UserProvider configured"})
-			return
-		}
-		u, err := s.Auth.Provider.FindByID(req.ID)
-		if err != nil || u == nil {
-			writeStudioJSON(w, http.StatusNotFound, map[string]any{"error": "User not found"})
-			return
-		}
-		// Per-session impersonation: only the developer's own browser session is affected.
-		s.Auth.ImpersonateSession(w, r, u)
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true, "active": u})
-
-	case "impersonation/stop":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		if s.Auth != nil {
-			s.Auth.StopImpersonatingSession(w, r)
-			s.Auth.StopImpersonating() // clear any legacy process-global override too
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true})
-
-	case "db/tables":
-		conn := s.activeDB()
-		if conn == nil {
-			writeStudioJSON(w, http.StatusOK, map[string]any{"connected": false, "tables": []string{}})
-			return
-		}
-		tables, err := conn.Tables(r.Context())
-		if err != nil {
-			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"connected": true, "dialect": conn.Dialect, "tables": tables})
-
-	case "db/rows":
-		conn := s.activeDB()
-		if conn == nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": "Database not connected"})
-			return
-		}
-		tbl := r.URL.Query().Get("table")
-		rows, err := conn.Table(tbl).Limit(50).Get(r.Context())
-		if err != nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"table": tbl, "rows": rows})
-
-	case "db/query":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		conn := s.activeDB()
-		if conn == nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": "Database not connected"})
-			return
-		}
-		var req struct {
-			SQL string `json:"sql"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		stmt, err := checkReadOnlySQL(conn.Dialect, req.SQL)
-		if err != nil {
-			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Studio SQL runner only permits a single read-only statement: " + err.Error()})
-			return
-		}
-		rows, err := runReadOnlyQuery(r.Context(), conn, stmt)
-		if err != nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"rows": rows})
-
-	case "db/crud":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		res, err := s.makeCrud(r)
-		if err != nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, res)
-
-	case "migrations":
-		if s.Migrator == nil {
-			writeStudioJSON(w, http.StatusOK, map[string]any{"configured": false, "migrations": []any{}})
-			return
-		}
-		st, err := s.Migrator.Status(r.Context())
-		if err != nil {
-			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"configured": true, "migrations": st})
-
-	case "migrations/run":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		if s.Migrator == nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": "Migrator not configured"})
-			return
-		}
-		ran, err := s.Migrator.Migrate(context.Background())
-		if err != nil {
-			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true, "ran": ran})
-
-	case "migrations/rollback":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		if s.Migrator == nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": "Migrator not configured"})
-			return
-		}
-		rolled, err := s.Migrator.Rollback(context.Background(), 1)
-		if err != nil {
-			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true, "rolledBack": rolled})
-
-	case "profiler":
-		reqs, qs := s.Profiler.Snapshot()
-		writeStudioJSON(w, http.StatusOK, map[string]any{"requests": reqs, "queries": qs})
-
-	case "profiler/clear":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		s.Profiler.Clear()
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true})
-
-	case "diagnostics":
-		if s.RootDir == "" {
-			writeStudioJSON(w, http.StatusOK, map[string]any{"errors": []any{}})
-			return
-		}
-		res, err := safeCompileProject(s.RootDir, false)
-		if err != nil && res == nil {
-			writeStudioJSON(w, http.StatusOK, map[string]any{"errors": []any{map[string]any{"file": s.RootDir, "message": err.Error()}}})
-			return
-		}
-		var errs []*compiler.CompileError
-		if res != nil {
-			errs = res.Errors
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"errors": errs})
-
-	case "traces":
-		writeStudioJSON(w, http.StatusOK, map[string]any{"spans": trace.RecentSpans()})
-
-	case "traces/clear":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		trace.ClearRecent()
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true})
-
-	case "queues":
-		pending, _ := queue.Default.Driver().Pending(r.Context())
-		failed, _ := queue.Default.Driver().Failed(r.Context())
-		wfRuns, _ := workflow.Default.Store.ListRuns(r.Context())
-		tasks := schedule.Default.Tasks()
-		writeStudioJSON(w, http.StatusOK, map[string]any{
-			"stats":     queue.Default.Stats(r.Context()),
-			"progress":  queue.Default.AllProgress(),
-			"pending":   pending,
-			"failed":    failed,
-			"schedules": tasks,
-			"scheduled": tasks,
-			"workflows": wfRuns,
-		})
-
-	case "live":
-		writeStudioJSON(w, http.StatusOK, live.Default.Stats())
-
-	case "live/notify":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		var req struct {
-			Channel string `json:"channel"`
-			Payload any    `json:"payload"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		ch := strings.TrimSpace(req.Channel)
-		if ch == "" {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": "Channel required"})
-			return
-		}
-		cursor, err := live.Default.Publish(r.Context(), ch, req.Payload)
-		if err != nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": ch, "cursor": cursor})
-
-	case "queues/retry":
-		if !s.verifyMutate(w, r) {
-			return
-		}
-		var req struct {
-			ID string `json:"id"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if err := queue.Default.Driver().RetryFailed(r.Context(), req.ID); err != nil {
-			writeStudioJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{"ok": true})
-
-	case "runtime":
-		var cacheKeys []string
-		if mem, ok := cache.Default().(*cache.MemoryStore); ok {
-			cacheKeys = mem.Keys()
-		}
-		writeStudioJSON(w, http.StatusOK, map[string]any{
-			"mail":      mail.SentHistory(),
-			"cacheKeys": cacheKeys,
-			"channels":  broadcast.Default.Stats(),
-		})
-
-	default:
-		writeStudioJSON(w, http.StatusNotFound, map[string]any{"error": "Unknown Studio API endpoint"})
 	}
+	if len(users) > limit {
+		users = users[:limit]
+	}
+	return users
+}
+
+func (s *Studio) apiImpersonation(r *http.Request) map[string]any {
+	current, _ := s.requestUser(r)
+	accounts := []map[string]any{}
+	for _, u := range s.accounts(r.Context(), 50) {
+		accounts = append(accounts, userMap(u))
+	}
+	return map[string]any{
+		"currentUser": current, "isImpersonating": s.sessionImpersonation(r) != nil, "impersonatorId": nil,
+		"accounts": accounts,
+	}
+}
+
+func (s *Studio) apiImpersonateStart(w http.ResponseWriter, r *http.Request) (any, error) {
+	var req struct {
+		ID    any    `json:"id"`
+		Email string `json:"email"`
+	}
+	if err := readJSON(r, &req, 64<<10); err != nil {
+		return nil, err
+	}
+	id := idOrAll{ID: req.ID}.id()
+	email := strings.TrimSpace(req.Email)
+	if id == "" && email == "" {
+		return nil, errStatus(http.StatusBadRequest, "Specify an account id or email to impersonate")
+	}
+	if s.Auth == nil {
+		return nil, errStatus(http.StatusBadRequest, "No auth manager configured")
+	}
+	var target *auth.User
+	if s.Auth.Provider != nil {
+		if id != "" {
+			target, _ = s.Auth.Provider.FindByID(id)
+		} else {
+			target, _ = s.Auth.Provider.FindByEmail(email)
+		}
+	} else {
+		for _, u := range s.accounts(r.Context(), 1000) {
+			if (id != "" && u.ID == id) || (id == "" && strings.EqualFold(u.Email, email)) {
+				target = u
+				break
+			}
+		}
+	}
+	if target == nil {
+		return nil, errStatus(http.StatusNotFound, "User not found")
+	}
+	// Per-session impersonation: only the developer's own browser session is affected.
+	s.Auth.ImpersonateSession(w, r, target)
+	return map[string]any{"ok": true, "currentUser": userMap(target), "isImpersonating": true, "impersonatorId": nil}, nil
+}
+
+func (s *Studio) apiImpersonateStop(w http.ResponseWriter, r *http.Request) (any, error) {
+	var current map[string]any
+	if s.Auth != nil {
+		s.Auth.StopImpersonatingSession(w, r)
+		s.Auth.StopImpersonating() // clear any legacy process-global override too
+		current = userMap(s.Auth.User(r))
+	}
+	return map[string]any{"ok": true, "currentUser": current, "isImpersonating": false, "impersonatorId": nil}, nil
+}
+
+func (s *Studio) apiEnvReveal(r *http.Request) (any, error) {
+	// A secret's full value: a POST from Studio's own page only, and only values loaded from .env files,
+	// never the rest of the process environment.
+	var req struct {
+		Key string `json:"key"`
+	}
+	_ = readJSON(r, &req, 64<<10) // anything else than {"key": ...} names no variable
+	v, ok := "", false
+	if req.Key != "" {
+		v, ok = config.LoadedEnv(req.Key)
+	}
+	if !ok {
+		return nil, errStatus(http.StatusNotFound, "Unknown .env variable")
+	}
+	return map[string]any{"key": req.Key, "value": v}, nil
+}
+
+func (s *Studio) apiLiveNotify(r *http.Request) (any, error) {
+	var req struct {
+		Channel string `json:"channel"`
+		Payload any    `json:"payload"`
+	}
+	if err := readJSON(r, &req, 1<<20); err != nil {
+		return nil, err
+	}
+	ch := strings.TrimSpace(req.Channel)
+	if ch == "" {
+		return nil, errStatus(http.StatusBadRequest, "Channel required")
+	}
+	cursor, err := live.Default.Publish(r.Context(), ch, req.Payload)
+	if err != nil {
+		return nil, errStatus(http.StatusBadRequest, err.Error())
+	}
+	return map[string]any{"ok": true, "channel": ch, "cursor": cursor}, nil
 }
 
 func (s *Studio) activeDB() *db.Connection {
@@ -591,9 +859,501 @@ func (s *Studio) activeDB() *db.Connection {
 	return defaultDB()
 }
 
+var errNoDB = errStatus(http.StatusBadRequest, "Database is not connected")
+
+func (s *Studio) apiDbTables(ctx context.Context) (any, error) {
+	conn := s.activeDB()
+	if conn == nil {
+		return map[string]any{"connected": false, "tables": []any{}}, nil
+	}
+	names, err := conn.Tables(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tables := []map[string]any{}
+	for _, name := range names {
+		var rows any
+		if n, err := conn.Table(name).Count(ctx); err == nil {
+			rows = n
+		}
+		cols, _ := conn.Columns(ctx, name)
+		if cols == nil {
+			cols = []db.ColumnInfo{}
+		}
+		tables = append(tables, map[string]any{"name": name, "rows": rows, "columns": cols})
+	}
+	return map[string]any{"connected": true, "driver": string(conn.Dialect), "tables": tables}, nil
+}
+
+func (s *Studio) hasTable(ctx context.Context, conn *db.Connection, table string) bool {
+	names, err := conn.Tables(ctx)
+	if err != nil {
+		return false
+	}
+	for _, n := range names {
+		if n == table {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Studio) apiDbRows(r *http.Request) (any, error) {
+	conn := s.activeDB()
+	if conn == nil {
+		return nil, errNoDB
+	}
+	ctx := r.Context()
+	q := r.URL.Query()
+	table := q.Get("table")
+	if table == "" || !s.hasTable(ctx, conn, table) {
+		return nil, errStatus(http.StatusNotFound, "Unknown table")
+	}
+	page, _ := strconv.Atoi(q.Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	perPage, _ := strconv.Atoi(q.Get("perPage"))
+	if perPage < 1 {
+		perPage = 25
+	}
+	if perPage > 100 {
+		perPage = 100
+	}
+	total, err := conn.Table(table).Count(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items, err := conn.Table(table).Limit(perPage).Offset((page - 1) * perPage).Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		items = []map[string]any{}
+	}
+	cols, _ := conn.Columns(ctx, table)
+	if cols == nil {
+		cols = []db.ColumnInfo{}
+	}
+	lastPage := int((total + int64(perPage) - 1) / int64(perPage))
+	if lastPage < 1 {
+		lastPage = 1
+	}
+	from, to := 0, 0
+	if len(items) > 0 {
+		from = (page-1)*perPage + 1
+		to = from + len(items) - 1
+	}
+	return map[string]any{
+		"items": items, "total": total, "page": page, "perPage": perPage, "lastPage": lastPage,
+		"from": from, "to": to, "columns": cols,
+	}, nil
+}
+
+// maxSQLRows is how many rows of a SELECT the SQL Runner returns (count says how many there were).
+const maxSQLRows = 200
+
+func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
+	conn := s.activeDB()
+	if conn == nil {
+		return nil, errNoDB
+	}
+	var req struct {
+		SQL        string `json:"sql"`
+		AllowWrite bool   `json:"allowWrite"`
+	}
+	if err := readJSON(r, &req, 1<<20); err != nil {
+		return nil, err
+	}
+	sqlText := strings.TrimSpace(req.SQL)
+	if sqlText == "" {
+		return nil, errStatus(http.StatusBadRequest, "SQL query is required")
+	}
+	ctx := r.Context()
+	stmt, problem := checkReadOnlySQL(conn.Dialect, sqlText)
+	if problem != nil {
+		if !req.AllowWrite {
+			return nil, errStatus(http.StatusForbidden, "Not run, because "+problem.Error()+`. To run it anyway, enable "Allow write queries"`)
+		}
+		start := time.Now()
+		res, err := conn.Exec(ctx, sqlText)
+		ms := float64(time.Since(start).Microseconds()) / 1000
+		if err != nil {
+			return nil, errStatus(http.StatusBadRequest, err.Error())
+		}
+		var affected any
+		if n, err := res.RowsAffected(); err == nil {
+			affected = n
+		}
+		return map[string]any{"type": "statement", "affected": affected, "durationMs": ms}, nil
+	}
+	start := time.Now()
+	rows, err := runReadOnlyQuery(ctx, conn, stmt)
+	ms := float64(time.Since(start).Microseconds()) / 1000
+	if err != nil {
+		return nil, errStatus(http.StatusBadRequest, err.Error())
+	}
+	if rows == nil {
+		rows = []map[string]any{}
+	}
+	count := len(rows)
+	if count > maxSQLRows {
+		rows = rows[:maxSQLRows]
+	}
+	return map[string]any{"type": "select", "rows": rows, "count": count, "durationMs": ms}, nil
+}
+
+func (s *Studio) migrator() *db.Migrator {
+	if s.Migrator != nil {
+		return s.Migrator
+	}
+	conn := s.activeDB()
+	if conn == nil {
+		return nil
+	}
+	m := db.DefaultMigrator(conn)
+	if !filepath.IsAbs(m.Dir) && s.RootDir != "" {
+		m.Dir = filepath.Join(s.RootDir, m.Dir)
+	}
+	return m
+}
+
+func migrationRows(st []db.MigrationStatus) []map[string]any {
+	out := []map[string]any{}
+	for _, m := range st {
+		status := "pending"
+		var batch, ranAt any
+		if m.Applied {
+			status, batch = "ran", m.Batch
+			if m.RanAt != "" {
+				ranAt = m.RanAt
+			}
+		}
+		out = append(out, map[string]any{"migration": m.Name, "status": status, "batch": batch, "ran_at": ranAt})
+	}
+	return out
+}
+
+func (s *Studio) apiMigrations(ctx context.Context) (any, error) {
+	m := s.migrator()
+	if m == nil {
+		return map[string]any{"connected": false, "migrations": []any{}}, nil
+	}
+	st, err := m.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dir, _ := filepath.Abs(m.Dir)
+	return map[string]any{"connected": true, "directory": dir, "migrations": migrationRows(st)}, nil
+}
+
+func (s *Studio) apiMigrationsChange(ctx context.Context, rollback bool) (any, error) {
+	m := s.migrator()
+	if m == nil {
+		return nil, errNoDB
+	}
+	var names []string
+	var err error
+	key := "applied"
+	if rollback {
+		key = "rolledBack"
+		names, err = m.Rollback(context.WithoutCancel(ctx), 1)
+	} else {
+		names, err = m.Migrate(context.WithoutCancel(ctx))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if names == nil {
+		names = []string{}
+	}
+	st, err := m.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, key: names, "migrations": migrationRows(st)}, nil
+}
+
+func queueName(q string) string {
+	if q == "" {
+		return "default"
+	}
+	return q
+}
+
+func (s *Studio) queueStats(ctx context.Context) map[string]any {
+	st := queue.Default.Stats(ctx)
+	queues := map[string]int{}
+	if pending, err := queue.Default.Driver().Pending(ctx); err == nil {
+		for _, env := range pending {
+			queues[queueName(env.Queue)]++
+		}
+	}
+	return map[string]any{"pending": st.Pending, "delayed": st.Delayed, "reserved": st.Reserved, "failed": st.Failed, "queues": queues}
+}
+
+func timeOrNil(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func payloadOf(raw json.RawMessage) any {
+	var v any
+	if len(raw) > 0 && json.Unmarshal(raw, &v) == nil {
+		return v
+	}
+	return string(raw)
+}
+
+func (s *Studio) apiQueue(ctx context.Context) (any, error) {
+	drv := queue.Default.Driver()
+	pending, err := drv.Pending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	failed, err := drv.Failed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	jobs := []map[string]any{}
+	for i, env := range pending {
+		if i == 50 {
+			break
+		}
+		jobs = append(jobs, map[string]any{
+			"id": env.ID, "queue": queueName(env.Queue), "name": env.Name, "payload": payloadOf(env.Payload),
+			"attempts": env.Attempts, "maxAttempts": env.MaxTries, "priority": env.Priority,
+			"availableAt": timeOrNil(env.AvailableAt), "reservedAt": timeOrNil(env.ReservedAt),
+			"reservedBy": nullIfEmpty(env.ReservedBy), "uniqueKey": nullIfEmpty(env.UniqueKey), "lastError": nil,
+			"createdAt": timeOrNil(env.CreatedAt),
+		})
+	}
+	failedOut := []map[string]any{}
+	for i := len(failed) - 1; i >= 0 && len(failedOut) < 50; i-- {
+		f := failed[i]
+		failedOut = append(failedOut, map[string]any{
+			"id": f.ID, "queue": queueName(f.Queue), "name": f.Name, "payload": payloadOf(f.Payload),
+			"exception_class": "error", "error_message": f.Error, "attempts": f.Attempts,
+			"failed_at": timeOrNil(f.FailedAt),
+		})
+	}
+	names := map[string][2]string{}
+	for _, env := range pending {
+		names[env.ID] = [2]string{queueName(env.Queue), env.Name}
+	}
+	for _, f := range failed {
+		names[f.ID] = [2]string{queueName(f.Queue), f.Name}
+	}
+	progress := []map[string]any{}
+	all := queue.Default.AllProgress()
+	sort.Slice(all, func(i, j int) bool { return all[i].UpdatedAt.After(all[j].UpdatedAt) })
+	for i, p := range all {
+		if i == 25 {
+			break
+		}
+		n := names[p.JobID]
+		progress = append(progress, map[string]any{
+			"jobId": p.JobID, "queue": nullIfEmpty(n[0]), "name": nullIfEmpty(n[1]), "status": p.Status,
+			"progress": p.Progress, "message": nullIfEmpty(p.Message), "error": nullIfEmpty(p.Error),
+			"updatedAt": timeOrNil(p.UpdatedAt),
+		})
+	}
+	return map[string]any{
+		"connected": true, "initialized": true, "driver": fmt.Sprintf("%T", drv),
+		"stats": s.queueStats(ctx), "jobs": jobs, "failed": failedOut, "progress": progress,
+	}, nil
+}
+
+func (s *Studio) apiQueueWork(r *http.Request) (any, error) {
+	var req struct {
+		Queue   string `json:"queue"`
+		MaxJobs int    `json:"maxJobs"`
+	}
+	if err := readJSON(r, &req, 64<<10); err != nil {
+		return nil, err
+	}
+	ctx := context.WithoutCancel(r.Context())
+	maxJobs := req.MaxJobs
+	if maxJobs <= 0 {
+		maxJobs = 25
+	}
+	if maxJobs > 100 {
+		maxJobs = 100
+	}
+	var names []string
+	for _, q := range strings.Split(req.Queue, ",") {
+		if q = strings.TrimSpace(q); q != "" {
+			names = append(names, q)
+		}
+	}
+	if len(names) == 0 {
+		for q := range s.queueStats(ctx)["queues"].(map[string]int) {
+			names = append(names, q)
+		}
+		sort.Strings(names)
+		if len(names) == 0 {
+			names = []string{"default"}
+		}
+	}
+	processed := 0
+	for processed < maxJobs {
+		ran := false
+		for _, q := range names {
+			if processed >= maxJobs {
+				break
+			}
+			if ok, _ := queue.Default.ProcessNext(ctx, q); ok {
+				processed++
+				ran = true
+			} else if q == "default" {
+				// jobs dispatched without OnQueue have an empty queue name
+				if ok, _ := queue.Default.ProcessNext(ctx, ""); ok {
+					processed++
+					ran = true
+				}
+			}
+		}
+		if !ran {
+			break
+		}
+	}
+	return map[string]any{"ok": true, "processed": processed, "stats": s.queueStats(ctx)}, nil
+}
+
+// idOrAll is a request naming one item by id (a number or a string) or all of them.
+type idOrAll struct {
+	ID  any  `json:"id"`
+	All bool `json:"all"`
+}
+
+func (r idOrAll) id() string {
+	switch v := r.ID.(type) {
+	case nil:
+		return ""
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	return strings.TrimSpace(fmt.Sprint(r.ID))
+}
+
+func (s *Studio) apiQueueRetry(r *http.Request) (any, error) {
+	var req idOrAll
+	if err := readJSON(r, &req, 64<<10); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	drv := queue.Default.Driver()
+	if req.All {
+		failed, err := drv.Failed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		n := 0
+		for _, f := range failed {
+			if drv.RetryFailed(ctx, f.ID) == nil {
+				n++
+			}
+		}
+		return map[string]any{"ok": true, "retried": n, "stats": s.queueStats(ctx)}, nil
+	}
+	id := req.id()
+	if id == "" {
+		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
+	}
+	if err := drv.RetryFailed(ctx, id); err != nil {
+		return nil, errStatus(http.StatusNotFound, err.Error())
+	}
+	return map[string]any{"ok": true, "retried": 1, "jobId": id, "stats": s.queueStats(ctx)}, nil
+}
+
+func (s *Studio) apiQueueForget(r *http.Request) (any, error) {
+	var req idOrAll
+	if err := readJSON(r, &req, 64<<10); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	if req.All {
+		n, err := queue.Default.FlushFailed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "removed": n, "stats": s.queueStats(ctx)}, nil
+	}
+	id := req.id()
+	if id == "" {
+		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
+	}
+	ok, err := queue.Default.ForgetFailed(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	removed := 0
+	if ok {
+		removed = 1
+	}
+	return map[string]any{"ok": ok, "removed": removed, "stats": s.queueStats(ctx)}, nil
+}
+
+// apiCache lists the cache's keys, never its values: those may be what one visitor saw.
+func (s *Studio) apiCache(ctx context.Context) map[string]any {
+	store := cache.Default()
+	name := fmt.Sprintf("%T", store)
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		name = name[i+1:]
+	}
+	out := map[string]any{"store": name, "listed": false, "entries": []cache.Entry{}, "now": time.Now().Unix(), "error": nil}
+	if l, ok := store.(cache.Lister); ok {
+		out["listed"] = true
+		if entries, err := l.Entries(ctx, 200); err != nil {
+			out["error"] = err.Error()
+		} else if entries != nil {
+			out["entries"] = entries
+		}
+	}
+	return out
+}
+
+func (s *Studio) apiCacheForget(r *http.Request) (any, error) {
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := readJSON(r, &req, 64<<10); err != nil {
+		return nil, err
+	}
+	if req.Key == "" {
+		return nil, errStatus(http.StatusUnprocessableEntity, "Missing key")
+	}
+	return map[string]any{"ok": cache.Default().Delete(r.Context(), req.Key) == nil}, nil
+}
+
+func (s *Studio) apiDiagnostics() map[string]any {
+	problems := []map[string]any{}
+	files := 0
+	if s.RootDir != "" {
+		res, err := s.project()
+		if res != nil {
+			files = len(res.Units)
+			for _, e := range res.Errors {
+				problems = append(problems, map[string]any{"message": e.Message, "file": s.relPath(e.File), "line": e.Line, "column": e.Col})
+			}
+		} else if err != nil {
+			problems = append(problems, map[string]any{"message": err.Error(), "file": "", "line": 0, "column": 0})
+		}
+	}
+	return map[string]any{"files": files, "problems": problems}
+}
+
 func writeStudioJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// fileExists reports whether path is a regular file.
+func fileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
 }

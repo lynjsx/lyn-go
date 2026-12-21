@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"github.com/lynjsx/lyn-go/lyn"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -562,8 +563,35 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 func (c *Connection) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	start := time.Now()
 	res, err := c.executor(ctx).ExecContext(ctx, query, args...)
-	c.recordQuery(query, args, time.Since(start), err)
+	dur := time.Since(start)
+	c.recordQuery(query, args, dur, err)
+	affected := -1
+	if err == nil && res != nil && lyn.NotingQueries(ctx) {
+		if n, e := res.RowsAffected(); e == nil {
+			affected = int(n)
+		}
+	}
+	c.noteQuery(ctx, query, args, dur, err, affected)
 	return res, err
+}
+
+// noteQuery tells the profiler of the request ctx belongs to (if any) about a statement: see lyn.NoteQuery.
+func (c *Connection) noteQuery(ctx context.Context, query string, args []any, dur time.Duration, err error, rows int) {
+	if !lyn.NotingQueries(ctx) {
+		return
+	}
+	bindings := RedactArgs(args)
+	if c.LogBindings && len(args) > 0 {
+		bindings = append([]any(nil), args...)
+	}
+	if bindings == nil {
+		bindings = []any{}
+	}
+	note := lyn.QueryNote{SQL: query, Bindings: bindings, Rows: rows, DurationMs: float64(dur.Microseconds()) / 1000.0}
+	if err != nil {
+		note.Error = err.Error()
+	}
+	lyn.NoteQuery(ctx, note)
 }
 
 // QueryRows runs a SELECT SQL statement and returns rows as []map[string]any.
@@ -572,15 +600,17 @@ func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) (
 	rows, err := c.executor(ctx).QueryContext(ctx, query, args...)
 	c.recordQuery(query, args, time.Since(start), err)
 	if err != nil {
+		c.noteQuery(ctx, query, args, time.Since(start), err, -1)
 		return nil, err
 	}
 	defer rows.Close()
+	var out []map[string]any
+	defer func() { c.noteQuery(ctx, query, args, time.Since(start), nil, len(out)) }()
 
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
-	var out []map[string]any
 	for rows.Next() {
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
