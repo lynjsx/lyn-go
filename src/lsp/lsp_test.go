@@ -814,3 +814,27 @@ func TestServerProtocolLifecycleAndServeLoop(t *testing.T) {
 		t.Fatal("intField checks failed")
 	}
 }
+
+func TestDotImportLynHoverAndCompletion(t *testing.T) {
+	a := NewAnalyzer()
+	uri := "untitled:dot"
+	src := "package pages\n\nimport . \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Page() Node {\n\treq := PageRequest()\n\t_ = req\n\tx := \n\treturn <p>hi</p>\n}\n"
+	h := a.Hover(uri, src, 5, 10)
+	if h == nil || !strings.Contains(h.Contents.Value, "lyn.PageRequest") {
+		t.Fatalf("hover on a bare lyn name: %+v", h)
+	}
+	items := a.Complete(uri, src, 7, len("\tx := "))
+	found := false
+	for _, it := range items {
+		if it.Label == "State" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("completion should offer State in a dot-import file")
+	}
+	plain := strings.Replace(src, "import . ", "import ", 1)
+	if h := a.Hover(uri, plain, 5, 10); h != nil && strings.Contains(h.Contents.Value, "lyn.PageRequest") {
+		t.Errorf("without the dot import a bare PageRequest is not lyn's: %+v", h)
+	}
+}

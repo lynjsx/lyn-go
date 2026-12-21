@@ -182,7 +182,7 @@ import (
 
 //lyn:auth redirect=/login
 func Account() lyn.Node {
-	user := auth.Default.User(lyn.Request(lyn.PageContext()))
+	user := auth.Default.User(lyn.PageRequest())
 	if user == nil {
 		lyn.PageRedirect("/login")
 		return nil
@@ -728,7 +728,7 @@ Pick a file in the drop-down at the top. Lines are green (ran), red (never ran) 
 
 ```text
 part   9  func Account() lyn.Node {
-part  10  	user := auth.Default.User(lyn.Request(lyn.PageContext()))
+part  10  	user := auth.Default.User(lyn.PageRequest())
 cov   11  	if user == nil {
 miss  12  		lyn.PageRedirect("/login")
 miss  13  		return nil

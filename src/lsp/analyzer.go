@@ -251,6 +251,13 @@ var lynBuiltins = []builtinDoc{
 		Kind:      completionKindFunction,
 	},
 	{
+		Name:      "PageRequest",
+		Signature: "func PageRequest() *http.Request",
+		Doc:       "Returns the `*http.Request` of the page being rendered (nil when the render has none). Only in a component's body.",
+		Snippet:   "PageRequest()",
+		Kind:      completionKindFunction,
+	},
+	{
 		Name:      "PageCookie",
 		Signature: "func PageCookie(name string) string",
 		Doc:       "Reads a cookie value from the current HTTP request during SSR.",
@@ -422,6 +429,7 @@ func init() {
 
 var (
 	reLynDot        = regexp.MustCompile(`\blyn\.[A-Za-z0-9_]*$`)
+	reLynDotImport  = regexp.MustCompile(`(?m)(?:^import|^\s)\s*\.\s+"github\.com/lynjsx/lyn-go/lyn"`)
 	reOpenTag       = regexp.MustCompile(`<([A-Za-z0-9_.]*)$`)
 	reInsideTag     = regexp.MustCompile(`<([A-Za-z_][A-Za-z0-9_.]*)\s+[^<>]*$`)
 	reFuncDecl      = regexp.MustCompile(`(?m)^func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)([^\n{]*)`)
@@ -805,6 +813,20 @@ func (a *Analyzer) Complete(uri, text string, line, character int) []CompletionI
 		})
 	}
 
+	// A file with `import . ".../lyn"` gets lyn's names bare
+	if reLynDotImport.MatchString(text) {
+		for _, b := range lynBuiltins {
+			items = append(items, CompletionItem{
+				Label:            b.Name,
+				Kind:             b.Kind,
+				Detail:           b.Signature,
+				Documentation:    &MarkupContent{Kind: "markdown", Value: b.Doc},
+				InsertText:       b.Snippet,
+				InsertTextFormat: 2,
+			})
+		}
+	}
+
 	return items
 }
 
@@ -854,6 +876,17 @@ func (a *Analyzer) Hover(uri, text string, line, character int) *Hover {
 		return &Hover{
 			Range:    rng,
 			Contents: MarkupContent{Kind: "markdown", Value: md},
+		}
+	}
+
+	// A file with `import . ".../lyn"` writes lyn's names bare: `State`, `PageRequest`
+	if b, found := lynBuiltinByName[word]; found && reLynDotImport.MatchString(text) {
+		return &Hover{
+			Range: rng,
+			Contents: MarkupContent{
+				Kind:  "markdown",
+				Value: fmt.Sprintf("```go\n%s\n```\n\n**Lyn Builtin** · `lyn.%s` (dot import)\n\n%s", b.Signature, b.Name, b.Doc),
+			},
 		}
 	}
 

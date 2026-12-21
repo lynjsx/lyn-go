@@ -631,6 +631,17 @@ func (rc *RenderContext) PageContext() context.Context {
 	return context.Background()
 }
 
+// PageRequest is the request of the page being rendered, or nil when the render has none.
+func (rc *RenderContext) PageRequest() *http.Request {
+	if rc != nil && rc.Session != nil {
+		if rc.Session.Page != nil && rc.Session.Page.Request != nil {
+			return rc.Session.Page.Request
+		}
+		return Request(rc.Session.Ctx)
+	}
+	return nil
+}
+
 func (rc *RenderContext) PageCookie(name string) string {
 	if rc != nil && rc.Session != nil {
 		if rc.Session.Page != nil && rc.Session.Page.Request != nil {
