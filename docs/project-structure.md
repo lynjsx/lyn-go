@@ -1,0 +1,193 @@
+# Project structure and lyn.json
+
+Every Lyn port (PHP, Go, Python, Ruby, and the rest) uses the same project layout and the same `lyn.json`
+keys, so a Lyn app looks the same whatever language runs it. This page is the same in every port; only the
+code-entry file and the package syntax change. In lyn-go the code entry is `main.go` at the project root,
+which calls the bootstrap `app/boot.go`, and the source folders have no namespace (Go takes each file's
+package from its `package` line).
+
+## The layout
+
+`lyn new my-app` creates:
+
+```
+my-app/
+├── lyn.json              the project's settings (below)
+├── .env                  APP_NAME, APP_ENV, APP_KEY (random), DB settings; never committed
+├── .gitignore            .env, the cache, database/*.sqlite, dist/
+├── ui/
+│   ├── pages/            pages: ui/pages/index.lyng is /, ui/pages/layout.lyng wraps them
+│   └── components/       components the pages use
+├── public/               static files (images, CSS, favicon), served as they are
+├── database/
+│   ├── app.sqlite        the default SQLite database (created on first use, gitignored)
+│   └── migrations/       migrations, run in file-name order
+├── app/                  server code in Go, with the bootstrap (lyn-go: app/boot.go, package app)
+├── main.go               the program: app.Boot(), Studio in development, app.MustRun()
+└── tests/                optional
+```
+
+lyn-go also writes `go.mod` (with `go.sum`, so the app builds at once), the `dev` and `dev.cmd` scripts that
+start the app with the lyn-go version in `go.mod`, and `.vscode/` launch settings.
+
+Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
+`.lyng` file under a source folder belongs to the project. Go code that isn't UI lives in ordinary Go
+packages (`app/`, `models/`, `jobs/`, a `store/` of your own) and is imported by its module path
+(`my-app/app`).
+
+## lyn.json
+
+```json
+{
+    "name": "My app",
+    "sources": { "ui": "" },
+    "pages": "ui/pages",
+    "components": "ui/components",
+    "public": "public",
+    "cache": ".lyn-cache",
+    "navigation": "spa",
+    "bootstrap": "app/boot.go",
+    "database": "database/app.sqlite",
+    "migrations": "database/migrations",
+    "port": 8080
+}
+```
+
+Every key may be left out; the default is used then. `lyn new` writes them all so they are easy to find and
+change. Paths are relative to the folder lyn.json is in (absolute paths work too).
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |
+| `sources` | The source folders. lyn-go reads the `.lyng` files under each one; the value of each folder is unused (Go files say their package themselves), so `{"ui": ""}` and the list `["ui"]` mean the same | `{"ui": ""}` |
+| `pages` | The pages folder: a component in it is a page at the URL its name gives (`PriceCalc` is `/price-calc`) | `pages` (or `Pages`) in each source folder |
+| `components` | The components folder: where `lyn make`, `lyn ui:add`, Studio's UI kit and the generators put components | `ui/components` |
+| `public` | Static files, served as they are (never dotfiles) | `public` |
+| `cache` | Compiled files (`.lyn-cache/gen`, the build overlay) | `.lyn-cache` |
+| `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
+| `bootstrap` | The code every entry point runs first: `.env`, the database, auth | none (lyn-go: `app/boot.go`) |
+| `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
+| `migrations` | The migrations folder: `lyn migrate`, `lyn make:migration`, Studio's Migrations tab | `database/migrations` |
+| `port` | The port `lyn serve` (and `app.MustRun()` without `LYN_ADDR`) listens on unless `--port` is given | `8080` |
+
+lyn-go also reads `basePath` (serve the app below a path, see [host-app.md](host-app.md)).
+
+### The database in lyn-go
+
+lyn-go has no dependencies of its own, so it brings no SQLite driver. `app/boot.go` calls
+`db.UseProject(app)`, which sets the migrations folder and, when nothing connected a database before it,
+registers `database` as the default connection, opened on the first query. That needs a SQLite
+`database/sql` driver in the app; `lyn new` writes the line, commented out, into `app/boot.go`:
+
+```go
+import _ "modernc.org/sqlite" // after: go get modernc.org/sqlite
+```
+
+(`github.com/mattn/go-sqlite3`, driver name `sqlite3`, works too.) Without a driver `database` is ignored.
+`.env`'s `DB_DRIVER` and `DB_DSN` (read by the bootstrap `lyn new` writes) can point at another database,
+such as PostgreSQL or MySQL; `database` is the SQLite fallback.
+
+## The code entry: main.go and app/boot.go
+
+Go has two rules that decide where the code entry goes:
+
+- The program is `package main`, and lyn's generated registration file (`lyn_app_gen.go`, which registers
+  every page, endpoint and server function) is `package main` at the module root. `lyn build`, `lyn serve`,
+  `lyn debug` and the VS Code settings build that folder. So `main.go` stays at the project root.
+- A Go folder is one package. The bootstrap is a package of its own, `app` in `app/`, that `main.go`, tests
+  and any other program (a worker, a one-off command) import:
+
+```go
+// main.go
+package main
+
+import (
+	"github.com/lynjsx/lyn-go/src/dev"
+
+	"my-app/app"
+)
+
+func main() {
+	a := app.Boot()
+	if a.Hot {
+		dev.NewStudio(".", a)
+	}
+	a.MustRun()
+}
+```
+
+```go
+// app/boot.go
+package app
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+func Boot() *lyn.App {
+	_ = config.LoadEnv(".env")
+	app := lyn.FromConfig("lyn.json")
+	if driver, dsn := config.Env("DB_DRIVER"), config.Env("DB_DSN"); driver != "" && dsn != "" {
+		db.Register(driver, dsn)
+	}
+	db.UseProject(app)
+	return app
+}
+```
+
+## Folder names and case
+
+The standard folders are lowercase: `ui/pages`, `ui/components`. A port may keep another case only where its
+language has a hard rule that requires it.
+
+**lyn-go has no rule against lowercase; Go prefers it.** A folder is a Go package, and Go package names are
+lowercase by convention: `ui/pages/*.lyng` say `package pages`, `ui/components/*.lyng` say
+`package components`, `app/boot.go` says `package app`. File names don't decide anything: a page's URL
+comes from its function's name (`func About()` is `/about`), so lyn-go writes files in lowercase
+snake_case (`index.lyng`, `not_found.lyng`, `counter.lyng`), and `Index.lyng` works as well. Components are
+used by their function's name (`<Counter />`) from any package.
+
+## Compatibility
+
+Projects made before this layout keep working unchanged:
+
+- lyn-go: every key lyn-go read before (`sources`, `cache`, `pages`, `navigation`, `public`, `basePath`)
+  means what it meant. Components anywhere under a source folder are found as before; `components` only
+  says where new ones go. The one old spelling, `"navigation": "ssr"`, still works and prints one line:
+  `lyn.json: "navigation": "ssr" is now "mpa" (both work)`.
+- Other ports read their old keys and folders too (for example COBOL's `src/`, Lua's `sourceDir`, Java's and
+  OCaml's `title`, `data/`, `storage/`) and print one line naming the new key or folder, such as
+  `lyn.json: "title" is now "name"`.
+
+`lyn new` only writes the standard layout.
+
+## What `lyn new` writes
+
+Every preset (`--minimal`, `--api`, `--saas`, and the default) writes the same base: `lyn.json` with every key
+above, `.env` with a random `APP_KEY`, `.gitignore`, `go.mod`, `main.go`, `app/boot.go`, `public/site.css`,
+`ui/pages/` (layout, index, not_found), `ui/components/counter.lyng`, `database/migrations/` (an empty
+folder gets a `.gitkeep`), `dev`, `dev.cmd` and `.vscode/`. The presets differ in what is in them:
+
+| Preset | ui/pages | ui/components | Other |
+| --- | --- | --- | --- |
+| default | Layout, Index, NotFound, Dashboard | Counter | users migration, auth (`APP_KEY`, an `admin` gate) in the bootstrap |
+| `--minimal` | Layout, Index, NotFound | Counter | no auth, no migrations (`database` still works) |
+| `--api` | Layout, Index, NotFound | Counter | `ui/api/items.lyng` (`GET`/`POST /api/items`), items migration |
+| `--saas` | default + Projects, Settings | Counter | users and projects migrations, auth |
+
+The app's name comes from its folder: `lyn new my-shop` names it "My Shop" in `lyn.json` and `.env`.
+
+## Upgrading an existing project
+
+Nothing has to change. To use the standard layout:
+
+1. Move the code from `main.go` that sets the app up (`config.LoadEnv`, `lyn.FromConfig`, database, auth)
+   into `func Boot() *lyn.App` in `app/boot.go` (`package app`), and call `app.Boot()` from `main.go`.
+   Add `db.UseProject(app)` there to use the `migrations` and `database` keys.
+2. Put components in `ui/components` (any folder under `ui/` still works) and set `"components"` if you
+   keep them elsewhere.
+3. Add the keys you want: `name`, `pages`, `components`, `public`, `bootstrap`, `database`, `migrations`,
+   `port`.
+4. `"navigation": "ssr"` may become `"mpa"`; both work.

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/dev"
 	"github.com/lynjsx/lyn-go/src/lsp"
@@ -334,37 +335,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	case "serve":
-		opts := dev.ServeOptions{Target: ".", Host: "127.0.0.1", Port: 8080, Hot: true}
-		for i := 0; i < len(rest); i++ {
-			if v, next, ok := parseFlagValue(rest, i, "--host"); ok {
-				opts.Host = v
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--port"); ok {
-				if p, err := strconv.Atoi(v); err == nil {
-					opts.Port = p
-				}
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--root"); ok {
-				opts.RootComp = v
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--replicas"); ok {
-				if n, err := strconv.Atoi(v); err == nil {
-					opts.Replicas = n
-				}
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--service"); ok {
-				opts.Service = v
-				i = next
-			} else if rest[i] == "--no-hot" {
-				opts.Hot = false
-			} else if rest[i] == "--reuse" {
-				opts.Reuse = true
-			} else if rest[i] == "--split" {
-				opts.Split = true
-			} else if !strings.HasPrefix(rest[i], "-") {
-				opts.Target = rest[i]
-			}
-		}
+		opts := parseServeOptions(rest)
 		ctx, stop := newSignalContext()
 		defer stop()
 		if err := dev.Serve(ctx, opts); err != nil {
@@ -548,6 +519,57 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		printUsage(stderr)
 		return 1
 	}
+}
+
+// parseServeOptions reads `lyn serve`'s flags. Without --port, lyn.json's "port" (default 8080) is used.
+func parseServeOptions(rest []string) dev.ServeOptions {
+	opts := dev.ServeOptions{Target: ".", Host: "127.0.0.1", Port: 8080, Hot: true}
+	for i := 0; i < len(rest); i++ {
+		if v, next, ok := parseFlagValue(rest, i, "--host"); ok {
+			opts.Host = v
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--port"); ok {
+			if p, err := strconv.Atoi(v); err == nil {
+				opts.Port = p
+			}
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--root"); ok {
+			opts.RootComp = v
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--replicas"); ok {
+			if n, err := strconv.Atoi(v); err == nil {
+				opts.Replicas = n
+			}
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--service"); ok {
+			opts.Service = v
+			i = next
+		} else if rest[i] == "--no-hot" {
+			opts.Hot = false
+		} else if rest[i] == "--reuse" {
+			opts.Reuse = true
+		} else if rest[i] == "--split" {
+			opts.Split = true
+		} else if !strings.HasPrefix(rest[i], "-") {
+			opts.Target = rest[i]
+		}
+	}
+	portSet := false
+	for i := range rest {
+		if rest[i] == "--port" || strings.HasPrefix(rest[i], "--port=") {
+			portSet = true
+		}
+	}
+	if !portSet {
+		dir := opts.Target
+		if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+			dir = filepath.Dir(dir)
+		}
+		if cfg, err := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json")); err == nil && cfg.Port > 0 {
+			opts.Port = cfg.Port
+		}
+	}
+	return opts
 }
 
 func runSplitPlan(args []string, stdout, stderr io.Writer) int {

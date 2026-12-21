@@ -29,13 +29,25 @@ lyn build
 
 ## Project Configuration (`lyn.json`)
 
+The same keys in every Lyn port ([docs/project-structure.md](docs/project-structure.md)); every key may be left out:
+
 ```json
 {
+  "name": "My App",
   "sources": { "ui": "" },
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
   "cache": ".lyn-cache",
-  "navigation": "spa"
+  "navigation": "spa",
+  "bootstrap": "app/boot.go",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }
 ```
+
+`lyn new` writes `lyn.json`, `.env` (random `APP_KEY`), `.gitignore`, `main.go` (package main, calls `app.Boot()`), `app/boot.go` (`.env`, `lyn.FromConfig`, `db.UseProject(app)`, auth), `ui/pages/`, `ui/components/`, `public/`, `database/migrations/`. `"navigation": "mpa"` (old name `"ssr"`) loads whole pages. `"database"` is used only when a SQLite driver is linked in (`import _ "modernc.org/sqlite"`).
 
 ## Writing `.lyng` Files
 
@@ -125,6 +137,7 @@ Full-stack battery packages (zero external Go deps) follow the import path patte
 
 - [Live Realtime](docs/live.md): `github.com/lynjsx/lyn-go/src/live` — `lyn.Live` / `lyn.LiveChannel`, deny-by-default `Channel`, `Watch`, ETag `304`, SSE `?stream=1`, Memory/Database/Redis/Mercure/Push Hub
 - [Language Server (LSP)](docs/lsp.md): `github.com/lynjsx/lyn-go/src/lsp` — `lyn lsp` (LSP 3.17 stdio) capabilities and Neovim/Zed/Helix/VS Code configs
+- [Project structure](docs/project-structure.md): the layout and `lyn.json` keys every Lyn port shares, what `lyn new` writes, upgrading
 - [Config](docs/config.md): `github.com/lynjsx/lyn-go/src/config` — `.env` loading and dot-notation config
 - [Validation](docs/validate.md): `github.com/lynjsx/lyn-go/src/validate` — struct tags, map rules, HTTP 422 `ValidationError`
 - [Auth](docs/auth.md): `github.com/lynjsx/lyn-go/src/auth` — sessions (`Lookup`/`PruneExpired`), PBKDF2, HMAC tokens, OAuth 2.0 PKCE S256, gates, Granular RBAC (`auth.DefaultPermissions`, `DefinePermission`, `CreateRole`, `CreateUserGroup`, `PermissionsAllowed`, `InspectUser`), CSRF, per-session impersonation, rate limiting, CORS

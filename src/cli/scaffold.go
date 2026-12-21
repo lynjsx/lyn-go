@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/scaffold"
 )
 
@@ -55,123 +56,13 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 	appName := filepath.Base(abs)
 	modName := sanitizeModName(appName)
 
-	dirs := []string{
-		filepath.Join(abs, "public"),
-		filepath.Join(abs, "ui", "pages"),
-		filepath.Join(abs, ".vscode"),
+	if !validPreset(preset) {
+		return fmt.Errorf("unknown preset %q: use default, minimal, api or saas", preset)
 	}
-	if preset == "saas" || preset == "default" {
-		dirs = append(dirs, filepath.Join(abs, "database", "migrations"))
-	}
-	for _, d := range dirs {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
-	}
-
-	goMod := fmt.Sprintf("module %s\n\ngo 1.24\n", modName)
-	if req, ok := lynGoRequirement(); ok {
-		goMod += "\n" + req
-	}
-	files := map[string]string{
+	files := appFiles(appName, modName, preset)
+	for rel, content := range map[string]string{
 		"dev":     devScript,
 		"dev.cmd": strings.ReplaceAll(devScriptWindows, "\n", "\r\n"), // cmd.exe needs CRLF to find labels reliably
-		"go.mod":  goMod,
-		"lyn.json": `{
-  "sources": {
-    "ui": ""
-  },
-  "cache": ".lyn-cache",
-  "navigation": "spa"
-}
-`,
-		"main.go": `package main
-
-import (
-	"github.com/lynjsx/lyn-go/src/config"
-	"github.com/lynjsx/lyn-go/src/dev"
-	"github.com/lynjsx/lyn-go/lyn"
-)
-
-func main() {
-	_ = config.LoadEnv(".env")
-	app := lyn.FromConfig("lyn.json")
-	if app.Hot {
-		dev.NewStudio(".", app)
-	}
-	app.MustRun()
-}
-`,
-		"public/site.css": `body { margin: 0; font: 16px/1.6 system-ui, -apple-system, sans-serif; color: #1f2937; background: #fff; }
-.site { max-width: 780px; margin: 0 auto; padding: 24px; }
-nav { display: flex; gap: 16px; align-items: center; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; margin-bottom: 28px; }
-nav a { color: #2563eb; text-decoration: none; font-weight: 500; }
-button { font: inherit; padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 6px; background: #f9fafb; cursor: pointer; }
-input { font: inherit; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; }
-`,
-		"ui/pages/layout.lyng": `package pages
-
-import "github.com/lynjsx/lyn-go/lyn"
-
-func Layout(children lyn.Node) lyn.Node {
-	lyn.PageTitle("` + appName + `")
-	lyn.PageHead(` + "`<link rel=\"stylesheet\" href=\"/site.css\">`" + `)
-
-	return (
-		<div class="site">
-			<nav>
-				<a href="/">Home</a>
-				<a href="/_lyn/studio">Studio</a>
-			</nav>
-			<main>{children}</main>
-		</div>
-	)
-}
-`,
-		"ui/pages/index.lyng": `package pages
-
-import (
-	"strings"
-	"github.com/lynjsx/lyn-go/lyn"
-)
-
-func SaveName(name string) string {
-	return "Saved " + strings.ToUpper(name)
-}
-
-func Index() lyn.Node {
-	lyn.PageTitle("Home — ` + appName + `")
-	name := lyn.State("")
-	status := lyn.State("")
-
-	return (
-		<section>
-			<h1>Hello, {name == "" ? "stranger" : name}!</h1>
-			<p>Edit <code>ui/pages/index.lyng</code> and save to see hot reloading.</p>
-			<p>
-				<input value={name} onInput={(e) => name = e.target.value} placeholder="Your name" />
-				{" "}
-				<button onClick={() => status = SaveName(name)}>Save</button>
-			</p>
-			{status != "" ? <p>{status}</p> : nil}
-		</section>
-	)
-}
-`,
-		"ui/pages/not_found.lyng": `package pages
-
-import "github.com/lynjsx/lyn-go/lyn"
-
-func NotFound() lyn.Node {
-	lyn.PageTitle("Not found")
-	return (
-		<section>
-			<h1>Nothing here</h1>
-			<p>There is no page at {lyn.PagePath()}. <a href="/">Go home</a></p>
-		</section>
-	)
-}
-`,
 		".vscode/launch.json": `{
   "version": "0.2.0",
   "configurations": [
@@ -293,6 +184,8 @@ func NotFound() lyn.Node {
   "debug.allowBreakpointsEverywhere": true
 }
 `,
+	} {
+		files[rel] = content
 	}
 
 	rels := make([]string, 0, len(files))
@@ -310,6 +203,9 @@ func NotFound() lyn.Node {
 	}
 	for _, rel := range rels {
 		full := filepath.Join(abs, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
 		if err := writeNewFile(full, []byte(files[rel]), force); err != nil {
 			return err
 		}
@@ -317,7 +213,35 @@ func NotFound() lyn.Node {
 	return os.Chmod(filepath.Join(abs, "dev"), 0o755)
 }
 
-// ScaffoldComponent generates a new `.lyng` component file. namePath is `Name` or
+// projectFolder is lyn.json's components or migrations folder of the project in dir, relative to dir (the
+// standard ui/components and database/migrations when lyn.json doesn't say).
+func projectFolder(dir, key string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(abs, "lyn.json"))
+	app := &lyn.App{BaseDir: abs, Config: cfg}
+	folder := app.MigrationsDir()
+	if key == "components" {
+		folder = app.ComponentsDir()
+	}
+	if rel, err := filepath.Rel(abs, folder); err == nil {
+		return rel
+	}
+	return folder
+}
+
+func validPreset(p string) bool {
+	switch p {
+	case "default", "minimal", "api", "saas":
+		return true
+	}
+	return false
+}
+
+// ScaffoldComponent generates a new `.lyng` component file in lyn.json's "components" folder (default
+// ui/components). namePath is `Name` or
 // `Folder/Name` (nested folders allowed); every segment must be a Go identifier.
 func ScaffoldComponent(projectDir, namePath string, island bool, opts ...ScaffoldOptions) (string, error) {
 	parts := strings.Split(strings.Trim(filepath.ToSlash(namePath), "/"), "/")
@@ -328,13 +252,14 @@ func ScaffoldComponent(projectDir, namePath string, island bool, opts ...Scaffol
 	}
 	compName := parts[len(parts)-1]
 	subDir := ""
-	pkg := "ui"
+	compRoot := projectFolder(projectDir, "components")
+	pkg := strings.ToLower(filepath.Base(compRoot))
 	if len(parts) > 1 {
 		subDir = filepath.Join(parts[:len(parts)-1]...)
 		pkg = strings.ToLower(parts[len(parts)-2])
 	}
 	fileName := strings.ToLower(compName) + ".lyng"
-	outDir, err := confinedPath(projectDir, "ui", subDir)
+	outDir, err := confinedPath(projectDir, compRoot, subDir)
 	if err != nil {
 		return "", err
 	}
@@ -380,9 +305,10 @@ func %s(title string) lyn.Node {
 	return outPath, nil
 }
 
-// ScaffoldMigration writes a timestamped `.sql` migration file under database/migrations.
+// ScaffoldMigration writes a timestamped `.sql` migration file into lyn.json's "migrations" folder
+// (default database/migrations).
 func ScaffoldMigration(projectDir, name string, opts ...ScaffoldOptions) (string, error) {
-	migDir, err := confinedPath(projectDir, "database", "migrations")
+	migDir, err := confinedPath(projectDir, projectFolder(projectDir, "migrations"))
 	if err != nil {
 		return "", err
 	}

@@ -88,15 +88,25 @@ What gets created:
 hello-lyn/
 ├── dev                   # starts the app: ./dev (dev.cmd is the same for Windows)
 ├── go.mod
-├── lyn.json              # tells lyn where your ui/ folder and .lyn-cache live
-├── main.go               # starts the HTTP server
+├── lyn.json              # the project's settings: folders, navigation, database, port
+├── .env                  # APP_NAME, APP_ENV, a random APP_KEY (never committed)
+├── .gitignore
+├── main.go               # starts the HTTP server: app.Boot(), Studio in development
+├── app/
+│   └── boot.go           # the bootstrap: .env, lyn.json, the database, auth
 ├── public/               # static files (CSS, images)
+├── database/
+│   └── migrations/       # SQL migrations (lyn migrate)
 └── ui/
-    └── pages/
-        ├── index.lyng     # homepage at "/"
-        ├── layout.lyng    # shared HTML wrapper
-        └── not_found.lyng # the 404 page
+    ├── pages/
+    │   ├── index.lyng     # homepage at "/"
+    │   ├── layout.lyng    # shared HTML wrapper
+    │   └── not_found.lyng # the 404 page
+    └── components/
+        └── counter.lyng   # a component the pages use
 ```
+
+Every Lyn port uses this layout and these `lyn.json` keys: see [docs/project-structure.md](docs/project-structure.md).
 
 ### Step 3: Run the live-reloading dev server
 

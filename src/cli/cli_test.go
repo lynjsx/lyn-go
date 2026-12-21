@@ -145,9 +145,10 @@ func TestRunNewPresetsAndErrors(t *testing.T) {
 		flag   string
 		hasMig bool
 	}{
+		// Every preset has the standard database/migrations folder (an empty one keeps a .gitkeep)
 		{"default", "", true},
-		{"minimal", "--minimal", false},
-		{"api", "--api", false},
+		{"minimal", "--minimal", true},
+		{"api", "--api", true},
 		{"saas", "--saas", true},
 	} {
 		dir := filepath.Join(t.TempDir(), "app-"+tc.name)
@@ -564,17 +565,17 @@ func TestRunMakeCommands(t *testing.T) {
 	if code := Run([]string{"make", "Cards/Hero", dir}, &out, &errBuf); code != 0 {
 		t.Fatalf("make static failed: %d %s", code, errBuf.String())
 	}
-	heroBytes, err := os.ReadFile(filepath.Join(dir, "ui", "Cards", "hero.lyng"))
+	heroBytes, err := os.ReadFile(filepath.Join(dir, "ui", "components", "Cards", "hero.lyng"))
 	if err != nil || !strings.Contains(string(heroBytes), "package cards") {
 		t.Fatalf("unexpected static component: err=%v content=%s", err, string(heroBytes))
 	}
-	// make: island at root ui
+	// make: island in ui/components
 	out.Reset()
 	errBuf.Reset()
 	if code := Run([]string{"make", "Counter", dir, "--island"}, &out, &errBuf); code != 0 {
 		t.Fatalf("make island failed: %d %s", code, errBuf.String())
 	}
-	counterBytes, err := os.ReadFile(filepath.Join(dir, "ui", "counter.lyng"))
+	counterBytes, err := os.ReadFile(filepath.Join(dir, "ui", "components", "counter.lyng"))
 	if err != nil || !strings.Contains(string(counterBytes), "lyn.State(0)") {
 		t.Fatalf("unexpected island component: err=%v content=%s", err, string(counterBytes))
 	}
@@ -899,7 +900,7 @@ func TestScaffoldErrorsAndHelpers(t *testing.T) {
 
 	// ScaffoldComponent WriteFile error: pre-create target .lyng path as a directory
 	compDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(compDir, "ui", "hero.lyng"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(compDir, "ui", "components", "hero.lyng"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ScaffoldComponent(compDir, "Hero", false); err == nil {

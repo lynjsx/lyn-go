@@ -1181,30 +1181,28 @@ func qualRef(alias, name string) string {
 
 func loadProjectConfig(dir string) lyn.ProjectConfig {
 	cfg := lyn.ProjectConfig{
-		Sources:    map[string]string{"ui": ""},
+		Sources:    lyn.SourceDirs{"ui": ""},
 		Cache:      ".lyn-cache",
 		Navigation: "spa",
 		PublicDir:  "public",
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "lyn.json")); err == nil {
-		var parsed lyn.ProjectConfig
-		if json.Unmarshal(b, &parsed) == nil {
-			if len(parsed.Sources) > 0 {
-				cfg.Sources = parsed.Sources
-			}
-			if parsed.Cache != "" {
-				cfg.Cache = parsed.Cache
-			}
-			if parsed.Pages != "" {
-				cfg.Pages = parsed.Pages
-			}
-			if parsed.Navigation != "" {
-				cfg.Navigation = parsed.Navigation
-			}
-			if parsed.PublicDir != "" {
-				cfg.PublicDir = parsed.PublicDir
-			}
-		}
+	parsed, err := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json"))
+	if err != nil {
+		return cfg
+	}
+	defaults := cfg
+	cfg = parsed
+	if len(cfg.Sources) == 0 {
+		cfg.Sources = defaults.Sources
+	}
+	if cfg.Cache == "" {
+		cfg.Cache = defaults.Cache
+	}
+	if cfg.Navigation == "" {
+		cfg.Navigation = defaults.Navigation
+	}
+	if cfg.PublicDir == "" {
+		cfg.PublicDir = defaults.PublicDir
 	}
 	return cfg
 }
