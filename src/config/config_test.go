@@ -231,3 +231,65 @@ func TestSetGetStringNestedPaths(t *testing.T) {
 		t.Fatalf("expected fallback-str, got %q", got)
 	}
 }
+
+func TestMaskMiddleAndPartlyMaskedEnv(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                     "••••••••",
+		"short":                "••••••••",
+		"1234567":              "••••••••",
+		"12345678":             "12••••••••78",
+		"abcdefghijklmno":      "ab••••••••no",
+		"sk_live_abcdef123f9a": "sk_l••••••••3f9a",
+		// By character, not byte: "é" and "✓" are never cut in half
+		"ééééééééé":          "éé••••••••éé",
+		"✓✓abcdefghijklmn✓✓": "✓✓ab••••••••mn✓✓",
+	} {
+		if got := config.MaskMiddle(in); got != want {
+			t.Errorf("MaskMiddle(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	const secret = "sk_live_51HxQ_full_secret_value_3f9a"
+	tmp := t.TempDir()
+	envFile := filepath.Join(tmp, ".env")
+	content := "LYN_PM_API_KEY=" + secret + "\nLYN_PM_PLAIN=hello\nLYN_PM_DB_URL=postgres://app:hunter2pass@db/main\n"
+	if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"LYN_PM_API_KEY", "LYN_PM_PLAIN", "LYN_PM_DB_URL"} {
+		k := k
+		t.Cleanup(func() { _ = os.Unsetenv(k) })
+	}
+	if err := config.LoadEnv(envFile); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]config.EnvEntry{}
+	prev := ""
+	for _, e := range config.PartlyMaskedEnv() {
+		if e.Key < prev {
+			t.Fatalf("PartlyMaskedEnv not sorted: %q after %q", e.Key, prev)
+		}
+		prev = e.Key
+		got[e.Key] = e
+	}
+	if e := got["LYN_PM_API_KEY"]; !e.Masked || e.Value != "sk_l••••••••3f9a" {
+		t.Fatalf("secret entry = %+v", e)
+	}
+	if e := got["LYN_PM_PLAIN"]; e.Masked || e.Value != "hello" {
+		t.Fatalf("plain entry = %+v", e)
+	}
+	if e := got["LYN_PM_DB_URL"]; !e.Masked || e.Value != "postgres://app:••••••••@db/main" {
+		t.Fatalf("URL password entry = %+v", e)
+	}
+	if v, ok := config.LoadedEnv("LYN_PM_API_KEY"); !ok || v != secret {
+		t.Fatalf("LoadedEnv = %q, %v", v, ok)
+	}
+	t.Setenv("LYN_PM_PROCESS_ONLY", "from-process")
+	if _, ok := config.LoadedEnv("LYN_PM_PROCESS_ONLY"); ok {
+		t.Fatal("LoadedEnv must not read the process environment")
+	}
+	// The old API is unchanged
+	if config.MaskedEnv()["LYN_PM_API_KEY"] != "••••••••" {
+		t.Fatal("MaskedEnv changed")
+	}
+}

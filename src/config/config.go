@@ -249,6 +249,59 @@ func MaskedEnv() map[string]string {
 	return out
 }
 
+// EnvEntry is one loaded .env variable as Lyn Studio's .env view shows it. Masked says that Value is not the
+// full value: the middle of a secret is hidden, or the password of a URL or DSN.
+type EnvEntry struct {
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Masked bool   `json:"masked"`
+}
+
+// PartlyMaskedEnv returns the loaded .env variables sorted by key for Lyn Studio's .env view. A secret's value
+// (same key rule as MaskedEnv) has its middle hidden ("sk_l••••••••3f9a", see MaskMiddle); other values have
+// URL and DSN passwords hidden as in MaskCredentials. The full value of a masked entry is never in the result:
+// LoadedEnv gives it when asked for.
+func PartlyMaskedEnv() []EnvEntry {
+	envMu.RLock()
+	defer envMu.RUnlock()
+	out := make([]EnvEntry, 0, len(loadedEnv))
+	for k, v := range loadedEnv {
+		e := EnvEntry{Key: k, Value: v}
+		if secretMask.MatchString(k) {
+			e.Value, e.Masked = MaskMiddle(v), true
+		} else if shown := MaskCredentials(v); shown != v {
+			e.Value, e.Masked = shown, true
+		}
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+// MaskMiddle hides the middle of a value and keeps a few characters at each end, so two values can be told
+// apart: under 8 characters it is hidden whole, 8 to 15 keep 2 at each end, 16 or more keep 4. It counts
+// characters (runes), so a multibyte character is never cut in half.
+func MaskMiddle(v string) string {
+	r := []rune(v)
+	if len(r) < 8 {
+		return maskValue
+	}
+	keep := 2
+	if len(r) >= 16 {
+		keep = 4
+	}
+	return string(r[:keep]) + maskValue + string(r[len(r)-keep:])
+}
+
+// LoadedEnv returns a value loaded from a .env file by LoadEnv (not the process environment). When several
+// files set the key, it is the one loaded last, as Env falls back to.
+func LoadedEnv(key string) (string, bool) {
+	envMu.RLock()
+	defer envMu.RUnlock()
+	v, ok := loadedEnv[key]
+	return v, ok
+}
+
 // MaskCredentials hides the password part of URL userinfo ("postgres://app:••••••••@db/x") and
 // of "user:password@host" DSNs, leaving the rest of the value readable.
 func MaskCredentials(v string) string {

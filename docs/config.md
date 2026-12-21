@@ -420,7 +420,10 @@ the standard library works) and store the values with `config.Set`, or in your s
 ```go
 func LoadEnv(paths ...string) error              // default path ".env"; missing files are skipped
 func ParseEnv(src string) map[string]string      // parse .env text without touching the environment
-func MaskedEnv() map[string]string               // for Lyn Studio: loaded .env values, secrets redacted
+func MaskedEnv() map[string]string               // loaded .env values, secrets redacted
+func PartlyMaskedEnv() []EnvEntry                // for Lyn Studio: {Key, Value, Masked}, sorted; middle of secrets hidden
+func MaskMiddle(v string) string                 // "sk_l••••••••3f9a"; under 8 characters "••••••••"
+func LoadedEnv(key string) (string, bool)        // a value loaded from a .env file, not the process environment
 func MaskCredentials(v string) string            // "postgres://u:••••••••@db/x"
 
 func Env(key string, defaultVal ...string) string // OS value, then the last loaded .env value, then the default
@@ -460,6 +463,13 @@ func String(path string, defaultVal ...string) string // default when missing or
 `token`, `key`, `salt`, `private`, `dsn`, `credential`, `cert`, `auth`, `signature`, `cookie`, `session`,
 or an `SK`/`PAT` segment (`STRIPE_SK`, `SK_LIVE`, `GITHUB_PAT`). Other values have URL userinfo
 passwords (`DATABASE_URL=postgres://app:••••••••@db/main`) and `user:pass@` DSN passwords masked.
+
+`PartlyMaskedEnv`, which Lyn Studio's `.env` view uses, uses the same key rule but keeps the ends of a
+secret so two values can be told apart: `MaskMiddle` counts characters (not bytes) and hides a value under
+8 characters whole, keeps 2 characters at each end of one of 8 to 15 (`ab••••••••yz`) and 4 at each end of a
+longer one (`sk_l••••••••3f9a`). Other values have URL and DSN passwords hidden as above; `Masked` is true
+whenever the value shown is not the full value. Studio fetches a full value only when you press **Unmask** or
+**Copy** (`LoadedEnv`, through `POST /_lyn/studio/api/env/reveal`).
 
 `MaskCredentials` alone masks only the password part of a URL (`postgres://app:••••••••@db:5432/shop`)
 or of a `user:password@...` DSN (`app:••••••••@tcp(127.0.0.1:3306)/app`), and returns other text
