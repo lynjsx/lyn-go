@@ -753,10 +753,17 @@ func TestStudioConnectionThatCannotBeOpened(t *testing.T) {
 		t.Errorf("connections = %v", m)
 	}
 	code, _, w := callStudio(t, s, "GET", "db/tables?connection="+t.Name(), "", nil)
-	if code != 500 {
+	if code != 500 || !strings.Contains(w.Body.String(), "is its driver linked into the app?") {
 		t.Errorf("tables = %d %s", code, w.Body.String())
 	}
 	noSecret(t, "tables", w.Body.String())
+
+	gone := fnDB(t, "fnpostgres", func(string, []driver.NamedValue) ([]string, [][]driver.Value, error) { return nil, nil, nil })
+	_ = gone.DB.Close()
+	code, m, _ = callStudio(t, s, "GET", "db/tables?connection="+url.QueryEscape(gone.Name), "", nil)
+	if code != 500 || !strings.HasSuffix(m["error"].(string), "can't be opened: sql: database is closed") {
+		t.Errorf("a connection that is gone = %d %v", code, m)
+	}
 }
 
 // ------------------------------------------------------------------------------------------- Messages of errors
