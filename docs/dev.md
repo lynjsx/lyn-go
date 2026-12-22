@@ -702,31 +702,33 @@ Every Studio request must pass, in order:
 1. **Host allow-list** (DNS-rebinding defence): `localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]` (any port), plus `studio.AllowedHosts` / `LYN_STUDIO_HOSTS` (comma-separated).
 2. **Origin**: if present it must equal the request's own host (`null` is refused).
 3. **Loopback client**: `RemoteAddr` must be loopback. Behind `lyn serve` the dev proxy strips client-supplied `X-Lyn-Dev-Client` / `X-Lyn-Dev-Secret`, sets the real client IP and authenticates it with a per-process secret passed to the app as `LYN_DEV_PROXY_SECRET`. Any non-loopback hop in `X-Forwarded-For` / `X-Real-IP` / `Forwarded` (any same-host proxy) also denies access. `studio.Guard` can replace this check only (explicit opt-out); rules 1, 2 and 4 still apply.
-4. **API calls** (`/_lyn/studio/api/*`, GETs included) need `X-Lyn-Studio: 1` and must not be `Sec-Fetch-Site: cross-site`.
+4. **API calls** (`/_lyn/studio/api/*`, GETs included) need `X-Lyn-Studio: 1`, and `Sec-Fetch-Site`, when sent, must be `same-origin` or `none`. Actions that change something answer only `POST` (`405` with `Allow: POST` otherwise). The one page Studio shows in its own iframe (`ui/remote/demo`) instead needs `Sec-Fetch-Site: same-origin` (also refused when the header is missing).
 
 Studio responses never carry `Access-Control-*` headers, even if app-wide CORS middleware set them. `lyn serve --host <non-loopback>` logs a warning; remote clients still cannot reach Studio or see compile-error details (they get a generic `503`).
 
-Impersonation is per browser session (`auth.Manager.ImpersonateSession`), never process-wide. The SQL runner accepts exactly one read-only statement (`SELECT` / `WITH` / `VALUES` / allow-listed read-only `PRAGMA`s; no `INTO`, DML/DDL or side-effect functions) and runs it in a read-only transaction that is always rolled back (`PRAGMA query_only` on SQLite). Comments and quotes are read the way the connected database reads them; spellings that databases read differently are refused: nested comments, backslashes in quotes, `$$` strings (PostgreSQL), and `#` or `--x` comments (MySQL). Connect with a database account that can only read if the data matters. Studio shows the result as a table, one column per field (`NULL` marked, JSON values shown inline, long text cut with the full text on hover); switch to **JSON** to see the raw response.
+Impersonation is per browser session (`auth.Manager.ImpersonateSession`), never process-wide.
+
+The **SQL runner** runs one read-only statement (`SELECT` / `WITH` / `VALUES` / allow-listed read-only `PRAGMA`s; no `INTO`, DML/DDL or side-effect functions) in a read-only transaction that is always rolled back (`PRAGMA query_only` on SQLite), and shows at most 200 rows (`count` says how many there were). Comments and quotes are read the way the connected database reads them; spellings that databases read differently are refused: nested comments, backslashes in quotes, `$$` strings (PostgreSQL), and `#` or `--x` comments (MySQL). Anything else is not run: the answer is `403` "Not run, because ...". Tick **Allow write queries** to run it anyway, as it is (`{"type":"statement","affected":n}`): it changes your database, so connect with a database account that can only read if the data matters. Studio shows the result as a table, one column per field (`NULL` marked, JSON values shown inline, long text cut with the full text on hover); switch to **JSON** to see the raw response.
 
 The **Environment (.env)** view shows the variables loaded from `.env` files. The value of a sensitive key (the key rule of `config.MaskedEnv`, see [config.md](config.md#masking)) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), and a URL or DSN password in another value is hidden too. **Unmask** shows the full value and **Copy** copies any value; both fetch a hidden value then from `POST env/reveal`, which only Studio's own page can call and which only gives values loaded from `.env` files, not the process environment.
 
-JSON APIs under `/_lyn/studio/api/` (the `POST` ones answer `405 POST required` to other methods):
+Studio's page and its JSON API are the same in every Lyn port: the page is lyn-php's `src/Dev/ui/studio.html` (and `studio-graph.js`), copied unchanged into `src/dev/ui/`, and the actions answer with the same JSON. The contract is lyn-php's [docs/studio-api.md](https://github.com/lynjsx/lyn-php/blob/main/docs/studio-api.md). The actions under `/_lyn/studio/api/`:
 
-- `GET overview`: counts of pages, endpoints, RPCs and components, Go version, `hot`, `spa`, live hub stats and the `.env` values as `config.PartlyMaskedEnv` gives them (`[{"key","value","masked"}]`, never a secret's full value).
+- `GET overview`: counts of pages, endpoints, server functions and components, the `.env` values as `config.PartlyMaskedEnv` gives them (`[{"key","value","masked"}]`, never a secret's full value), plus `framework` (`"id": "lyn-go"`, version, file extension), `features` (the Studio sections lyn-go has: all of them) and `text` (the hints Studio shows, in Go).
 - `POST env/reveal` (`{"key": "..."}`): `{"key","value"}` with the full value of a variable loaded from a `.env` file; `404` for any other key, including one that is only in the process environment.
-- `GET routes`: registered pages, JSON endpoints and RPCs (powers the interactive RPC Playground).
+- `GET routes`: pages, JSON endpoints and server functions (powers the RPC Playground). `GET services`: the `service.Register` peers.
 - `GET graph`: the component graph (components with props, what they render, layouts and the contexts they read or write; see [use case 8](#8-see-which-component-uses-which-the-component-graph)).
-- `GET middlewares`: named middlewares plus pages, endpoints and RPCs with their directives (powers the Middleware Audit).
+- `GET middlewares`: global middlewares (`app.Use`), the built-in ones, and pages, endpoints and server functions with their directives (the Middleware Audit).
 - `GET impersonation`, `POST impersonation/start`, `POST impersonation/stop`: dev user impersonation for your own browser session.
-- `GET queues`: `stats` (`queue.QueueStats`), live job `progress` (`queue.Default.AllProgress()`), `pending`, `failed`, `schedules` and `workflows`, plus `POST queues/retry`.
-- `GET live`: realtime subscription diagnostics from `live.Default.Stats()` (`transport`, registered `channels`, `watchedTables`, active SSE `subscribers`, `published` count, `cursor`, `hubUrl`, `retentionSeconds`), plus `POST live/notify` to publish a test payload to a channel.
-- `GET db/tables`, `GET db/rows`, `POST db/query`: read-only SQL browser (see the rules above).
-- `POST db/crud` (`model`, `fields`, `ability`, `public`): writes the page of `lyn make:crud` into the project; never over a page that exists.
-- `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (needs `studio.Migrator`).
-- `GET profiler`, `POST profiler/clear`: the request and SQL waterfall (last 80 of each).
-- `GET traces`, `POST traces/clear`: OTel traces.
-- `GET runtime`: Mail/Cache/Broadcast inspector.
-- `GET diagnostics`: live `lyn check` diagnostics.
+- `GET db/tables`, `GET db/rows` (`table`, `page`, `perPage` up to 100), `POST db/query` (`{"sql", "allowWrite"}`): the database browser and SQL runner (see above).
+- `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (`studio.Migrator`, else lyn.json's `migrations` folder on the default database).
+- `GET queue`, `POST queue/work` (`{"maxJobs"}`), `POST queue/retry` and `POST queue/forget` (`{"id"}` or `{"all": true}`): jobs, failed jobs and live progress.
+- `GET cache`, `POST cache/forget` (`{"key"}`), `POST cache/flush`: what the default cache store holds (memory and database stores list their entries).
+- `GET profiler`, `POST profiler/clear`: the last 80 requests, each with its route, parameters (secrets hidden), response and SQL queries.
+- `GET ui/catalog`, `POST ui/add`, `POST ui/install`, `POST ui/export`: the UI kit; components go to lyn.json's `components` folder. `POST ui/crud` writes the page of `lyn make:crud`, never over a file that exists.
+- `GET ui/remote`, `GET ui/remote/preview`, `GET ui/remote/demo`, `POST ui/remote/install`: the components repository on GitHub (`lynjsx/go-components` unless a `repo` is given), pinned to a commit in `lyn-ui.lock.json`. The demo builds the component and its demo as a small app with the project's `go.mod` and runs it once, so it runs that repository's code on your machine, as installing it would.
+- `GET diagnostics`: live `lyn check` diagnostics (`files`, `problems`).
+- lyn-go also keeps `GET traces` / `POST traces/clear` (OTel traces), `GET live` / `POST live/notify` (realtime subscriptions), `GET runtime` (mail, cache, broadcast) and `GET queues` / `POST queues/retry` (queue stats with schedules and workflows), which the shared page doesn't use.
 
 ### Split microservice dev server
 

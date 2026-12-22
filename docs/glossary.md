@@ -242,7 +242,7 @@ See [storage.md](storage.md).
 
 ### SPA navigation
 
-Single-Page-App navigation: clicking a link fetches only the new page content and swaps it in, instead of reloading the whole browser page. The layout and its state stay put. It is **on by default**; set `"navigation": "ssr"` in `lyn.json` to make every link a full page load instead.
+Single-Page-App navigation: clicking a link fetches only the new page content and swaps it in, instead of reloading the whole browser page. The layout and its state stay put. It is **on by default**; set `"navigation": "mpa"` in `lyn.json` to make every link a full page load instead (the old name `"ssr"` still works).
 
 See USERGUIDE §4.
 
