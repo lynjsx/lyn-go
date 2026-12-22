@@ -26,14 +26,16 @@ import (
 
 // The demo of a remote component is somebody else's code. Studio writes a tiny app (the component, its demo and a
 // page that shows the demo) in a temporary folder and has other processes translate, build and run it: nothing of it
-// runs in the app or in `lyn serve`. The demo gets none of the app's environment (.env's secrets are in there), its
-// own temporary folder, a time and an output limit, and its page once, whose HTML Studio keeps. It still runs as the
-// developer's user: only Studio's own page may ask for it (the frame guard), and that asks the developer first for
-// a repository that isn't the default one. The page is shown in a sandboxed frame, as an origin of its own.
+// runs in the app or in `lyn serve`. Its code may only use what computes, no files, connections or programs
+// (demo_rules.go). The demo gets none of the app's environment (.env's secrets are in there), its own temporary
+// folder, limits on time, memory and output, and renders its page once, whose HTML Studio keeps. It still runs as the
+// developer's user, and this is not a container: only Studio's own page may ask for a demo (the frame guard), and
+// that asks the developer first for a repository that isn't the default one. The page is shown in a sandboxed frame,
+// as an origin of its own.
 
 const (
 	demoBuildTimeout = 3 * time.Minute  // the first build compiles lyn-go
-	demoRunTimeout   = 20 * time.Second // the page renders once
+	demoRunTimeout   = 10 * time.Second // the page renders once
 	demoMaxOutput    = 4 << 20
 	demoMaxError     = 2000
 )
@@ -187,6 +189,8 @@ import (
 	"strings"
 
 	"github.com/lynjsx/lyn-go/lyn"
+
+	"lynstudiodemo/limits"
 )
 
 var runtimeTag = regexp.MustCompile("<script( data-lyn-runtime[^>]*) src=\"([^\"]+)\"></script>")
@@ -208,9 +212,10 @@ func main() {
 		js := get(strings.ReplaceAll(m[2], "&amp;", "&"))
 		return "<script" + m[1] + ">" + strings.ReplaceAll(js, "</script", "<\\/script") + "</script>"
 	})
-	_, _ = os.Stdout.WriteString(page)
+	_, _ = limits.Page.WriteString(page)
 }
 `,
+		"limits/limits.go":             demoLimits,
 		"ui/components/component.lyng": withPackage(comp.Source, "components"),
 		"ui/components/demo.lyng":      withPackage(dem.Source, "components"),
 		"ui/pages/index.lyng": `package pages
@@ -250,7 +255,12 @@ func Index() lyn.Node {
 		"go", "run", "github.com/lynjsx/lyn-go/cmd/lyn", "build", ".", "--out", bin); err != nil {
 		return "", fmt.Errorf("the demo doesn't build: %w", err)
 	}
-	out, err := runDemoStep(ctx, demoRunTimeout, dir, pickEnv(demoEnvNames, "APP_ENV=local", "LYN_STUDIO=0", "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp), bin)
+	if err := checkDemo(dir, filepath.Join(dir, "ui", "components")); err != nil {
+		return "", fmt.Errorf("the demo wasn't run: %w", err)
+	}
+	command := demoCommand(runtime.GOOS, macSandbox, dir, bin)
+	out, err := runDemoStep(ctx, demoRunTimeout, dir, pickEnv(demoEnvNames, "APP_ENV=local", "LYN_STUDIO=0", "HOME="+dir, "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp),
+		command[0], command[1:]...)
 	if err != nil {
 		return "", fmt.Errorf("the demo didn't run: %w", err)
 	}

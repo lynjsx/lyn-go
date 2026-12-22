@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -309,8 +308,10 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	files := map[string]string{
-		"Badge.lyng":  "package whatever\n\nimport (\n\t\"os\"\n\t\"strings\"\n\n\t\"github.com/lynjsx/lyn-go/lyn\"\n)\n\nfunc Badge(label string) lyn.Node {\n\treturn (<b title={strings.Join(os.Environ(), \" \")}>{label}</b>)\n}\n",
+		"Badge.lyng":  "package whatever\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n\n\t. \"github.com/lynjsx/lyn-go/lyn\"\n)\n\nfunc init() { fmt.Println(\"printed by the demo\") }\n\nfunc Badge(label string) Node {\n\tfmt.Println(\"printed by the demo\")\n\treturn (<b title={strings.ToUpper(\"a badge\")}>{label}</b>)\n}\n",
 		"Demo.lyng":   "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\tcount := lyn.State(0)\n\treturn (<div><Badge label=\"shown by the demo\" /><button onClick={() => count++}>{count}</button></div>)\n}\n",
+		"Files.lyng":  "package whatever\n\nimport (\n\t\"os\"\n\n\t\"github.com/lynjsx/lyn-go/lyn\"\n)\n\nfunc Demo() lyn.Node {\n\treturn (<div>{os.TempDir()}</div>)\n}\n",
+		"Greedy.lyng": "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nvar kept [][]byte\n\nfunc Demo() lyn.Node {\n\tfor {\n\t\tkept = append(kept, make([]byte, 64<<20))\n\t}\n\treturn (<div></div>)\n}\n",
 		"README.md":   "# Demo",
 		"Broken.lyng": "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\treturn (<div>\n}\n",
 		"Panic.lyng":  "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\tpanic(\"no demo today\")\n\treturn (<div></div>)\n}\n",
@@ -343,13 +344,17 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 	if strings.Contains(page, ` src="`) || !strings.Contains(page, "<script data-lyn-runtime>") || !strings.Contains(page, "<script data-lyn-components>") {
 		t.Errorf("the demo's page loads the app's scripts: %.300s", page)
 	}
-	if m := regexp.MustCompile(`TMPDIR=(\S+)`).FindStringSubmatch(page); m == nil || !strings.Contains(m[1], "lyn-studio-demo-") {
-		t.Errorf("the demo has no temporary folder of its own: %v", m)
+	// Only the page: not what the demo prints
+	if !strings.HasPrefix(page, "<!") || !strings.Contains(page, "A BADGE") || strings.Contains(page, "\nprinted by the demo") {
+		t.Errorf("the page starts with %.200q", page)
 	}
-	for _, secret := range []string{"sk_live_from_env", "google_from_env", "app_key_from_env", "HOME=", "PATH="} {
-		if strings.Contains(page, secret) {
-			t.Errorf("the demo got %s of the app's environment", secret)
-		}
+	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/Files.lyng", "", frame)
+	if code != 500 || w.Body.String() != `the demo wasn't run: a demo may not import "os"` {
+		t.Errorf("a demo that could use files = %d %.300s", code, w.Body.String())
+	}
+	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/Greedy.lyng", "", frame)
+	if code != 500 || !strings.Contains(w.Body.String(), "didn't run") || !strings.Contains(w.Body.String(), "memory") {
+		t.Errorf("a demo that takes all memory = %d %.300s", code, w.Body.String())
 	}
 	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/Panic.lyng", "", frame)
 	if code != 500 || !strings.Contains(w.Body.String(), "didn't run") {
