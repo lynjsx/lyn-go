@@ -46,7 +46,7 @@ jobs:
           cache-dependency-path: integration/go.sum
       # The browser runtime's tests (src/runtime, lyn, src/compiler) run the generated JS in Node; they skip
       # without it
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - run: go version
@@ -71,7 +71,7 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: integration/go.sum
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - name: Tests with coverage
