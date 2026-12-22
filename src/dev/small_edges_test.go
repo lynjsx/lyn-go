@@ -107,3 +107,33 @@ func TestStepsAndTracesInOrder(t *testing.T) {
 		t.Errorf("a trace with a token: %s", shown)
 	}
 }
+
+// A trace lasts from its first span's start to its last one's end, in whatever order they ended.
+func TestTraceLastsAsLongAsItsSpans(t *testing.T) {
+	s := contractStudio(t)
+	trace.ClearRecent()
+	t.Cleanup(trace.ClearRecent)
+	ctx, root := trace.Start(context.Background(), "request")
+	time.Sleep(20 * time.Millisecond)
+	_, first := trace.Start(ctx, "in time")
+	first.End()
+	_, late := trace.Start(ctx, "goes on")
+	time.Sleep(5 * time.Millisecond)
+	root.End()
+	time.Sleep(20 * time.Millisecond)
+	late.End()
+
+	list := traceList(t, s)[0].(map[string]any)
+	_, one, _ := callStudio(t, s, "GET", "traces/trace?id="+list["id"].(string), "", nil)
+	spans := one["spans"].([]any)
+	at := func(i int, what string) float64 { return spans[i].(map[string]any)[what].(float64) }
+	if at(0, "offsetMs") != 0 || at(1, "offsetMs") < 20 || at(2, "offsetMs") < at(1, "offsetMs") {
+		t.Errorf("the spans begin wrongly: %v", spans)
+	}
+	end := at(2, "offsetMs") + at(2, "durationMs")
+	for what, m := range map[string]map[string]any{"the list": list, "the trace": one} {
+		if took := m["durationMs"].(float64); took < 45 || took < end-0.1 || took > end+0.1 || took <= at(0, "durationMs") {
+			t.Errorf("%s says %v ms, not %v", what, took, end)
+		}
+	}
+}
