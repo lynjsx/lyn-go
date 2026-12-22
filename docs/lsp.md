@@ -102,7 +102,7 @@ Event handlers run in the browser, so Go never compiles them; the server still c
 
 How it works and what it needs:
 
-- Your project's own packages are checked from source, including your unsaved text. The standard library, the `lyn` package and other modules come from Go's build cache through `go list -export`. So the `go` command must be on the editor's PATH and `go.mod` must require `github.com/lynjsx/lyn-go`. Without them the server reports Lyn errors only and writes one line to its log (stderr), for example `lyn lsp: Go check skipped for /home/me/app: ...`.
+- Your project's own packages are checked from source: the open file as you have typed it, the other files as they are saved. The standard library, the `lyn` package and other modules come from Go's build cache through `go list -export`. So the `go` command must be on the editor's PATH and `go.mod` must require `github.com/lynjsx/lyn-go`. Without them the server reports Lyn errors only and writes one line to its log (stderr), for example `lyn lsp: Go check skipped for /home/me/app: ...`.
 - The check runs in the background: Lyn's errors appear at once, Go's about 0.1 to 0.3 seconds after you stop typing (the first check in a project can take longer while Go builds its cache).
 - Errors in code that Lyn generates, and Go errors in other files, are not shown on the page.
 
