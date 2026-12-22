@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -438,13 +439,44 @@ func readJSON(r *http.Request, v any, limit int64) error {
 	if int64(len(body)) > limit {
 		return errStatus(http.StatusRequestEntityTooLarge, "Request too large")
 	}
-	if len(strings.TrimSpace(string(body))) == 0 {
+	return decodeObject(body, v)
+}
+
+// decodeObject reads a JSON object into v, a pointer to a struct; an empty body is one without fields. What isn't
+// an object is a 400, a field of the wrong type a 422 that names it.
+func decodeObject(body []byte, v any) error {
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(body, v); err != nil {
-		return errStatus(http.StatusBadRequest, "Send the request as JSON")
+	if body[0] != '{' {
+		return errStatus(http.StatusBadRequest, "Send a JSON object")
+	}
+	var wrong *json.UnmarshalTypeError
+	if err := json.Unmarshal(body, v); errors.As(err, &wrong) && wrong.Field != "" {
+		return errStatus(http.StatusUnprocessableEntity, fmt.Sprintf("%q must be %s, not %s", wrong.Field, jsonKind(wrong.Type), wrong.Value))
+	} else if err != nil {
+		return errStatus(http.StatusBadRequest, "Send a JSON object")
 	}
 	return nil
+}
+
+// jsonKind is what a field of a Go type is in JSON.
+func jsonKind(t reflect.Type) string {
+	if t == reflect.TypeFor[jsonID]() {
+		return "a number or text"
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return "true or false"
+	case reflect.String:
+		return "text"
+	case reflect.Slice:
+		return "a list"
+	case reflect.Map, reflect.Struct:
+		return "an object"
+	}
+	return "a number"
 }
 
 // project compiles the project's .lyng files (without writing anything) and remembers how long it took.
@@ -802,13 +834,13 @@ func (s *Studio) apiImpersonation(r *http.Request) map[string]any {
 
 func (s *Studio) apiImpersonateStart(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
-		ID    json.RawMessage `json:"id"`
-		Email string          `json:"email"`
+		ID    jsonID `json:"id"`
+		Email string `json:"email"`
 	}
 	if err := readJSON(r, &req, 64<<10); err != nil {
 		return nil, err
 	}
-	id := idText(req.ID)
+	id := string(req.ID)
 	email := strings.TrimSpace(req.Email)
 	if id == "" && email == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify an account id or email to impersonate")
@@ -858,7 +890,9 @@ func (s *Studio) apiEnvReveal(r *http.Request) (any, error) {
 	var req struct {
 		Key string `json:"key"`
 	}
-	_ = readJSON(r, &req, 64<<10) // anything else than {"key": ...} names no variable
+	if err := readJSON(r, &req, 64<<10); err != nil {
+		return nil, err
+	}
 	v, ok := "", false
 	if req.Key != "" {
 		v, ok = config.LoadedEnv(req.Key)
@@ -1372,8 +1406,19 @@ func (s *Studio) apiQueueWork(r *http.Request) (any, error) {
 
 // idOrAll is a request naming one item by id (a number or a string) or all of them.
 type idOrAll struct {
-	ID  json.RawMessage `json:"id"`
-	All bool            `json:"all"`
+	ID  jsonID `json:"id"`
+	All bool   `json:"all"`
+}
+
+// jsonID is an id sent as JSON, a number or a text, as text (see idText); "" for null.
+type jsonID string
+
+func (id *jsonID) UnmarshalJSON(raw []byte) error {
+	if kind := map[byte]string{'{': "object", '[': "array", 't': "bool", 'f': "bool"}[raw[0]]; kind != "" {
+		return &json.UnmarshalTypeError{Value: kind, Type: reflect.TypeFor[jsonID](), Field: "id"} // (its name in every request)
+	}
+	*id = jsonID(idText(raw))
+	return nil
 }
 
 // idText is an id sent as JSON, a number or a string, as text, digit for digit; "" for anything else.
@@ -1416,7 +1461,7 @@ func (s *Studio) apiQueueRetry(r *http.Request) (any, error) {
 		}
 		return map[string]any{"ok": true, "retried": n, "stats": s.queueStats(ctx)}, nil
 	}
-	id := idText(req.ID)
+	id := string(req.ID)
 	if id == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
 	}
@@ -1440,7 +1485,7 @@ func (s *Studio) apiQueueForget(r *http.Request) (any, error) {
 		}
 		return map[string]any{"ok": true, "removed": n, "stats": s.queueStats(ctx)}, nil
 	}
-	id := idText(req.ID)
+	id := string(req.ID)
 	if id == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
 	}

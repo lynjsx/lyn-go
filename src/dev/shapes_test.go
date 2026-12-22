@@ -560,3 +560,64 @@ func TestEveryAnswerHasTheContractsShape(t *testing.T) {
 		}
 	}
 }
+
+// The statuses the contract gives what can't be done, each with a reason that names the field where one is wrong.
+func TestDocumentedErrors(t *testing.T) {
+	s := contractStudio(t)
+	conn, err := db.Connect("devcontractstub", "x", "errors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.DB = conn
+	orig := queue.Default.Driver()
+	queue.UseDriver(queue.NewMemoryDriver())
+	t.Cleanup(func() { queue.UseDriver(orig) })
+	for _, c := range []struct {
+		action, body string
+		status       int
+		says         string
+	}{
+		{"impersonation/start", `{}`, 400, ""}, {"impersonation/start", `{"id":999}`, 404, "not found"}, {"impersonation/start", `{"id":[]}`, 422, `"id" must be a number or text, not array`},
+		{"env/reveal", `{"key":"NOT_THERE"}`, 404, ""}, {"env/reveal", `{"key":["a"]}`, 422, `"key" must be text, not array`},
+		{"db/rows?table=nope", "", 404, ""}, {"db/query", `{"sql":" "}`, 400, ""}, {"db/query", `{"sql":"DELETE FROM users"}`, 403, "Not run, because"},
+		{"db/query", `{"sql":"DELETE FROM users","allowWrite":"yes"}`, 422, `"allowWrite" must be true or false, not string`},
+		{"queue/retry", `{}`, 400, ""}, {"queue/retry", `{"id":99999}`, 404, ""}, {"queue/retry", `{"id":{}}`, 422, "id"}, {"queue/forget", `{}`, 400, ""}, {"queue/forget", `{"id":99999}`, 404, "99999"},
+		{"queue/work", `{"maxJobs":"many"}`, 422, `"maxJobs" must be a number, not string`}, {"cache/forget", `{}`, 422, ""}, {"ui/remote/preview", "", 400, ""},
+		{"ui/remote/install", `{}`, 400, ""}, {"ui/remote/install", `{"file":"x.lyng","commit":"main"}`, 422, "commit"}, {"ui/add", `{}`, 400, ""}, {"ui/crud", `{}`, 400, ""},
+		{"ui/export", `{"file":"../x.lyng"}`, 400, ""}, {"ui/export", `{"file":"ui/none.lyng"}`, 404, ""}, {"ui/install", `{}`, 400, ""}, {"nothing", "", 404, ""},
+		{"ui/add", `[]`, 400, "Send a JSON object"}, {"ui/add", `null`, 400, "Send a JSON object"}, {"ui/add", `{"name":`, 400, "Send a JSON object"}, {"ui/add", ` "x"`, 400, "Send a JSON object"},
+	} {
+		method := "POST"
+		if c.body == "" {
+			method = "GET"
+		}
+		code, m, _ := callStudio(t, s, method, c.action, c.body, nil)
+		if msg, _ := m["error"].(string); code != c.status || msg == "" || !strings.Contains(msg, c.says) {
+			t.Errorf("%s %s = %d %v, want %d %s", c.action, c.body, code, m, c.status, c.says)
+		}
+	}
+	s.DB = nil
+	for action, body := range map[string]string{"db/rows?table=users": "", "db/query": `{"sql":"SELECT 1"}`, "migrations/run": "{}", "migrations/rollback": "{}"} {
+		if code, m, _ := callStudio(t, s, "POST", action, body, nil); code != 400 {
+			t.Errorf("%s without a database = %d %v", action, code, m)
+		}
+	}
+
+	a := openConsole(t, AdminOptions{}, nil)
+	for _, c := range []struct {
+		method, action string
+		body           any
+		status         int
+	}{
+		{"POST", "rbac/permissions", map[string]any{}, 422}, {"DELETE", "rbac/permissions", map[string]any{}, 400}, {"POST", "rbac/roles", map[string]any{"name": "x", "permissions": "all"}, 422},
+		{"DELETE", "rbac/roles", map[string]any{}, 400}, {"POST", "rbac/roles", map[string]any{"id": 12345, "name": "x"}, 422}, {"DELETE", "rbac/groups", map[string]any{}, 400},
+		{"POST", "rbac/groups", map[string]any{"name": ""}, 422}, {"POST", "rbac/groups", []int{1}, 400}, {"GET", "rbac/inspect", nil, 400}, {"GET", "rbac/inspect?userId=999", nil, 404},
+		{"POST", "rbac/roles", nil, 422}, {"POST", "login", map[string]any{}, 422}, {"POST", "login", []int{1}, 400}, {"POST", "login", map[string]any{"email": 7}, 422}, {"POST", "dev-login", map[string]any{}, 422},
+		{"POST", "dev-login", map[string]any{"id": true}, 422}, {"POST", "invoke", map[string]any{"id": "x", "args": 5}, 422}, {"POST", "invoke", map[string]any{"id": " "}, 400}, {"POST", "invoke", map[string]any{"id": "nope"}, 404}, {"POST", "nothing", map[string]any{}, 404},
+	} {
+		code, m, _ := adminCall(t, a, c.method, c.action, c.body)
+		if msg, _ := m["error"].(string); code != c.status || m["ok"] != false || msg == "" {
+			t.Errorf("%s %s %v = %d %v, want %d", c.method, c.action, c.body, code, m, c.status)
+		}
+	}
+}

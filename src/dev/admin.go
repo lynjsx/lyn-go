@@ -734,7 +734,10 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	_ = decodeAdminBody(w, r, adminBodyLimit, &payload)
+	if err := decodeAdminBody(w, r, adminBodyLimit, &payload); err != nil {
+		writeAdminBodyError(w, err)
+		return
+	}
 	identity := strings.TrimSpace(payload.Email)
 	if identity == "" {
 		identity = strings.TrimSpace(payload.Username)
@@ -864,10 +867,13 @@ func (a *Admin) apiDevLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		ID json.RawMessage `json:"id"`
+		ID jsonID `json:"id"`
 	}
-	_ = decodeAdminBody(w, r, adminBodyLimit, &payload)
-	targetID := idText(payload.ID)
+	if err := decodeAdminBody(w, r, adminBodyLimit, &payload); err != nil {
+		writeAdminBodyError(w, err)
+		return
+	}
+	targetID := string(payload.ID)
 	if targetID == "" {
 		writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Specify an admin account id"})
 		return
@@ -1119,13 +1125,11 @@ func (a *Admin) apiInvoke(w http.ResponseWriter, r *http.Request) {
 		ID   string         `json:"id"`
 		Args map[string]any `json:"args"`
 	}
-	err := decodeAdminBody(w, r, adminInvokeBodyLimit, &payload)
-	var tooBig *http.MaxBytesError
-	if errors.As(err, &tooBig) {
-		writeAdminJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "Request body is too large"})
+	if err := decodeAdminBody(w, r, adminInvokeBodyLimit, &payload); err != nil {
+		writeAdminBodyError(w, err)
 		return
 	}
-	if err != nil || strings.TrimSpace(payload.ID) == "" {
+	if strings.TrimSpace(payload.ID) == "" {
 		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Specify an admin item id"})
 		return
 	}
@@ -1270,7 +1274,7 @@ func (a *Admin) apiRbacPermissions(w http.ResponseWriter, r *http.Request) {
 			Description string `json:"description"`
 		}
 		if err := decodeAdminBody(w, r, adminBodyLimit, &body); err != nil {
-			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON payload required"})
+			writeAdminBodyError(w, err)
 			return
 		}
 		if denied := a.rbacActor(r).lacks([]string{body.Key}); denied != "" {
@@ -1291,6 +1295,10 @@ func (a *Admin) apiRbacPermissions(w http.ResponseWriter, r *http.Request) {
 		_ = decodeAdminBody(w, r, adminBodyLimit, &body)
 		if body.Key == "" {
 			body.Key = r.URL.Query().Get("key")
+		}
+		if strings.TrimSpace(body.Key) == "" {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Permission key is required"})
+			return
 		}
 		if denied := a.rbacActor(r).lacks([]string{body.Key}); denied != "" {
 			writeRbacDenied(w, denied)
@@ -1321,7 +1329,7 @@ func (a *Admin) apiRbacRoles(w http.ResponseWriter, r *http.Request) {
 			Permissions []string `json:"permissions"`
 		}
 		if err := decodeAdminBody(w, r, adminBodyLimit, &body); err != nil {
-			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON payload required"})
+			writeAdminBodyError(w, err)
 			return
 		}
 		if body.Permissions == nil {
@@ -1391,7 +1399,7 @@ func (a *Admin) apiRbacGroups(w http.ResponseWriter, r *http.Request) {
 			MemberIDs   []string `json:"memberIds"`
 		}
 		if err := decodeAdminBody(w, r, adminBodyLimit, &body); err != nil {
-			writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON payload required"})
+			writeAdminBodyError(w, err)
 			return
 		}
 		if body.RoleIDs == nil {

@@ -752,10 +752,13 @@ func TestStudioEnvPartlyMaskedAndReveal(t *testing.T) {
 	if w := reveal("POST", `{"key":"LYN_ST_REVEAL_TOKEN"}`, func(r *http.Request) { r.Header.Set("Origin", "http://evil.example") }); w.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin reveal: want 403, got %d", w.Code)
 	}
-	for _, body := range []string{`{"key":"LYN_ST_PROCESS_ONLY_TOKEN"}`, `{"key":"PATH"}`, `{"key":"LYN_ST_NOPE"}`, `{}`, `not json`} {
+	for _, body := range []string{`{"key":"LYN_ST_PROCESS_ONLY_TOKEN"}`, `{"key":"PATH"}`, `{"key":"LYN_ST_NOPE"}`, `{}`} {
 		if w := reveal("POST", body, nil); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "process-only-value") {
 			t.Fatalf("reveal %s: want 404, got %d %s", body, w.Code, w.Body.String())
 		}
+	}
+	if w := reveal("POST", `not json`, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("reveal without JSON: want 400, got %d %s", w.Code, w.Body.String())
 	}
 
 	// The page has the new controls

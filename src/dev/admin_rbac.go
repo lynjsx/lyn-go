@@ -2,8 +2,9 @@ package dev
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -12,7 +13,24 @@ import (
 
 // decodeAdminBody decodes a JSON request body of at most limit bytes into v.
 func decodeAdminBody(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		return errStatus(http.StatusRequestEntityTooLarge, "Request body is too large")
+	} else if err != nil {
+		return errStatus(http.StatusBadRequest, "Failed to read the request")
+	}
+	return decodeObject(body, v)
+}
+
+// writeAdminBodyError answers a request whose body decodeAdminBody refused.
+func writeAdminBodyError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	var known *studioError
+	if errors.As(err, &known) {
+		status = known.status
+	}
+	writeAdminJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
 }
 
 // isAdminRoleName reports whether role is one of the names the console takes for a full administrator.

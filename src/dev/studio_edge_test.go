@@ -946,7 +946,7 @@ func TestStudioQueueLimitsAndErrors(t *testing.T) {
 	if ran != 130 {
 		t.Errorf("%d jobs ran", ran)
 	}
-	if code, m, _ := callStudio(t, s, "POST", "queue/work", `{"maxJobs":"many"}`, nil); code != 400 {
+	if code, m, _ := callStudio(t, s, "POST", "queue/work", `{"maxJobs":"many"}`, nil); code != 422 {
 		t.Errorf("maxJobs as text = %d %v", code, m)
 	}
 

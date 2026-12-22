@@ -48,7 +48,7 @@ func TestStudioWritesACrudPage(t *testing.T) {
 		code int
 		msg  string
 	}{
-		`nope`:                              {400, "as JSON"},
+		`nope`:                              {400, "Send a JSON object"},
 		`{"fields":"a"}`:                    {400, "required"},
 		`{"model":"../Evil","fields":"a"}`:  {422, "CamelCase"},
 		`{"model":"Task","fields":"a:zzz"}`: {422, "unknown type"},
