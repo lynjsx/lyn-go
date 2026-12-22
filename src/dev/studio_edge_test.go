@@ -965,6 +965,11 @@ func TestStudioQueueLimitsAndErrors(t *testing.T) {
 			t.Errorf("%s = %d %v", c[1], code, m)
 		}
 	}
+	// A password in the reason of a refusal (here a 400) is masked as in that of a failure
+	broken.failedErr = errors.New("redis://app:" + theSecret + "@cache.internal is down")
+	if code, m, _ := callStudio(t, s, "POST", "queues/retry", `{"id":"f1"}`, nil); code != 400 || m["error"] != "redis://••••••••@cache.internal is down" {
+		t.Errorf("queues/retry = %d %v", code, m)
+	}
 	broken.pendingErr = nil
 	if code, m, _ := callStudio(t, s, "GET", "queue", "", nil); code != 500 {
 		t.Errorf("queue without its failed jobs = %d %v", code, m)
@@ -984,6 +989,7 @@ func (b *brokenQueue) Pending(ctx context.Context) ([]queue.Envelope, error) {
 	return b.Driver.Pending(ctx)
 }
 func (b *brokenQueue) ForgetFailed(context.Context, string) (bool, error) { return false, b.failedErr }
+func (b *brokenQueue) RetryFailed(context.Context, string) error          { return b.failedErr }
 func (b *brokenQueue) FlushFailed(context.Context) (int, error)           { return 0, b.failedErr }
 
 // Stores that can't list their keys, or fail at it, say so.
