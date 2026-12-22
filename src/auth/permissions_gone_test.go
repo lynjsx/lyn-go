@@ -90,6 +90,9 @@ func TestRowsOfRolesAndGroupsThatAreGone(t *testing.T) {
 	if r, err := pm.GetRole(ctx, editor.ID); err != nil || r.GroupCount != 0 || len(r.GroupIDs) != 0 {
 		t.Errorf("editor %+v %v", r, err)
 	}
+	if r, err := pm.GetRole(ctx, viewer.ID); err != nil || r.GroupCount != 1 || !slices.Equal(r.GroupIDs, []int64{staff.ID}) {
+		t.Errorf("viewer %+v %v", r, err)
+	}
 	// What the page shows of the group can be saved
 	if _, err := pm.UpdateUserGroup(ctx, staff.ID, "Staff", "", groups[0].RoleIDs, groups[0].MemberIDs, ""); err != nil {
 		t.Error(err)

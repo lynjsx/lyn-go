@@ -86,6 +86,14 @@ func registerTestTasks(s *schedule.Scheduler) {
 	s.Call(`名前 </script> "é"`, does(func() {})).Cron("0 0 31 2 *")
 	s.Call("odd", does(func() {})).Cron("not a cron")
 	s.Call("locked exit", does(func() { os.Exit(3) })).Cron(never).OnOneServer(noteLock{}).WithoutOverlapping()
+	s.Call("killed", func(context.Context) error {
+		self, err := os.FindProcess(os.Getpid())
+		if err == nil {
+			err = self.Kill()
+		}
+		time.Sleep(10 * time.Second)
+		return err
+	}).Cron(never)
 }
 
 // noteLock is a lock that several processes share: a file among the notes.
@@ -274,6 +282,11 @@ func TestRunNow(t *testing.T) {
 		}
 		if last := taskNamed(t, s, id)["lastRun"].(map[string]any); last["status"] != "failed" || last["error"] != want {
 			t.Errorf("%s: its last run is %v", id, last)
+		}
+	}
+	if runtime.GOOS != "windows" { // (which knows no signals)
+		if got := runNow(t, s, "14:killed"); got["status"] != "failed" || got["error"] != "The task ended its process (signal: killed)" {
+			t.Errorf("a task that is killed: %v", got)
 		}
 	}
 	runNow(t, s, "10:who")

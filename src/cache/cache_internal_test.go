@@ -58,3 +58,15 @@ func TestFlushPrefixConnErrors(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+// Drivers give a text column back as text, bytes or something of their own.
+func TestTextOfAColumn(t *testing.T) {
+	for v, want := range map[any]string{"k": "k", nil: "", int64(7): "7"} {
+		if got := toStringValue(v); got != want {
+			t.Errorf("%v = %q", v, got)
+		}
+	}
+	if got := toStringValue([]byte("k")); got != "k" {
+		t.Errorf("bytes = %q", got)
+	}
+}
