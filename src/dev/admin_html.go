@@ -7,9 +7,6 @@ import (
 	"github.com/lynjsx/lyn-go/lyn"
 )
 
-// jsonForInlineScript encodes v as script-safe JSON (see scriptJSON).
-func jsonForInlineScript(v any) string { return scriptJSON(v) }
-
 func (a *Admin) basePlaceholders() map[string]string {
 	return map[string]string{
 		"__BASE_JSON__":    scriptJSON(lyn.URL(a.prefix)),

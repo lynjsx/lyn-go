@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2060,6 +2062,8 @@ func humanizePermWord(w string) string {
 	return strings.Join(words, " ")
 }
 
+// slugifyPerm makes a slug of a role's or group's name. A name without a Latin letter or digit gets one made from
+// all of it: the second such role would otherwise be refused, its slug being taken.
 func slugifyPerm(text string) string {
 	var b strings.Builder
 	lastUnderscore := true
@@ -2074,6 +2078,10 @@ func slugifyPerm(text string) string {
 	}
 	s := strings.Trim(b.String(), "_")
 	if s == "" {
+		if name := strings.TrimSpace(text); strings.ContainsFunc(name, unicode.IsLetter) {
+			sum := sha256.Sum256([]byte(name))
+			return "custom_" + hex.EncodeToString(sum[:4])
+		}
 		return "custom"
 	}
 	return s

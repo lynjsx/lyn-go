@@ -1664,7 +1664,8 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 	// Aggregate groups with metadata from lyn.AdminGroup()
 	regGroups := lyn.AdminGroups()
 	groupMap := make(map[string]*AdminGroupSchema)
-	for _, it := range items {
+	slugs := map[string]bool{}
+	for i, it := range items {
 		key := strings.ToLower(it.Group)
 		g, exists := groupMap[key]
 		reg, hasReg := regGroups[key]
@@ -1682,9 +1683,15 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 				order = reg.Order
 				desc = reg.Description
 			}
+			// The page tells groups apart by their slug, and names without a Latin letter or digit all have the same
+			slug := adminSlugify(name)
+			for n := 2; slugs[slug]; n++ {
+				slug = fmt.Sprintf("%s-%d", adminSlugify(name), n)
+			}
+			slugs[slug] = true
 			g = &AdminGroupSchema{
 				Name:        name,
-				Slug:        adminSlugify(name),
+				Slug:        slug,
 				Icon:        icon,
 				Order:       order,
 				Description: desc,
@@ -1694,6 +1701,7 @@ func (a *Admin) Discover(r *http.Request, filterByUser bool) AdminDiscoveryResul
 		} else if !hasReg && it.GroupOrder != nil && *it.GroupOrder < g.Order {
 			g.Order = *it.GroupOrder
 		}
+		items[i].GroupSlug = g.Slug
 		g.Count++
 		g.Types[it.Type]++
 	}
