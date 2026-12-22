@@ -379,18 +379,25 @@ type crudPage struct {
 	fields                    []CrudField
 	opt                       CrudOptions
 	created, updated, deleted bool // the table has these columns
+	textID, makesID           bool // the ids are text, such as UUIDs; the page gives a new row one
 }
 
 func (c *crudPage) fromColumns(res *CrudResult) error {
 	c.created, c.updated, c.fields = false, false, nil
-	hasID := false
+	hasID, idLen := false, 0
 	names := map[string]bool{}
 	for _, col := range c.opt.Columns {
 		names[col.Name] = true
 		name := strings.ToLower(col.Name)
 		switch name {
 		case "id":
-			hasID = strings.Contains(strings.ToLower(col.Type), "int")
+			kind := crudType("", col.Type)
+			c.textID = kind == "string"
+			c.makesID = c.textID && col.Default == nil
+			hasID = kind == "integer" || c.textID && crudTextID.MatchString(col.Type)
+			if m := crudLength.FindStringSubmatch(col.Type); m != nil {
+				idLen, _ = strconv.Atoi(m[1])
+			}
 			continue
 		case "created_at":
 			c.created = true
@@ -422,7 +429,9 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 	case len(c.opt.Columns) == 0:
 		return fmt.Errorf("there is no table %s: run `lyn migrate`, or pass --fields=title:string,done:boolean to write its migration too", c.table)
 	case !hasID:
-		return fmt.Errorf("table %s has no whole-number id column, which the page needs", c.table)
+		return fmt.Errorf("table %s has no id column of whole numbers or text, which the page needs", c.table)
+	case c.makesID && idLen > 0 && idLen < 36:
+		return fmt.Errorf("the page gives a new row a UUID, and the id column of table %s holds only %d characters: make it longer, or give it a default", c.table, idLen)
 	case len(c.fields) == 0:
 		return fmt.Errorf("table %s has no columns to show", c.table)
 	}
@@ -435,6 +444,11 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 	}
 	return nil
 }
+
+var (
+	crudTextID = regexp.MustCompile(`(?i)char|text|clob|uuid`)
+	crudLength = regexp.MustCompile(`\((\d+)\)`)
+)
 
 func crudType(name, sqlType string) string {
 	t := strings.ToLower(sqlType)
@@ -536,13 +550,18 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 		return !f.Required && f.Type != "boolean" && f.Type != "integer" && f.Type != "float" && f.Type != "datetime"
 	})
 
+	id := struct{ typ, zero, read, isSet, none string }{"int64", "0", `int64(lyn.Int(r["id"]))`, "> 0", "ID 0"}
+	if c.textID {
+		id = struct{ typ, zero, read, isSet, none string }{"string", `""`, `lyn.Str(r["id"])`, `!= ""`, "no ID"}
+	}
+
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 	w("const perPage = 15\n\nvar columns = []string{\"id\"")
 	for _, f := range c.fields {
 		w(", %q", f.Name)
 	}
-	w("}\n\n// Row is a row of the table as the page shows it and as the form sends it back.\ntype Row struct {\n\tID int64 `json:\"id\"`\n")
+	w("}\n\n// Row is a row of the table as the page shows it and as the form sends it back.\ntype Row struct {\n\tID %s `json:\"id\"`\n", id.typ)
 	for _, f := range c.fields {
 		typ, rules := "string", crudRules(f)
 		if f.Type == "boolean" {
@@ -603,8 +622,8 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	rows := make([]Row, 0, len(found))
 	for _, r := range found {
 		rows = append(rows, Row{
-			ID: int64(lyn.Int(r["id"])),
-`, c.table)
+			ID: %[2]s,
+`, c.table, id.read)
 	for _, f := range c.fields {
 		get := fmt.Sprintf("lyn.Str(r[%q])", f.Name)
 		switch f.Type {
@@ -621,7 +640,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 
 	// Save
 	limit := "//lyn:ratelimit 60 60\n"
-	w("// Save checks the form, then inserts a row (ID 0) or updates one. It returns a message for each wrong field.\n// Only the columns named here are written.\n//\n%s%s", guard, limit)
+	w("// Save checks the form, then inserts a row (%s) or updates one. It returns a message for each wrong field.\n// Only the columns named here are written.\n//\n%s%s", id.none, guard, limit)
 	w(`func Save(ctx context.Context, row Row) (map[string]string, error) {
 	var invalid *validate.ValidationError
 	if err := validate.Struct(row); errors.As(err, &invalid) {
@@ -656,14 +675,17 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	if c.updated {
 		w("\t\t\"updated_at\": conn.TimeValue(time.Now()),\n")
 	}
-	w("\t}\n\tvar err error\n\tif row.ID > 0 {\n\t\t_, err = conn.Table(%q).WhereEq(\"id\", row.ID)%s.Update(ctx, values)\n\t} else {\n", c.table, live)
+	w("\t}\n\tvar err error\n\tif row.ID %s {\n\t\t_, err = conn.Table(%q).WhereEq(\"id\", row.ID)%s.Update(ctx, values)\n\t} else {\n", id.isSet, c.table, live)
+	if c.makesID {
+		w("\t\tvalues[\"id\"] = newID()\n")
+	}
 	if c.created {
 		w("\t\tvalues[\"created_at\"] = conn.TimeValue(time.Now())\n")
 	}
 	w("\t\t_, err = conn.Table(%q).Insert(ctx, values)\n\t}\n\treturn map[string]string{}, err\n}\n\n", c.table)
 
 	// Delete
-	w("// Delete deletes one row.\n//\n%s%sfunc Delete(ctx context.Context, id int64) (bool, error) {\n", guard, limit)
+	w("// Delete deletes one row.\n//\n%s%sfunc Delete(ctx context.Context, id %s) (bool, error) {\n", guard, limit, id.typ)
 	if c.deleted {
 		w("\tconn := db.Default()\n\t_, err := conn.Table(%q).WhereEq(\"id\", id).Update(ctx, map[string]any{\"deleted_at\": conn.TimeValue(time.Now())})\n", c.table)
 	} else {
@@ -677,7 +699,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	b.Reset()
 	w("// %s: list, create, edit and delete the rows of the %s table.\n", c.title, c.table)
 	w("// Written by `lyn make:crud %s`. It is your file now: change it as you like.\npackage %s\n\nimport (\n", c.model, pkg)
-	for _, i := range []string{"context", "errors", "log", "net/http", "slices", "strconv", "strings", "time"} {
+	for _, i := range []string{"context", "crypto/rand", "errors", "fmt", "log", "net/http", "slices", "strconv", "strings", "time"} {
 		if strings.Contains(code, path.Base(i)+".") {
 			w("\t%q\n", i)
 		}
@@ -696,7 +718,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 
 	// The page itself
 	w("//lyn:route %s\n%sfunc Index() lyn.Node {\n", route, pageGuard)
-	w("%s", strings.NewReplacer("__TITLE__", c.title, "__NOUN__", c.noun).Replace(crudBody))
+	w("%s", strings.NewReplacer("__TITLE__", c.title, "__NOUN__", c.noun, "__NO_ID__", map[bool]string{false: "int64(0)", true: `""`}[c.textID]).Replace(crudBody))
 	w("\treturn (\n\t\t<section class=\"crud\">\n\t\t\t<style>{styles}</style>\n\t\t\t<header>\n\t\t\t\t<h1>%s</h1>\n", c.title)
 	if len(text) > 0 {
 		w("\t\t\t\t<input type=\"search\" placeholder=\"Search\" aria-label=\"Search\" value={search} onInput={(e) => { search = e.target.value; load(1) }} />\n")
@@ -718,8 +740,8 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 						load(found.Page)
 					}
 				}}>
-					<strong>{draft.ID > 0 ? "Edit %s #" + lyn.Str(draft.ID) : "New %s"}</strong>
-`, c.noun, c.noun)
+					<strong>{draft.ID %s ? "Edit %s #" + lyn.Str(draft.ID) : "New %s"}</strong>
+`, id.isSet, c.noun, c.noun)
 	for _, f := range c.fields {
 		star := ""
 		if f.Required {
@@ -759,7 +781,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 											confirming = r.ID
 											return
 										}
-										confirming = 0
+										confirming = %s
 										_, err := Delete(r.ID)
 										if err != nil {
 											problem = err.Error()
@@ -783,7 +805,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	)
 }
 
-const styles = `+"`%s`\n", copied, crudStyles)
+const styles = `+"`%s`\n", copied, id.zero, crudStyles)
 	return b.String()
 }
 
@@ -806,6 +828,17 @@ func (c *crudPage) helpers(nullable bool) string {
 func yes(v any) bool {
 	s := lyn.Str(v)
 	return s == "true" || s == "1"
+}
+
+`)
+	}
+	if c.makesID {
+		b.WriteString(`// newID is a random UUID.
+func newID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 `)
@@ -951,7 +984,7 @@ const crudBody = `	lyn.PageTitle("__TITLE__")
 	open := lyn.State(false)             // is the form open?
 	draft := lyn.State(Row{})            // what is in it
 	wrong := lyn.State(map[string]string{}) // a message for each wrong field
-	confirming := lyn.State(int64(0))    // the row whose Delete was clicked once
+	confirming := lyn.State(__NO_ID__)    // the row whose Delete was clicked once
 
 	load := func(page int) {
 		asked := search

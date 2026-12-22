@@ -147,6 +147,48 @@ func TestCrudFromAnExistingTable(t *testing.T) {
 	}
 }
 
+// Ids of text (UUIDs, names) are passed on as text. A new row gets a UUID, unless the database gives it an id.
+func TestCrudWithTextIDs(t *testing.T) {
+	made := "gen_random_uuid()"
+	for name, c := range map[string]struct {
+		id      db.ColumnInfo
+		text    bool
+		pageIDs bool
+	}{
+		"text": {db.ColumnInfo{Type: "TEXT"}, true, true}, "uuid": {db.ColumnInfo{Type: "uuid"}, true, true}, "char(36)": {db.ColumnInfo{Type: "char(36)"}, true, true},
+		"uuid of the database": {db.ColumnInfo{Type: "uuid", Default: &made}, true, false}, "short, of the database": {db.ColumnInfo{Type: "varchar(12)", Default: &made}, true, false},
+		"number": {db.ColumnInfo{Type: "bigint unsigned"}, false, false}, "number with a default": {db.ColumnInfo{Type: "integer", Default: &made}, false, false},
+	} {
+		dir := crudProject(t, nil)
+		c.id.Name = "id"
+		res, err := Crud(dir, "Task", CrudOptions{Columns: []db.ColumnInfo{c.id, {Name: "title", Type: "TEXT", Required: true}}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		b, _ := os.ReadFile(res.Page)
+		page := string(b)
+		for _, want := range []string{"ID    string `json:\"id\"`", "id string) (bool, error)", `row.ID != ""`, `ID:    lyn.Str(r["id"])`, `lyn.State("")    // the row whose`} {
+			if strings.Contains(page, want) != c.text {
+				t.Errorf("%s: has %q = %v", name, want, !c.text)
+			}
+		}
+		if strings.Contains(page, `"id"] = newID()`) != c.pageIDs || strings.Contains(page, "func newID") != c.pageIDs || strings.Contains(page, `"crypto/rand"`) != c.pageIDs {
+			t.Errorf("%s: the page gives new rows ids = %v", name, !c.pageIDs)
+		}
+		if strings.Contains(page, "__") || strings.Contains(page, "%!") {
+			t.Errorf("%s: a placeholder is left:\n%s", name, page)
+		}
+	}
+	// A new table keeps whole numbers of the database's own
+	res, err := Crud(crudProject(t, nil), "Task", CrudOptions{Fields: []CrudField{{Name: "title", Type: "string"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(res.Page); strings.Contains(string(b), "newID") || !strings.Contains(string(b), "id int64) (bool, error)") {
+		t.Errorf("a new table:\n%s", b)
+	}
+}
+
 func TestCrudColumnKinds(t *testing.T) {
 	for _, c := range [][3]string{
 		{"a", "BOOLEAN", "boolean"}, {"a", "tinyint(1)", "boolean"}, {"a", "tinyint(4)", "integer"}, {"a", "bit", "boolean"}, {"a", "INTEGER", "integer"},
@@ -175,8 +217,10 @@ func TestCrudRefuses(t *testing.T) {
 		"ability and public":  {nil, "Task", CrudOptions{Fields: title, Ability: "edit", Public: true}, "exclude each other"},
 		"table with a quote":  {nil, "Task", CrudOptions{Fields: title, Table: `x"; DROP TABLE y`}, "must be letters, digits and _"},
 		"no such table":       {nil, "Task", CrudOptions{}, "there is no table tasks"},
-		"no id":               {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{{Name: "title", Type: "TEXT"}}}, "has no whole-number id column"},
-		"an id of text":       {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "uuid"}, {Name: "title", Type: "TEXT"}}}, "has no whole-number id column"},
+		"no id":               {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{{Name: "title", Type: "TEXT"}}}, "has no id column of whole numbers or text"},
+		"a binary id":         {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "binary(16)"}, {Name: "title", Type: "TEXT"}}}, "has no id column of whole numbers or text"},
+		"an id of points":     {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "point"}, {Name: "title", Type: "TEXT"}}}, "has no id column of whole numbers or text"},
+		"a short text id":     {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "varchar(26)"}, {Name: "title", Type: "TEXT"}}}, "holds only 26 characters"},
 		"only an id":          {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{id}}, "has no columns to show"},
 		"unknown column":      {nil, "Task", CrudOptions{Fields: title, Columns: []db.ColumnInfo{id, {Name: "name", Type: "TEXT"}}}, "has no column title"},
 		"the same in Go":      {nil, "Task", CrudOptions{Columns: []db.ColumnInfo{id, {Name: "a_1", Type: "TEXT"}, {Name: "a1", Type: "TEXT"}}}, "reads the same"},

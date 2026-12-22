@@ -35,6 +35,11 @@ func TestMakeCrudPagesBuildAndAskForSignIn(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := scaffold.Crud(dir, "Coupon", scaffold.CrudOptions{Columns: []db.ColumnInfo{ // ids of text
+		{Name: "id", Type: "uuid"}, {Name: "code", Type: "varchar(80)", Required: true}, {Name: "created_at", Type: "datetime"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	module := sanitizeModName(filepath.Base(dir))
 	main := `package main
@@ -49,12 +54,12 @@ import (
 
 func main() {
 	app := lyn.FromConfig("lyn.json")
-	for _, page := range []string{"/blog-posts", "/flags", "/notes", "/readings"} {
+	for _, page := range []string{"/blog-posts", "/coupons", "/flags", "/notes", "/readings"} {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, httptest.NewRequest("GET", "http://example.test"+page, nil))
 		fmt.Println(page, w.Code)
 	}
-	for _, pkg := range []string{"blogposts", "flags", "notes", "readings"} {
+	for _, pkg := range []string{"blogposts", "coupons", "flags", "notes", "readings"} {
 		for _, fn := range []string{"List", "Save", "Delete"} {
 			r := httptest.NewRequest("POST", "http://example.test/_lyn/rpc", strings.NewReader(` + "`" + `{"fn":"` + module + `/ui/pages/` + "`+pkg+`.`+fn+`" + `","args":[]}` + "`" + `))
 			r.Header.Set("Content-Type", "application/json")
@@ -84,6 +89,7 @@ func main() {
 	got := string(b)
 	for _, want := range []string{
 		"/blog-posts 401", "blogposts.List 401", "blogposts.Save 401", "blogposts.Delete 401",
+		"/coupons 401", "coupons.List 401", "coupons.Save 401", "coupons.Delete 401",
 		"/flags 401", "flags.List 401", "flags.Save 401", "flags.Delete 401",
 		"/notes 401", "notes.List 401", "notes.Save 401", "notes.Delete 401",
 		"/readings 200",
@@ -160,7 +166,7 @@ func TestMakeCrudSafety(t *testing.T) {
 		"one word":                 {"Ok", scaffold.CrudOptions{Fields: title.Fields, Ability: "a\n//lyn:route /x"}},
 		"exclude each other":       {"Ok", scaffold.CrudOptions{Fields: title.Fields, Ability: "a", Public: true}},
 		"there is no table":        {"Ok", scaffold.CrudOptions{}},
-		"no whole-number id":       {"Ok", scaffold.CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "uuid"}, {Name: "a", Type: "text"}}}},
+		"no id column of whole":    {"Ok", scaffold.CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "blob"}, {Name: "a", Type: "text"}}}},
 		"has no columns to show":   {"Ok", scaffold.CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "int"}}}},
 		"reads the same as anothe": {"Ok", scaffold.CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "int"}, {Name: "i_d", Type: "int"}}}},
 	} {
