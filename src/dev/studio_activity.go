@@ -237,7 +237,7 @@ func (s *Studio) apiSchedulesRun(r *http.Request) (any, error) {
 	}
 	for i, t := range schedule.Default.Tasks() {
 		if activity.TaskID(i, t.Name) == id {
-			return s.runNow(id), nil
+			return s.runNow(t, id), nil
 		}
 	}
 	return nil, errStatus(http.StatusNotFound, "No task has this id")
@@ -254,7 +254,7 @@ func runRefused(status, why string) runResult { return runResult{Status: status,
 
 // runNow runs a task as `schedule:run` does, in a process of its own: it has no request and nobody is signed in, one that
 // calls os.Exit or crashes doesn't take the server along, and a long one goes on when Studio has stopped waiting.
-func (s *Studio) runNow(id string) runResult {
+func (s *Studio) runNow(task *schedule.Task, id string) runResult {
 	if _, busy := s.runningNow.LoadOrStore(id, true); busy {
 		return runRefused("skipped", activity.StillRunning)
 	}
@@ -267,11 +267,21 @@ func (s *Studio) runNow(id string) runResult {
 		s.runningNow.Delete(id)
 		return runRefused("failed", mask.Message(err.Error()))
 	}
+	file, ready := filepath.Join(dir, "run.json"), filepath.Join(dir, "ready")
+	outcome := func() (res schedule.NowResult) {
+		raw, _ := os.ReadFile(file)
+		_ = json.Unmarshal(raw, &res)
+		return res
+	}
 	done := func() {
+		if res := outcome(); res.Locked && res.Status == "" {
+			ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+			defer cancel()
+			_ = task.GiveBackLock(ctx) // (else it ends by itself after Task.OverlapTTL)
+		}
 		_ = os.RemoveAll(dir)
 		s.runningNow.Delete(id)
 	}
-	file, ready := filepath.Join(dir, "run.json"), filepath.Join(dir, "ready")
 	request, _ := json.Marshal(schedule.NowRequest{ID: id, Cache: s.cacheDir()})
 	command, _ := json.Marshal([]string{"schedule:run", "--studio=" + file})
 	cmd := exec.Command(program)
@@ -308,9 +318,7 @@ func (s *Studio) runNow(id string) runResult {
 		select {
 		case <-ended:
 			defer done()
-			var res schedule.NowResult
-			raw, _ := os.ReadFile(file)
-			if json.Unmarshal(raw, &res) == nil && res.Status != "" {
+			if res := outcome(); res.Status != "" {
 				return runResult{OK: res.Status == "ran", Status: res.Status, DurationMs: res.DurationMs, Error: res.Error}
 			}
 			how := fmt.Sprintf("exit code %d", cmd.ProcessState.ExitCode())
@@ -711,7 +719,7 @@ func shownAttributes(attrs map[string]any, hide func(string) string) map[string]
 				b = []byte(fmt.Sprintf("%T", v))
 			}
 			shown = hide(string(b))
-			if n, err := strconv.ParseInt(string(b), 10, 64); err == nil && max(n, -n) <= jsonx.MaxSafeInteger {
+			if n, err := strconv.ParseInt(string(b), 10, 64); err == nil && n >= -jsonx.MaxSafeInteger && n <= jsonx.MaxSafeInteger {
 				shown = n // (a whole number past that stays a text)
 			}
 		}

@@ -100,8 +100,8 @@ func TestNextRun(t *testing.T) {
 		want string
 	}{
 		{"* * * * *", nil, "2026-03-28T12:01:00Z"}, {"0 12 * * *", nil, "2026-03-29T12:00:00Z"}, {"0 0 29 2 *", nil, "2028-02-29T00:00:00Z"},
-		{"30 6 1 1 *", nil, "2027-01-01T06:30:00Z"}, {"0 0 * * 1", nil, "2026-03-30T00:00:00Z"}, {"0 0 31 2 *", nil, ""}, {"not a cron", nil, ""},
-		{"30 2 * * *", berlin, "2026-03-29T03:30:00+02:00"}, // that hour isn't there: run once all the same
+		{"30 6 1 1 *", nil, "2027-01-01T06:30:00Z"}, {"0 0 * * 1", nil, "2026-03-30T00:00:00Z"}, {"0 0 31 2 *", nil, ""}, {"not a cron", nil, ""}, {"bad", nil, ""},
+		{"30 2 * * *", berlin, "2026-03-29T03:00:00+02:00"}, // that hour isn't there: run once all the same, right after it
 		{"0 1 * * *", berlin, "2026-03-29T01:00:00+01:00"}, {"0 4 1 4 *", berlin, "2026-04-01T04:00:00+02:00"},
 	} {
 		task := New().Call("a", nil).Cron(c.expr)
@@ -110,10 +110,7 @@ func TestNextRun(t *testing.T) {
 		}
 		at, ok := task.NextRun(from)
 		if got := at.Format(time.RFC3339); ok != (c.want != "") || ok && got != c.want {
-			// The one place where two rules meet: whatever IsDue says is the truth
-			if !ok || !task.IsDue(at) {
-				t.Errorf("%s: %s %v, not %s", c.expr, got, ok, c.want)
-			}
+			t.Errorf("%s: %s %v, not %s", c.expr, got, ok, c.want)
 		}
 	}
 	// The same minutes as asking IsDue for each of them
@@ -187,5 +184,31 @@ func TestRunForStudio(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := consoleRun(context.Background(), []string{"--studio=" + file + ".gone"}, &stderr, &stderr); code != 1 || !strings.Contains(stderr.String(), "--studio") {
 		t.Errorf("no file: %d %s", code, stderr.String())
+	}
+}
+
+// The lock of a run whose process has ended is given back, one of a run that goes on here isn't.
+func TestGiveBackLock(t *testing.T) {
+	ctx := context.Background()
+	lock := &oneLock{taken: map[string]bool{"lyn:schedule:a:overlap": true}}
+	s := New()
+	task := s.Call("a", nil).OnOneServer(lock).WithoutOverlapping()
+	task.running.Store(true)
+	if err := task.GiveBackLock(ctx); err != nil || len(lock.taken) != 1 {
+		t.Errorf("while it runs here: %v %v", err, lock.taken)
+	}
+	task.running.Store(false)
+	if err := task.GiveBackLock(ctx); err != nil || len(lock.taken) != 0 || task.running.Load() {
+		t.Errorf("afterwards: %v %v", err, lock.taken)
+	}
+	lock.err = errors.New("the lock is down")
+	if err := task.GiveBackLock(ctx); err != lock.err {
+		t.Errorf("the lock's error: %v", err)
+	}
+	// Without such a lock there is nothing to give back
+	for _, task := range []*Task{s.Call("b", nil).OnOneServer(lock), s.Call("c", nil).WithoutOverlapping()} {
+		if err := task.GiveBackLock(ctx); err != nil {
+			t.Errorf("%s: %v", task.Name, err)
+		}
 	}
 }

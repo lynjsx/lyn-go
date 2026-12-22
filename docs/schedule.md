@@ -673,6 +673,7 @@ func (t *Task) Err() error
 func (t *Task) IsDue(at time.Time) bool
 func (t *Task) NextRun(from time.Time) (at time.Time, ok bool) // the next minute it is due; !ok: none within four years, or an invalid timetable
 func (t *Task) RunNow(ctx context.Context) (ran bool, err error) // once, whatever the timetable says; !ran: WithoutOverlapping holds it
+func (t *Task) GiveBackLock(ctx context.Context) error // after a run whose process crashed: ends its lock across instances before OverlapTTL does
 func (t *Task) Last() (at time.Time, failed string)              // LastRun and LastError, safe to read while it runs
 // Task.OverlapTTL time.Duration (cross-instance WithoutOverlapping lock TTL, default 24h)
 

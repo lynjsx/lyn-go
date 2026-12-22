@@ -85,6 +85,59 @@ func registerTestTasks(s *schedule.Scheduler) {
 	})
 	s.Call(`名前 </script> "é"`, does(func() {})).Cron("0 0 31 2 *")
 	s.Call("odd", does(func() {})).Cron("not a cron")
+	s.Call("locked exit", does(func() { os.Exit(3) })).Cron(never).OnOneServer(noteLock{}).WithoutOverlapping()
+}
+
+// noteLock is a lock that several processes share: a file among the notes.
+type noteLock struct{}
+
+func (noteLock) file(key string) string {
+	return filepath.Join(os.Getenv("LYN_TEST_NOTES"), "lock-"+strings.ReplaceAll(key, ":", "-"))
+}
+
+func (l noteLock) TryLock(_ context.Context, key string, _ time.Duration) (bool, error) {
+	f, err := os.OpenFile(l.file(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false, nil
+	}
+	return true, f.Close()
+}
+
+func (l noteLock) Unlock(_ context.Context, key string) error { return os.Remove(l.file(key)) }
+
+// A task that ends its process doesn't keep the lock that the scheduler on every server asks for.
+func TestRunNowGivesTheLockBack(t *testing.T) {
+	s := taskStudio(t)
+	for range 2 {
+		if got := runNow(t, s, "13:locked exit"); got["status"] != "failed" || got["error"] != "The task ended its process (exit code 3)" {
+			t.Errorf("a task that ends its process: %v", got)
+		}
+		if fileExists(noteLock{}.file("lyn:schedule:locked exit:overlap")) {
+			t.Fatal("it is locked still")
+		}
+	}
+	// Another server's run keeps its lock
+	if ok, _ := (noteLock{}).TryLock(context.Background(), "lyn:schedule:locked exit:overlap", 0); !ok {
+		t.Fatal("no lock")
+	}
+	if got := runNow(t, s, "13:locked exit"); got["status"] != "skipped" || !fileExists(noteLock{}.file("lyn:schedule:locked exit:overlap")) {
+		t.Errorf("next to another server's: %v", got)
+	}
+	// Studio has stopped waiting when the process ends
+	_ = noteLock{}.Unlock(context.Background(), "lyn:schedule:locked exit:overlap")
+	old := runNowWait
+	t.Cleanup(func() { runNowWait = old })
+	runNowWait = time.Nanosecond
+	if got := runNow(t, s, "13:locked exit"); got["status"] == "skipped" {
+		t.Errorf("a long one: %v", got)
+	}
+	until(t, "its lock is given back", func() bool {
+		_, going := s.runningNow.Load("13:locked exit")
+		return !going
+	})
+	if fileExists(noteLock{}.file("lyn:schedule:locked exit:overlap")) {
+		t.Error("it is locked still when nobody waited")
+	}
 }
 
 func useSchedule(t *testing.T) *schedule.Scheduler {
@@ -287,7 +340,8 @@ func TestRunNowOfATaskThatTakesLong(t *testing.T) {
 	old := runNowWait
 	t.Cleanup(func() { runNowWait = old })
 	runNowWait = 10 * time.Millisecond
-	go func() { time.Sleep(20 * time.Second); note("go", "") }()
+	giveUp := time.AfterFunc(20*time.Second, func() { note("go", "") })
+	t.Cleanup(func() { giveUp.Stop() }) // (it would write in another test's folder, or in this one)
 	got := runNow(t, s, "6:waits")
 	if got["ok"] != true || got["status"] != "running" || got["error"] != nil || got["durationMs"] != nil {
 		t.Errorf("a long one: %v", got)

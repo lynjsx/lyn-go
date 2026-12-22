@@ -351,6 +351,11 @@ func (t *Task) run(ctx context.Context, now time.Time) (ran bool, err error) {
 // (WithoutOverlapping) as the scheduler does; ran is false when that is taken. It doesn't count as the run of this
 // minute: the scheduler still runs the task when it is due.
 func (t *Task) RunNow(ctx context.Context) (ran bool, err error) {
+	return t.runNow(ctx, func() {})
+}
+
+// runNow is RunNow that calls locked when it holds the lock across instances.
+func (t *Task) runNow(ctx context.Context, locked func()) (ran bool, err error) {
 	release, ok := t.lockInProcess()
 	if !ok {
 		return false, nil
@@ -364,6 +369,9 @@ func (t *Task) RunNow(ctx context.Context) (ran bool, err error) {
 		return false, nil
 	}
 	defer unlock()
+	if t.NoOverlap && t.locker != nil {
+		locked()
+	}
 	return true, t.call(ctx, time.Now())
 }
 
@@ -378,12 +386,29 @@ func (t *Task) lockInProcess() (release func(), ok bool) {
 	return func() { t.running.Store(false) }, true
 }
 
+func (t *Task) overlapKey() string { return "lyn:schedule:" + t.Name + ":overlap" }
+
+// GiveBackLock ends the lock against overlapping across instances of a run whose process ended without doing that (it
+// called os.Exit or crashed): the task would count as running for OverlapTTL. Lyn Studio calls it after a Run now. A run of
+// this process keeps its lock.
+func (t *Task) GiveBackLock(ctx context.Context) error {
+	if !t.NoOverlap || t.locker == nil {
+		return nil
+	}
+	release, ok := t.lockInProcess()
+	if !ok {
+		return nil
+	}
+	defer release()
+	return t.locker.Unlock(ctx, t.overlapKey())
+}
+
 // lockEverywhere is WithoutOverlapping's lock across instances, when a Locker is configured.
 func (t *Task) lockEverywhere(ctx context.Context) (unlock func(), ok bool, err error) {
 	if !t.NoOverlap || t.locker == nil {
 		return func() {}, true, nil
 	}
-	key := "lyn:schedule:" + t.Name + ":overlap"
+	key := t.overlapKey()
 	ttl := t.OverlapTTL
 	if ttl <= 0 {
 		ttl = 24 * time.Hour

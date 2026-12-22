@@ -148,6 +148,8 @@ type (
 		Status     string   `json:"status"` // ran, failed or skipped
 		DurationMs *float64 `json:"durationMs"`
 		Error      *string  `json:"error"`
+		// The task holds its lock against overlapping. Without a status its process ended with it (Task.GiveBackLock).
+		Locked bool `json:"locked,omitempty"`
 	}
 )
 
@@ -163,12 +165,15 @@ func runNow(ctx context.Context, file string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Error: --studio: %v\n", err)
 		return 1
 	}
-	answer := func(res NowResult) int {
+	write := func(res NowResult) {
 		// Not made again when Studio has stopped waiting and deleted it
 		if f, err := os.OpenFile(file, os.O_WRONLY|os.O_TRUNC, 0); err == nil {
 			_ = json.NewEncoder(f).Encode(res)
 			_ = f.Close()
 		}
+	}
+	answer := func(res NowResult) int {
+		write(res)
 		if res.Status == "failed" {
 			return 1
 		}
@@ -190,7 +195,7 @@ func runNow(ctx context.Context, file string, stderr io.Writer) int {
 		}
 		defer release()
 		started := time.Now()
-		ran, err := t.RunNow(ctx)
+		ran, err := t.runNow(ctx, func() { write(NowResult{Locked: true}) })
 		if !ran && err == nil {
 			return refused("skipped", activity.StillRunning)
 		}
