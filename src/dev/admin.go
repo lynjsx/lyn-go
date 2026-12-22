@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -344,10 +344,19 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // -----------------------------------------------------------------------------
 // Security Checks (Host, Origin, CSRF, Access Gate)
 
+// inDevelopment reports whether the app this console belongs to is being developed.
+func (a *Admin) inDevelopment() bool {
+	return !isProductionEnv() && (a.AllowLoopbackDev || (a.App != nil && (a.App.Hot || a.App.Debug)))
+}
+
 func (a *Admin) hostError(r *http.Request) string {
 	allowed := a.allowedHostNames()
+	// With an access rule of its own, or a password on a server, the app may be reached by any name. While it is
+	// developed, a password doesn't change what this check is for: another site's page reaching this machine
+	// through DNS rebinding.
+	ownRule := a.Guard != nil || a.Ability != "" || a.Authenticate != nil
 	hasExplicitAuth := a.configured()
-	if hasExplicitAuth && len(allowed) == 0 {
+	if len(allowed) == 0 && (ownRule || (hasExplicitAuth && !a.inDevelopment())) {
 		return ""
 	}
 	raw := strings.TrimSpace(r.Host)
@@ -362,6 +371,10 @@ func (a *Admin) hostError(r *http.Request) string {
 		}
 	}
 	if !hasExplicitAuth && isLoopbackName(name) {
+		return ""
+	}
+	// (a name that is an IP address can't be rebound: a phone on the same network, with the password)
+	if !ownRule && a.inDevelopment() && (isLoopbackName(name) || net.ParseIP(name) != nil) {
 		return ""
 	}
 	shown := name
@@ -531,12 +544,20 @@ func rowPasswordHash(row map[string]any) string {
 	return ""
 }
 
+// rowText is a column of row as text: "" when the table has no such column or it is NULL.
+func rowText(row map[string]any, col string) string {
+	if v := row[col]; v != nil {
+		return fmt.Sprint(v)
+	}
+	return ""
+}
+
 func userFromRow(row map[string]any) *auth.User {
 	return &auth.User{
-		ID:           fmt.Sprint(row["id"]),
-		Name:         fmt.Sprint(row["name"]),
-		Email:        fmt.Sprint(row["email"]),
-		Role:         fmt.Sprint(row["role"]),
+		ID:           rowText(row, "id"),
+		Name:         rowText(row, "name"),
+		Email:        rowText(row, "email"),
+		Role:         rowText(row, "role"),
 		PasswordHash: rowPasswordHash(row),
 	}
 }
@@ -823,13 +844,10 @@ func (a *Admin) apiDevLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		ID any `json:"id"`
+		ID json.RawMessage `json:"id"`
 	}
 	_ = decodeAdminBody(w, r, adminBodyLimit, &payload)
-	targetID := ""
-	if payload.ID != nil {
-		targetID = strings.TrimSpace(fmt.Sprint(payload.ID))
-	}
+	targetID := idText(payload.ID)
 	if targetID == "" {
 		writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": "Specify an admin account id"})
 		return
@@ -915,11 +933,17 @@ func extractSetCookieVal(h http.Header, name string) string {
 	return found
 }
 
+// isLocalDevQuickLoginAllowed reports whether r may sign in without a password: only the developer, on the machine
+// the app runs on, and only while nothing else says who may come in. The address alone doesn't show that: a tunnel
+// or proxy on this machine connects from 127.0.0.1 too, for visitors from anywhere. So the Host must be this
+// machine's (a name that is merely allowed, such as the tunnel's own, isn't) and nothing may say that the request
+// was passed on.
 func (a *Admin) isLocalDevQuickLoginAllowed(r *http.Request) bool {
-	if !a.AllowLoopbackDev || isProductionEnv() {
+	if !a.AllowLoopbackDev || a.configured() || isProductionEnv() || forwardingHeader(r) != "" {
 		return false
 	}
-	return isLocalClient(r)
+	name, _ := broadcast.SplitHostPortLoose(r.Host)
+	return isLoopbackName(name) && isLocalClient(r)
 }
 
 func (a *Admin) devAdminAccounts(r *http.Request) []*auth.User {
@@ -2404,12 +2428,13 @@ func normalizeUserMap(u *auth.User) map[string]any {
 
 func writeAdminJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	b, err := jsonBody(payload)
+	if err != nil { // an action returned a function, a channel, ...
+		status, b = http.StatusInternalServerError, []byte(`{"ok":false,"error":"The answer can't be written as JSON"}`+"\n")
+	}
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(b)
 }
-
-// parseURLHost is unused helper safeguard — keep url import used via url.QueryEscape if needed
-var _ = url.QueryEscape
 
 // adminValueType is how the Admin page converts a form value for a Go parameter type: int, float, bool,
 // string, array (slices and maps) or mixed (docs/studio-api.md).

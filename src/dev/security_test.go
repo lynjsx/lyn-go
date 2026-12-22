@@ -529,7 +529,7 @@ func TestRunReadOnlyQueryEndsReadOnlyWhenCancelled(t *testing.T) {
 	conn.Dialect = db.DialectSQLite
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if _, err := runReadOnlyQuery(ctx, conn, "SELECT 1"); err == nil {
+	if _, _, err := runReadOnlyQuery(ctx, conn, "SELECT 1"); err == nil {
 		t.Fatal("the query should have been cancelled")
 	}
 	slowShared.mu.Lock()
@@ -558,7 +558,7 @@ func TestRunReadOnlyQueryAlwaysRollsBack(t *testing.T) {
 		roShared.mu.Unlock()
 	}
 	reset()
-	rows, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1")
+	rows, _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1")
 	if err != nil || len(rows) != 1 || rows[0]["s"] != "b" {
 		t.Fatalf("unexpected rows %v %v", rows, err)
 	}
@@ -573,7 +573,7 @@ func TestRunReadOnlyQueryAlwaysRollsBack(t *testing.T) {
 	reset()
 	roShared.failRO = true
 	conn.Dialect = db.DialectPostgres
-	if _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err != nil {
+	if _, _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err != nil {
 		t.Fatal(err)
 	}
 	if roShared.rollbacks != 1 || roShared.commits != 0 || len(roShared.execs) != 0 {
@@ -582,23 +582,23 @@ func TestRunReadOnlyQueryAlwaysRollsBack(t *testing.T) {
 	// Error branches.
 	reset()
 	roShared.failBegin = true
-	if _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
+	if _, _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
 		t.Fatal("expected begin error")
 	}
 	reset()
 	roShared.failQuery = true
-	if _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
+	if _, _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
 		t.Fatal("expected query error")
 	}
 	reset()
 	roShared.failExec = true
 	conn.Dialect = db.DialectSQLite
-	if _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
+	if _, _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
 		t.Fatal("expected query_only error")
 	}
 	reset()
 	roShared.rowsErr = true
-	if _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
+	if _, _, err := runReadOnlyQuery(context.Background(), conn, "SELECT 1"); err == nil {
 		t.Fatal("expected rows iteration error")
 	}
 

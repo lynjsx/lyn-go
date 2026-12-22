@@ -364,15 +364,15 @@ type ColumnInfo struct {
 	PrimaryKey bool   `json:"primaryKey,omitempty"`
 }
 
-// Columns lists the columns of table in their order; none when there is no such table.
+// Columns lists the columns of table (its exact name, with any characters) in their order; none when there is no
+// such table.
 func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {
-	qt, err := c.QuoteIdent(table)
-	if err != nil {
-		return nil, err
+	if table == "" || strings.ContainsRune(table, 0) {
+		return nil, fmt.Errorf("invalid SQL identifier %q", table)
 	}
 	var out []ColumnInfo
 	if c.Dialect == DialectSQLite {
-		rows, err := c.QueryRows(ctx, "PRAGMA table_info("+qt+")")
+		rows, err := c.QueryRows(ctx, "PRAGMA table_info("+c.QuoteName(table)+")")
 		for _, r := range rows {
 			out = append(out, ColumnInfo{
 				Name: fmt.Sprint(r["name"]), Type: fmt.Sprint(r["type"]),

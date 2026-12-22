@@ -633,6 +633,19 @@ func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) (
 	return out, rows.Err()
 }
 
+// QuoteName quotes the exact name of a table or column that the database itself gave (see Tables and Columns),
+// whatever characters it has: `order-items`, quotes, spaces, other alphabets. For names that come from a request or
+// from code, QuoteIdent (which the query builder uses) refuses everything but plain identifiers.
+func (c *Connection) QuoteName(name string) string {
+	switch c.Dialect {
+	case DialectMySQL:
+		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+	case DialectSQLServer:
+		return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
+	}
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
 // QuoteIdent strictly validates and quotes a SQL identifier (table, col, or table.col).
 func (c *Connection) QuoteIdent(ident string) (string, error) {
 	if ident == "*" {

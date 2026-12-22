@@ -324,13 +324,14 @@ func checkPragma(toks []sqlTok) error {
 
 // runReadOnlyQuery executes a pre-validated statement inside a read-only transaction that is
 // always rolled back. Drivers without read-only transaction support fall back to a plain
-// transaction (still rolled back); on SQLite `PRAGMA query_only` is enabled for its duration.
-func runReadOnlyQuery(ctx context.Context, conn *db.Connection, q string) ([]map[string]any, error) {
+// transaction (still rolled back); on SQLite `PRAGMA query_only` is enabled for its duration. It returns the first
+// maxSQLRows rows and how many there were.
+func runReadOnlyQuery(ctx context.Context, conn *db.Connection, q string) (out []map[string]any, count int, err error) {
 	// One connection for all of it: when the browser goes away during a slow query, the transaction ends by
 	// itself, and the app would get the connection back with query_only still on.
 	c, err := conn.DB.Conn(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer c.Close()
 	if conn.Dialect == db.DialectSQLite {
@@ -342,34 +343,36 @@ func runReadOnlyQuery(ctx context.Context, conn *db.Connection, q string) ([]map
 			}
 		}()
 		if _, err := c.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	tx, err := c.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		if tx, err = c.BeginTx(ctx, nil); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	out := []map[string]any{}
 	for rows.Next() {
+		if count++; count > maxSQLRows {
+			continue // only counted
+		}
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
 		for i := range vals {
 			ptrs[i] = &vals[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		row := make(map[string]any, len(cols))
 		for i, col := range cols {
@@ -381,5 +384,5 @@ func runReadOnlyQuery(ctx context.Context, conn *db.Connection, q string) ([]map
 		}
 		out = append(out, row)
 	}
-	return out, rows.Err()
+	return out, count, rows.Err()
 }

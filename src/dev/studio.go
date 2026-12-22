@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +27,7 @@ import (
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/config"
 	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/jsonx"
 	"github.com/lynjsx/lyn-go/src/live"
 	"github.com/lynjsx/lyn-go/src/mail"
 	"github.com/lynjsx/lyn-go/src/queue"
@@ -55,6 +58,10 @@ type Studio struct {
 
 	compileMu   sync.Mutex
 	lastCompile map[string]any
+
+	// changeMu lets one action that changes the project's files or its database schema run at a time: a second
+	// click must find what the first one did, not race it.
+	changeMu sync.Mutex
 }
 
 var defaultDB = db.Default
@@ -789,13 +796,13 @@ func (s *Studio) apiImpersonation(r *http.Request) map[string]any {
 
 func (s *Studio) apiImpersonateStart(w http.ResponseWriter, r *http.Request) (any, error) {
 	var req struct {
-		ID    any    `json:"id"`
-		Email string `json:"email"`
+		ID    json.RawMessage `json:"id"`
+		Email string          `json:"email"`
 	}
 	if err := readJSON(r, &req, 64<<10); err != nil {
 		return nil, err
 	}
-	id := idOrAll{ID: req.ID}.id()
+	id := idText(req.ID)
 	email := strings.TrimSpace(req.Email)
 	if id == "" && email == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify an account id or email to impersonate")
@@ -896,7 +903,7 @@ func (s *Studio) apiDbTables(ctx context.Context) (any, error) {
 	tables := []map[string]any{}
 	for _, name := range names {
 		var rows any
-		if n, err := conn.Table(name).Count(ctx); err == nil {
+		if n, err := countRows(ctx, conn, name); err == nil {
 			rows = n
 		}
 		cols, _ := conn.Columns(ctx, name)
@@ -921,6 +928,57 @@ func (s *Studio) hasTable(ctx context.Context, conn *db.Connection, table string
 	return false
 }
 
+// countRows and readRows take a table's exact name, as the database lists it: one with a dash, a quote or a space
+// is as good a table as any other, though the query builder only takes plain names.
+func countRows(ctx context.Context, conn *db.Connection, table string) (int64, error) {
+	rows, err := conn.QueryRows(ctx, "SELECT COUNT(*) AS cnt FROM "+conn.QuoteName(table))
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	n, _ := strconv.ParseInt(fmt.Sprint(rows[0]["cnt"]), 10, 64)
+	return n, nil
+}
+
+func readRows(ctx context.Context, conn *db.Connection, table string, limit, offset int) ([]map[string]any, error) {
+	paging := fmt.Sprintf(" LIMIT %d OFFSET %d", limit, offset)
+	if conn.Dialect == db.DialectSQLServer {
+		paging = fmt.Sprintf(" ORDER BY (SELECT NULL) OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", offset, limit)
+	}
+	return conn.QueryRows(ctx, "SELECT * FROM "+conn.QuoteName(table)+paging)
+}
+
+// shownRows makes database values ones a page can show as they are. JSON has no Infinity or NaN, and JavaScript
+// rounds an integer beyond 2^53: both go as text.
+func shownRows(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, len(rows)) // (never null)
+	for i, row := range rows {
+		shown := make(map[string]any, len(row))
+		for col, v := range row {
+			switch n := v.(type) {
+			case float64:
+				if math.IsInf(n, 0) || math.IsNaN(n) {
+					v = strings.TrimPrefix(strconv.FormatFloat(n, 'g', -1, 64), "+")
+				}
+			case float32:
+				if f := float64(n); math.IsInf(f, 0) || math.IsNaN(f) {
+					v = strings.TrimPrefix(strconv.FormatFloat(f, 'g', -1, 64), "+")
+				}
+			case int64:
+				if n > jsonx.MaxSafeInteger || n < -jsonx.MaxSafeInteger {
+					v = strconv.FormatInt(n, 10)
+				}
+			case uint64:
+				if n > jsonx.MaxSafeInteger {
+					v = strconv.FormatUint(n, 10)
+				}
+			}
+			shown[col] = v
+		}
+		out[i] = shown
+	}
+	return out
+}
+
 func (s *Studio) apiDbRows(r *http.Request) (any, error) {
 	conn := s.activeDB()
 	if conn == nil {
@@ -943,24 +1001,22 @@ func (s *Studio) apiDbRows(r *http.Request) (any, error) {
 	if perPage > 100 {
 		perPage = 100
 	}
-	total, err := conn.Table(table).Count(ctx)
+	total, err := countRows(ctx, conn, table)
 	if err != nil {
 		return nil, err
-	}
-	items, err := conn.Table(table).Limit(perPage).Offset((page - 1) * perPage).Get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if items == nil {
-		items = []map[string]any{}
-	}
-	cols, _ := conn.Columns(ctx, table)
-	if cols == nil {
-		cols = []db.ColumnInfo{}
 	}
 	lastPage := int((total + int64(perPage) - 1) / int64(perPage))
 	if lastPage < 1 {
 		lastPage = 1
+	}
+	page = min(page, math.MaxInt/perPage) // (?page=9223372036854775807 would overflow the offset)
+	items, err := readRows(ctx, conn, table, perPage, (page-1)*perPage)
+	if err != nil {
+		return nil, err
+	}
+	cols, _ := conn.Columns(ctx, table)
+	if cols == nil {
+		cols = []db.ColumnInfo{}
 	}
 	from, to := 0, 0
 	if len(items) > 0 {
@@ -968,7 +1024,7 @@ func (s *Studio) apiDbRows(r *http.Request) (any, error) {
 		to = from + len(items) - 1
 	}
 	return map[string]any{
-		"items": items, "total": total, "page": page, "perPage": perPage, "lastPage": lastPage,
+		"items": shownRows(items), "total": total, "page": page, "perPage": perPage, "lastPage": lastPage,
 		"from": from, "to": to, "columns": cols,
 	}, nil
 }
@@ -1011,19 +1067,12 @@ func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 		return map[string]any{"type": "statement", "affected": affected, "durationMs": ms}, nil
 	}
 	start := time.Now()
-	rows, err := runReadOnlyQuery(ctx, conn, stmt)
+	rows, count, err := runReadOnlyQuery(ctx, conn, stmt)
 	ms := float64(time.Since(start).Microseconds()) / 1000
 	if err != nil {
 		return nil, errStatus(http.StatusBadRequest, err.Error())
 	}
-	if rows == nil {
-		rows = []map[string]any{}
-	}
-	count := len(rows)
-	if count > maxSQLRows {
-		rows = rows[:maxSQLRows]
-	}
-	return map[string]any{"type": "select", "rows": rows, "count": count, "durationMs": ms}, nil
+	return map[string]any{"type": "select", "rows": shownRows(rows), "count": count, "durationMs": ms}, nil
 }
 
 func (s *Studio) migrator() *db.Migrator {
@@ -1075,6 +1124,8 @@ func (s *Studio) apiMigrationsChange(ctx context.Context, rollback bool) (any, e
 	if m == nil {
 		return nil, errNoDB
 	}
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 	var names []string
 	var err error
 	key := "applied"
@@ -1274,18 +1325,28 @@ func (s *Studio) apiQueueWork(r *http.Request) (any, error) {
 
 // idOrAll is a request naming one item by id (a number or a string) or all of them.
 type idOrAll struct {
-	ID  any  `json:"id"`
-	All bool `json:"all"`
+	ID  json.RawMessage `json:"id"`
+	All bool            `json:"all"`
 }
 
-func (r idOrAll) id() string {
-	switch v := r.ID.(type) {
-	case nil:
-		return ""
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64)
+// idText is an id sent as JSON, a number or a string, as text, digit for digit; "" for anything else.
+func idText(raw json.RawMessage) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	_ = dec.Decode(&v)
+	switch id := v.(type) {
+	case string:
+		return strings.TrimSpace(id)
+	case json.Number:
+		if _, err := id.Int64(); err != nil {
+			if f, err := id.Float64(); err == nil {
+				return strconv.FormatFloat(f, 'f', -1, 64) // 1e6 is 1000000
+			}
+		}
+		return id.String()
 	}
-	return strings.TrimSpace(fmt.Sprint(r.ID))
+	return ""
 }
 
 func (s *Studio) apiQueueRetry(r *http.Request) (any, error) {
@@ -1308,7 +1369,7 @@ func (s *Studio) apiQueueRetry(r *http.Request) (any, error) {
 		}
 		return map[string]any{"ok": true, "retried": n, "stats": s.queueStats(ctx)}, nil
 	}
-	id := req.id()
+	id := idText(req.ID)
 	if id == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
 	}
@@ -1332,7 +1393,7 @@ func (s *Studio) apiQueueForget(r *http.Request) (any, error) {
 		}
 		return map[string]any{"ok": true, "removed": n, "stats": s.queueStats(ctx)}, nil
 	}
-	id := req.id()
+	id := idText(req.ID)
 	if id == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
 	}
@@ -1399,8 +1460,26 @@ func (s *Studio) apiDiagnostics() map[string]any {
 func writeStudioJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	b, err := jsonBody(v)
+	if err != nil {
+		status, b = http.StatusInternalServerError, []byte(`{"error":"The answer can't be written as JSON"}`+"\n")
+	}
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(b)
+}
+
+// jsonBody is v as JSON, before anything of the answer is sent: what can't be encoded must not become a 200 with
+// an empty body. NaN and the infinities, which JSON hasn't, are null.
+func jsonBody(v any) ([]byte, error) {
+	b, err := json.Marshal(v)
+	var unsupported *json.UnsupportedValueError
+	if errors.As(err, &unsupported) {
+		b, err = jsonx.Marshal(v)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
 }
 
 // fileExists reports whether path is a regular file.

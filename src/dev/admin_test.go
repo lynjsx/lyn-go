@@ -437,9 +437,28 @@ func TestAdminBuiltInLoginDevQuickLoginAndLogout(t *testing.T) {
 		t.Fatalf("expected 401 unauthenticated, got %d", w.Code)
 	}
 
-	// Unauthenticated HTML -> serves Login UI with Localhost Dev Quick Admin Sign-In for Ada (NOT Bob)
+	// Unauthenticated HTML -> serves Login UI. With an Ability configured the app said who may come in: no
+	// sign-in without a password, not on localhost either.
 	w = httptest.NewRecorder()
 	a.ServeHTTP(w, localAdminReq(http.MethodGet, "/_lyn/admin", nil, false))
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "ada@example.com") {
+		t.Fatalf("login page with an Ability = %d, must not list accounts to pick", w.Code)
+	}
+	w = httptest.NewRecorder()
+	a.ServeHTTP(w, localAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", map[string]any{"id": "1"}, true))
+	if w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("dev-login with an Ability = %d, want 403 and no session", w.Code)
+	}
+
+	// Nothing configured -> the login page offers Localhost Dev Quick Admin Sign-In for Ada (NOT Bob)
+	open, err := dev.NewAdmin(t.TempDir(), app, dev.AdminOptions{
+		Auth: mgr, Permissions: pm, AllowLoopbackDev: lyn.BoolPtr(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	open.ServeHTTP(w, localAdminReq(http.MethodGet, "/_lyn/admin", nil, false))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Localhost Dev") || !strings.Contains(w.Body.String(), "ada@example.com") {
 		t.Fatalf("expected login page with dev picker for Ada, status=%d", w.Code)
 	}
@@ -511,12 +530,12 @@ func TestAdminBuiltInLoginDevQuickLoginAndLogout(t *testing.T) {
 
 	// Localhost Dev Quick Admin Sign-In works for Ada, rejects non-admin Bob
 	w = httptest.NewRecorder()
-	a.ServeHTTP(w, localAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", map[string]any{"id": "2"}, true))
+	open.ServeHTTP(w, localAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", map[string]any{"id": "2"}, true))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for dev-login of non-admin Bob, got %d", w.Code)
 	}
 	w = httptest.NewRecorder()
-	a.ServeHTTP(w, localAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", map[string]any{"id": "1"}, true))
+	open.ServeHTTP(w, localAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", map[string]any{"id": "1"}, true))
 	if w.Code != http.StatusOK || len(w.Result().Cookies()) == 0 {
 		t.Fatalf("expected 200 + cookie for dev-login of Ada, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -524,7 +543,7 @@ func TestAdminBuiltInLoginDevQuickLoginAndLogout(t *testing.T) {
 	// Dev Quick Admin Sign-In MUST be strictly disabled in production
 	t.Setenv("APP_ENV", "production")
 	w = httptest.NewRecorder()
-	a.ServeHTTP(w, localAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", map[string]any{"id": "1"}, true))
+	open.ServeHTTP(w, localAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", map[string]any{"id": "1"}, true))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for dev-login in production, got %d", w.Code)
 	}
