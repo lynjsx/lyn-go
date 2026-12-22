@@ -18,8 +18,8 @@ Security fixes are made on the latest release line only.
 
 | Version | Supported |
 |---------|-----------|
-| 0.9.x   | Yes       |
-| < 0.9   | No        |
+| 0.10.x  | Yes       |
+| < 0.10  | No        |
 
 ## Scope
 

@@ -35,9 +35,9 @@ printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize",
 ```
 
 ```text
-Content-Length: 322
+Content-Length: 323
 
-{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["\u003c",":","."," "]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":{"change":1,"openClose":true,"save":{"includeText":true}}},"serverInfo":{"name":"lyn-lsp","version":"0.9.0"}}}
+{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["\u003c",":","."," "]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":{"change":1,"openClose":true,"save":{"includeText":true}}},"serverInfo":{"name":"lyn-lsp","version":"0.10.0"}}}
 ```
 
 If you see `"name":"lyn-lsp"`, the server works. The `version` is the Lyn-Go release; `lyn version` prints the same number. The command ends by itself because its input ends.
@@ -102,7 +102,7 @@ Event handlers run in the browser, so Go never compiles them; the server still c
 
 How it works and what it needs:
 
-- Your project's own packages are checked from source, including your unsaved text. The standard library, the `lyn` package and other modules come from Go's build cache through `go list -export`. So the `go` command must be on the editor's PATH and `go.mod` must require `github.com/lynjsx/lyn-go`. Without them the server reports Lyn errors only and writes one line to its log (stderr), for example `lyn lsp: Go check skipped for /home/me/app: ...`.
+- Your project's own packages are checked from source: the open file as you have typed it, the other files as they are saved. The standard library, the `lyn` package and other modules come from Go's build cache through `go list -export`. So the `go` command must be on the editor's PATH and `go.mod` must require `github.com/lynjsx/lyn-go`. Without them the server reports Lyn errors only and writes one line to its log (stderr), for example `lyn lsp: Go check skipped for /home/me/app: ...`.
 - The check runs in the background: Lyn's errors appear at once, Go's about 0.1 to 0.3 seconds after you stop typing (the first check in a project can take longer while Go builds its cache).
 - Errors in code that Lyn generates, and Go errors in other files, are not shown on the page.
 
@@ -283,7 +283,7 @@ Yes. Each message is handled on its own, so an internal error answers that one r
 lyn lsp
 ```
 
-The server communicates over `stdin`/`stdout` with JSON-RPC 2.0 messages and `Content-Length` framing (reporting `serverInfo: { "name": "lyn-lsp", "version": "0.9.0" }`, the Lyn-Go release, which `lyn version` also prints). It exits cleanly on `shutdown` + `exit` (exit code `0`) or EOF; `exit` without `shutdown` exits with code `1`. Unknown requests get a `-32601 Method not found` error; unknown notifications are ignored.
+The server communicates over `stdin`/`stdout` with JSON-RPC 2.0 messages and `Content-Length` framing (reporting `serverInfo: { "name": "lyn-lsp", "version": "0.10.0" }`, the Lyn-Go release, which `lyn version` also prints). It exits cleanly on `shutdown` + `exit` (exit code `0`) or EOF; `exit` without `shutdown` exits with code `1`. Unknown requests get a `-32601 Method not found` error; unknown notifications are ignored.
 
 ### Robustness
 
@@ -306,7 +306,7 @@ Message bodies are capped at `lsp.MaxContentLength` (64 MiB; larger frames are s
 ### Go package API (`src/lsp`)
 
 ```go
-const Version = lyn.Version // the Lyn-Go release, e.g. "0.9.0"
+const Version = lyn.Version // the Lyn-Go release, e.g. "0.10.0"
 var MaxContentLength = 64 << 20
 
 func NewServer(analyzer ...*Analyzer) *Server
