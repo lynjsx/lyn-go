@@ -1,8 +1,9 @@
 name: tests
 
 # Every push to main and every pull request: build, vet and race-test the root module on the oldest Go that
-# go.mod allows (1.24), one in between and the current stable release; the real-database integration module
-# on PostgreSQL and MariaDB; and the example apps through the lyn CLI built from this checkout.
+# go.mod allows (1.24), one in between and the current stable release; the coverage of those tests with a minimum;
+# the real-database integration module on PostgreSQL and MariaDB; and the example apps through the lyn CLI built
+# from this checkout.
 
 on:
   push:
@@ -57,6 +58,24 @@ jobs:
         run: node src/runtime/test/live_tabs.mjs
       - name: Tests
         run: go test -race -count=1 ./...
+
+  # How much of the library the tests reach; under scripts/coverage.sh's minimums the job fails
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache-dependency-path: integration/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Tests with coverage
+        run: scripts/coverage.sh "$RUNNER_TEMP/cover.out"
 
   # src/queue, src/workflow and src/db against real servers (integration/README.md). integration/go.mod
   # needs Go 1.25 or newer. Oracle MySQL 8 hasn't been verified yet, so the MySQL dialect runs on MariaDB

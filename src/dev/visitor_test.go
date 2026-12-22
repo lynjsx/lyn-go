@@ -54,7 +54,7 @@ var localVisitors = map[string]map[string]string{
 	"[::1]":         {"Host": "[::1]:8080"},
 	"app.localhost": {"Host": "app.localhost"},
 	"a local proxy": {"X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": "localhost:8080", "X-Forwarded-Proto": "http"},
-	"another":       {"Forwarded": `for="[::1]:4711";proto=http`, "X-Real-IP": "::ffff:127.0.0.1"},
+	"another":       {"Forwarded": `for="[::1]:4711";proto=http`, "X-Real-IP": "::ffff:127.0.0.1", "X-Client-IP": "[::1]"},
 }
 
 func sendAs(headers map[string]string) func(*http.Request) {
