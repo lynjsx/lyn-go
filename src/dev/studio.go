@@ -142,7 +142,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.isAllowed(r) {
-		http.Error(w, "Lyn Studio is only accessible from localhost", http.StatusForbidden)
+		http.Error(w, "Lyn Studio is only accessible from localhost"+notLocalReason(r), http.StatusForbidden)
 		return
 	}
 
@@ -165,7 +165,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Missing X-Lyn-Studio header"})
 			return
 		}
-		if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		if fetchSite(r) == "cross-site" {
 			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Cross-site request refused"})
 			return
 		}

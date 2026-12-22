@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/lynjsx/lyn-go/internal/localvisitor"
 )
 
 // ProjectConfig mirrors `lyn.json` in a Lyn Go project.
@@ -312,6 +314,10 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	// 3. HMR endpoint
 	if p == "/_lyn/hmr" && a.HMR != nil {
 		kind = "hmr"
+		if !localvisitor.IsDeveloper(r) || localvisitor.FetchSite(r) == "cross-site" {
+			http.Error(sr, "Lyn HMR is only available to the local developer", http.StatusForbidden)
+			return
+		}
 		a.HMR.ServeHTTP(sr, r)
 		return
 	}
@@ -442,6 +448,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	if a.NonceFunc != nil {
 		nonce = a.NonceFunc(r)
 	}
+	session.hideSource = debug && !localvisitor.IsDeveloper(r)
 	renderStart := time.Now()
 	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot && !IsProduction(), debug, nonce)
 	if redirURL != "" {
@@ -460,6 +467,9 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 
 	sr.Header().Set("Content-Type", "text/html; charset=utf-8")
 	sr.Header().Add("Vary", "X-Lyn-Navigate") // middleware may have added Origin
+	if debug {
+		sr.Header().Set("Cache-Control", "no-store") // the developer's page and other visitors' differ (hideSource)
+	}
 	markPersonal(sr.Header(), r, matched && (route.Auth != nil || len(route.Permissions) > 0))
 	if a.devPages() {
 		durMs := float64(time.Since(renderStart).Microseconds()) / 1000.0

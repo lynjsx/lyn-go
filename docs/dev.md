@@ -531,7 +531,7 @@ A component's `id` is its package's import path and its name. `renders` has `{co
 - Fix: stop the other program, or run `lyn serve --port=3000`. If it may be this project's own dev server, `lyn serve --reuse` accepts that.
 
 **The browser doesn't show `.lyng` files, or a breakpoint in a handler never stops.**
-- Cause: the page comes from an app that isn't in dev mode, so it has no source maps: a binary from `lyn build`, or one started without `LYN_HOT=1`.
+- Cause: the page comes from an app that isn't in dev mode, so it has no source maps: a binary from `lyn build`, or one started without `LYN_HOT=1`. Or you opened it at another address than `localhost`, such as this computer's IP address ([why](#tunnels-and-proxies)).
 - Fix: check what runs on the port (see above), and use `lyn serve` or set `LYN_HOT=1`.
 
 **VS Code and the browser's DevTools both stop.**
@@ -554,7 +554,7 @@ A component's `id` is its package's import path and its name. `renders` has `{co
 **Studio does not open from another machine.**
 - Symptom: you open `http://192.168.1.20:8080/_lyn/studio` from a phone or a colleague's laptop and it is refused; error pages show only a generic message.
 - Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL.
-- Fix: use Studio on the machine that runs `lyn serve`. See the [access rules](#studio-access-rules).
+- Fix: use Studio on the machine that runs `lyn serve`, or bring the port to yours with `ssh -L 8080:127.0.0.1:8080 <machine>`. When the answer names a header (`X-Forwarded-For: ...`), the request came through a proxy or tunnel: open Studio at `localhost`, on the port `lyn serve` shows. See the [access rules](#studio-access-rules).
 
 **The SQL Queries tab stays empty.**
 - Symptom: requests show up in the profiler, queries do not.
@@ -602,13 +602,13 @@ Yes. Outside development it returns a disabled Studio that answers 404 and insta
 No. It rebuilds on file changes and runs extra development tools. Use `lyn build` and run the binary it produces.
 
 **Which Lyn version am I running?**
-Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.10.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
+Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.10.1 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
 
 **How do I turn hot reload off?**
 `lyn serve --no-hot` serves the app without watching files.
 
 **How do I debug code that runs in the browser?**
-Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools, find the `.lyng` file under **Sources** and click a line of an event handler to stop there, or put a `debugger` statement in it. In VS Code, use **Lyn: browser only** ([use case 7](#7-debug-in-vs-code)).
+Under `lyn serve` (where `app.Debug` is set), pages ship readable component JavaScript with an inline source map to your `.lyng` lines. Open your browser's DevTools, find the `.lyng` file under **Sources** and click a line of an event handler to stop there, or put a `debugger` statement in it. This works at `localhost` or a name in `LYN_STUDIO_HOSTS`; visitors at [other computers](#tunnels-and-proxies) get code without source maps. In VS Code, use **Lyn: browser only** ([use case 7](#7-debug-in-vs-code)).
 
 **What happens when a page panics in production?**
 The visitor gets a plain 500 (`{"error":"Internal server error"}` or a short HTML message), without details. The server writes the panic and its stack to the log (`lyn: panic serving GET /path: ...`, through Go's `log` package, so on stderr unless you call `log.SetOutput`). Under `lyn serve` the panic page and Studio show the details instead.
@@ -700,9 +700,34 @@ Unlike Studio (which is strictly development-only and loopback-only), `/_lyn/adm
 Every Studio request must pass, in order:
 
 1. **Host allow-list** (DNS-rebinding defence): `localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]` (any port), plus `studio.AllowedHosts` / `LYN_STUDIO_HOSTS` (comma-separated).
-2. **Origin**: if present it must equal the request's own host (`null` is refused).
-3. **Loopback client**: `RemoteAddr` must be loopback. Behind `lyn serve` the dev proxy strips client-supplied `X-Lyn-Dev-Client` / `X-Lyn-Dev-Secret`, sets the real client IP and authenticates it with a per-process secret passed to the app as `LYN_DEV_PROXY_SECRET`. Any non-loopback hop in `X-Forwarded-For` / `X-Real-IP` / `Forwarded` (any same-host proxy) also denies access. `studio.Guard` can replace this check only (explicit opt-out); rules 1, 2 and 4 still apply.
+2. **Origin**: if present it must equal the request's own host (`null` is refused). Of a header sent more than once, here and below, every value has to pass.
+3. **Loopback client**: `RemoteAddr` must be loopback. Behind `lyn serve` the dev proxy strips client-supplied `X-Lyn-Dev-Client` / `X-Lyn-Dev-Secret`, sets the real client IP and authenticates it with a per-process secret passed to the app as `LYN_DEV_PROXY_SECRET`. A header in which a proxy or tunnel names a visitor elsewhere also denies access: see [Tunnels and proxies](#tunnels-and-proxies). `studio.Guard` can replace this check only (explicit opt-out); rules 1, 2 and 4 still apply.
 4. **API calls** (`/_lyn/studio/api/*`, GETs included) need `X-Lyn-Studio: 1` and must not be `Sec-Fetch-Site: cross-site`.
+
+##### Tunnels and proxies
+
+ngrok, cloudflared and reverse proxies on your computer connect to the dev server from `127.0.0.1` for visitors anywhere. Most say who they connect for in a header. Studio, hot reload (`/_lyn/hmr`), source maps, error details, the [Admin Console without a sign-in](admin.md#security-built-in-login--production-mode) and its quick sign-in are for you only. They answer when you connect from this computer and:
+
+- every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded` (`for=`) and names that end in one of these (`X-Original-Forwarded-For`) is this computer's. Anything that isn't exactly one address, such as `unknown`, counts as elsewhere;
+- `X-Forwarded-Host`, if sent, is a local name or the same as `Host`.
+
+Everybody else gets your pages as usual, with the browser code of a production build: it has no source maps, which hold your whole `.lyng` files. Development pages are sent with `Cache-Control: no-store`, so that no cache mixes the two.
+
+This also holds at a name in `LYN_STUDIO_HOSTS`. `lyn serve` passes these headers on to your app. They can only take access away: somebody who connects from elsewhere gets none by sending `X-Forwarded-For: 127.0.0.1`. `auth.SetTrustedProxies` changes nothing here: it says whose `X-Forwarded-For` counts for rate limits, not who the developer is.
+
+**What passes on no address opens these tools to everyone it lets in**, because nothing tells its visitors from you. Never put one of these in front of a development server that others can reach:
+
+- Raw TCP forwards on your computer: `ssh -R`, `ngrok tcp`, `socat` and the like, also when a port forwarded in a router leads to one.
+- A proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`.
+
+A proxy on your own computer needs these lines, with the name you browse to in `LYN_STUDIO_HOSTS` and `LYN_ADMIN_HOSTS` (Apache passes the address on by itself; add `ProxyPreserveHost On`):
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Middleware that writes a header's address into `r.RemoteAddr` hides who connected. Don't use it in development when the app listens on more than `127.0.0.1` without `lyn serve` in front.
 
 Studio responses never carry `Access-Control-*` headers, even if app-wide CORS middleware set them. `lyn serve --host <non-loopback>` logs a warning; remote clients still cannot reach Studio or see compile-error details (they get a generic `503`).
 

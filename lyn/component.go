@@ -84,6 +84,7 @@ type RenderSession struct {
 	usedSet        map[string]bool
 	hasLive        bool
 	hasPermissions bool
+	hideSource     bool // the visitor isn't the developer: no source maps, which hold the .lyng files
 	Page           *PageState
 	ContextStore   *ContextStore
 	Components     *ComponentRegistry

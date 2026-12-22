@@ -18,12 +18,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/localvisitor"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/service"
@@ -235,7 +237,7 @@ func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/_lyn/hmr" || strings.HasSuffix(r.URL.Path, "/_lyn/hmr") { // below the app's base path
 		// HMR reveals changed file names and build timing: local developer only (loopback
 		// peer, loopback/allow-listed Host, same-origin and not cross-site).
-		if !IsLocalDevRequest(r) || strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		if !IsLocalDevRequest(r) || fetchSite(r) == "cross-site" {
 			http.Error(w, "Lyn HMR is only available to the local developer", http.StatusForbidden)
 			return
 		}
@@ -427,24 +429,30 @@ func (ds *DevServer) devProxySecret() string {
 	return ds.proxySecret
 }
 
-// newDevProxy builds the reverse proxy to the child app. Client-supplied attribution headers
-// are always stripped and replaced by the real client IP plus the per-process secret, so the
-// child's loopback checks (Studio, panic page) see the true client, not 127.0.0.1.
+// newDevProxy builds the reverse proxy to the child app. Client-supplied attribution headers are always replaced by
+// the visitor's address plus the per-process secret, so the child's checks (Studio, the Admin Console, the panic page)
+// see the true visitor, not 127.0.0.1.
 func newDevProxy(target *url.URL, secret string) *httputil.ReverseProxy {
-	rp := httputil.NewSingleHostReverseProxy(target)
-	director := rp.Director
-	rp.Director = func(req *http.Request) {
-		director(req)
-		req.Header.Del(HeaderDevClient)
-		req.Header.Del(HeaderDevSecret)
-		host, _, err := net.SplitHostPort(req.RemoteAddr)
-		if err != nil {
-			host = req.RemoteAddr
+	return &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(target)
+		pr.Out.Host = pr.In.Host
+		pr.Out.URL.RawQuery = pr.In.URL.RawQuery // as it was sent, `?a;b` too
+		// What a proxy or tunnel in front says about the visitor is for the app to see. That includes headers the
+		// visitor named in Connection: those are dropped on the way to the next server, and would take the tunnel's
+		// X-Forwarded-For with them.
+		for name, values := range pr.In.Header {
+			if localvisitor.TellsVisitor(name) {
+				pr.Out.Header[name] = slices.Clone(values)
+			}
 		}
-		req.Header.Set(HeaderDevClient, host)
-		req.Header.Set(HeaderDevSecret, secret)
-	}
-	return rp
+		peer, _, err := net.SplitHostPort(pr.In.RemoteAddr)
+		if err != nil {
+			peer = pr.In.RemoteAddr
+		}
+		pr.Out.Header.Set("X-Forwarded-For", strings.Join(append(pr.In.Header.Values("X-Forwarded-For"), peer), ", "))
+		pr.Out.Header.Set(HeaderDevClient, visitor(pr.In))
+		pr.Out.Header.Set(HeaderDevSecret, secret)
+	}}
 }
 
 // cleanStaleDevBinaries removes hot-reload binaries (lyn-dev-app-*) in cacheDir except keep.
