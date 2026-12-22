@@ -199,6 +199,17 @@ type SourceUnit struct {
 	Errors       []*CompileError
 	// LynDotImport is the offset in Original of `import . ".../lyn"`, or -1 (see dot_import.go)
 	LynDotImport int
+	// BrowserNames are the bare names that browser code (event handlers, reactive expressions)
+	// uses as-is: not a local, state, parameter or browser global, so they must be package-level
+	// names, imports or Go builtins. Browser code never reaches the Go compiler, so the language
+	// server checks these against the package's Go scope (src/lsp/gocheck.go).
+	BrowserNames []BrowserName
+}
+
+// BrowserName is one use of a name in browser code, at Offset in Original.
+type BrowserName struct {
+	Name   string
+	Offset int
 }
 
 // ParseUnit parses a `.lyn` file into a SourceUnit with JSX extracted, Go AST parsed,

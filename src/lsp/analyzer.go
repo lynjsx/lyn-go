@@ -626,6 +626,11 @@ func (a *Analyzer) analyze(uri, text string) analyzedDoc {
 // Diagnostics compiles text (in project context when inside a project, or standalone otherwise)
 // and returns LSP 3.17 Diagnostics with 0-based line/character ranges.
 func (a *Analyzer) Diagnostics(uri, text string) []Diagnostic {
+	diags, _ := a.diagnostics(uri, text)
+	return diags
+}
+
+func (a *Analyzer) diagnostics(uri, text string) ([]Diagnostic, analyzedDoc) {
 	doc := a.analyze(uri, text)
 	diags := make([]Diagnostic, 0)
 
@@ -679,7 +684,7 @@ func (a *Analyzer) Diagnostics(uri, text string) []Diagnostic {
 			Message:  msg,
 		})
 	}
-	return diags
+	return diags, doc
 }
 
 // Complete returns context-aware LSP completion items at the 0-based (line, character) cursor.

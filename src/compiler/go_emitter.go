@@ -2,10 +2,12 @@ package compiler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -860,6 +862,9 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 			if err != nil {
 				return "", NewError(e.unit.File, e.unit.Original, a.ExprOffset, "invalid attribute expression: "+err.Error())
 			}
+			if err := e.checkGoExpr(goVal, a.Value, a.ExprOffset); err != nil {
+				return "", err
+			}
 			attrsGo = append(attrsGo, fmt.Sprintf("lyn.Attr{Name: %q, Value: %s}", a.Name, goVal))
 		}
 	}
@@ -973,6 +978,9 @@ func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitSta
 			}
 			if err != nil {
 				return nil, NewError(e.unit.File, e.unit.Original, ch.Offset, "invalid child expression: "+err.Error())
+			}
+			if err := e.checkGoExpr(goExpr, ch.Expr, ch.Offset); err != nil {
+				return nil, err
 			}
 			goExpr = e.unit.markUserNodeBodies(goExpr, ch.Expr, ch.Offset)
 			goExpr = markNodeFuncBodies(goExpr, e.unit.origLine(ch.Offset))
@@ -1186,6 +1194,34 @@ func (e *goFileEmitter) emitGoComponentTag(el *JsxElementNode, st *compEmitState
 	}
 
 	return goCall, nil
+}
+
+// checkGoExpr reports a Go syntax error in a markup expression (`{total +}`) at the expression in
+// the `.lyng` file. Without it the expression is pasted into the generated Go as is, and the error
+// only surfaces when gofmt fails on the whole generated file.
+func (e *goFileEmitter) checkGoExpr(goExpr, srcExpr string, srcOff int) error {
+	_, err := parser.ParseExpr(goExpr)
+	if err == nil {
+		return nil
+	}
+	var el scanner.ErrorList
+	if !errors.As(err, &el) || len(el) == 0 {
+		return nil
+	}
+	orig := e.unit.Original
+	off := srcOff
+	for off < len(orig) && strings.IndexByte(" \t\r\n", orig[off]) >= 0 {
+		off++
+	}
+	if goExpr == strings.TrimSpace(srcExpr) && strings.HasPrefix(orig[off:], goExpr) {
+		// the generated expression is the source: point at the token
+		at := el[0].Pos.Offset
+		if at > len(goExpr) {
+			at = len(goExpr)
+		}
+		off += at
+	}
+	return NewError(e.unit.File, orig, off, "Go syntax error: "+el[0].Msg)
 }
 
 func (e *goFileEmitter) emitComponentPropArg(a *JsxAttributeNode, p ParamInfo, st *compEmitState) (string, error) {

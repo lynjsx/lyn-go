@@ -1426,6 +1426,9 @@ func (c *ClientCompileContext) emitIdent(n *cIdent, isLValue bool) (string, erro
 			return "__p." + name, nil
 		}
 	}
+	if c.Unit != nil && n.Offset >= 0 {
+		c.Unit.BrowserNames = append(c.Unit.BrowserNames, BrowserName{Name: name, Offset: n.Offset})
+	}
 	return name, nil
 }
 
