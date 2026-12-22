@@ -2,8 +2,8 @@ name: tests
 
 # Every push to main and every pull request: build, vet and race-test the root module on the oldest Go that
 # go.mod allows (1.24), one in between and the current stable release; the coverage of those tests with a minimum;
-# the real-database integration module on PostgreSQL and MariaDB; and the example apps through the lyn CLI built
-# from this checkout.
+# the real-database integration module on PostgreSQL and MariaDB; what holds a remote demo on ARM and macOS; and the
+# example apps through the lyn CLI built from this checkout.
 
 on:
   push:
@@ -132,6 +132,30 @@ jobs:
           if grep -q -- '--- SKIP' it.log; then echo '::error::integration tests skipped'; exit 1; fi
           grep -q -- '--- PASS: .*/postgres' it.log
           grep -q -- '--- PASS: .*/mysql' it.log
+
+  # What keeps a remote component's demo from files and connections is the system's own: the filter for ARM processors, and
+  # macOS's sandbox (the other jobs run the one for amd64). Also Studio's locks on the files of both systems
+  sandbox:
+    name: Demo sandbox (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+          cache-dependency-path: integration/go.sum
+      - name: Tests
+        run: |
+          go test -count=1 -v -run 'Demo|Filter|Begin' ./src/dev/... | tee demo.log
+          grep -q -- '--- PASS: TestDemoProcessIsLimited' demo.log
+          grep -q -- '--- PASS: TestStudioRemoteDemoRunsApart' demo.log
+          go test -count=1 ./internal/activity
 
   # The example apps, as reports/hardening-baseline.md verifies them, with the lyn CLI of this checkout
   examples:

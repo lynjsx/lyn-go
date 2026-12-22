@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/ui"
 )
@@ -28,8 +29,9 @@ import (
 // page that shows the demo) in a temporary folder and has other processes translate, build and run it: nothing of it
 // runs in the app or in `lyn serve`. Its code may only use what computes, no files, connections or programs
 // (demo_rules.go). The demo gets none of the app's environment (.env's secrets are in there), its own temporary
-// folder, limits on time, memory and output, and renders its page once, whose HTML Studio keeps. It still runs as the
-// developer's user, and this is not a container: only Studio's own page may ask for a demo (the frame guard), and
+// folder, limits on time, memory and output, and the system keeps it from files, connections and programs, or it isn't
+// run. It renders its page once, whose HTML Studio keeps. It still runs as the developer's user, and this is not a
+// container: only Studio's own page may ask for a demo (the frame guard), and
 // that asks the developer first for a repository that isn't the default one. The page is shown in a sandboxed frame,
 // as an origin of its own.
 
@@ -136,7 +138,7 @@ func (s *Studio) apiUiRemoteDemo(w http.ResponseWriter, r *http.Request) {
 	repo, branch := remoteCoords(q.Get)
 	page, err := s.renderRemoteDemo(r.Context(), repo, branch, file, demo)
 	if err != nil {
-		text(http.StatusInternalServerError, err.Error())
+		text(http.StatusInternalServerError, mask.Secrets(err.Error()))
 		return
 	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -144,6 +146,9 @@ func (s *Studio) apiUiRemoteDemo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Studio) renderRemoteDemo(ctx context.Context, repo, branch, file, demo string) (string, error) {
+	if err := demoSandbox(demoOS, runtime.GOARCH, macSandbox); err != nil {
+		return "", err
+	}
 	comp, err := ui.PreviewRemote(ctx, file, repo, branch)
 	if err != nil {
 		return "", err
@@ -188,18 +193,15 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/lynjsx/lyn-go/lyn"
-
 	"lynstudiodemo/limits"
 )
 
 var runtimeTag = regexp.MustCompile("<script( data-lyn-runtime[^>]*) src=\"([^\"]+)\"></script>")
 
 func main() {
-	app := lyn.FromConfig("lyn.json")
 	get := func(url string) string {
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
+		limits.App.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
 		if rec.Code != 200 {
 			fmt.Fprintf(os.Stderr, "the demo's %s answers %d: %s", url, rec.Code, rec.Body)
 			os.Exit(1)
@@ -215,7 +217,6 @@ func main() {
 	_, _ = limits.Page.WriteString(page)
 }
 `,
-		"limits/limits.go":             demoLimits,
 		"ui/components/component.lyng": withPackage(comp.Source, "components"),
 		"ui/components/demo.lyng":      withPackage(dem.Source, "components"),
 		"ui/pages/index.lyng": `package pages
@@ -227,6 +228,9 @@ func Index() lyn.Node {
 	return (<Demo />)
 }
 `,
+	}
+	if err := addDemoLimits(files); err != nil {
+		return "", err
 	}
 	if sumFile, err := os.ReadFile(filepath.Join(s.moduleRoot(), "go.sum")); err == nil {
 		files["go.sum"] = string(sumFile)

@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,8 +18,9 @@ import (
 
 // What the code of a remote demo may use. Go only lets a program do what the packages it imports can do, so the
 // code is held to a list of packages that compute and nothing else, before it runs for the first time (building
-// Go runs none of it): there is no way in it to a file, a connection, another program or native code. The limits of
-// the process (demoCommand) and, on macOS, the system's sandbox come on top.
+// Go runs none of it): there is no way in it to a file, a connection, another program or native code. The system holds
+// the process as well: on macOS its sandbox (demoCommand), on Linux a filter of the calls that the kernel answers
+// (internal/limits). Where neither is there, a demo isn't run (demoSandbox).
 
 const lynImport = "github.com/lynjsx/lyn-go/lyn"
 
@@ -119,52 +122,78 @@ func checkDemoCode(src []byte) error {
 	return err
 }
 
-// demoLimits is a package of the demo's program. Go initializes packages in the order of their names, so this one
-// is ready before the demo's code runs: what that prints doesn't get into the page, and the program ends when it
-// takes more memory than a page could need. (The time limit is Studio's.)
-var demoLimits = strings.ReplaceAll(`package limits
+// The files of the demo's package limits, which holds it before its code runs.
+//
+//go:embed internal/limits/*.go
+var demoLimits embed.FS
+
+// addDemoLimits puts that package into the demo's app. The package of the demo's code imports it, so Go initializes it
+// first; what the page needs from the disk (lyn.json) is read before Lock.
+func addDemoLimits(files map[string]string) error {
+	entries, err := demoLimits.ReadDir("internal/limits")
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), "_test.go") {
+			b, err := demoLimits.ReadFile("internal/limits/" + e.Name())
+			if err != nil {
+				return err
+			}
+			files["limits/"+e.Name()] = string(b)
+		}
+	}
+	files["limits/app.go"] = `package limits
 
 import (
-	"os"
-	"runtime"
 	"time"
+
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
-// Page is where the page goes.
-var Page = os.Stdout
+// App shows the demo.
+var App *lyn.App
 
 func init() {
-	os.Stdout = os.Stderr
-	go func() {
-		var m runtime.MemStats
-		for ; ; time.Sleep(50 * time.Millisecond) {
-			if runtime.ReadMemStats(&m); m.Sys-m.HeapReleased > MEMORY<<20 {
-				_, _ = os.Stderr.WriteString("it takes more than MEMORY MB of memory\n")
-				os.Exit(1)
-			}
-		}
-	}()
+	Begin()
+	App = lyn.FromConfig("lyn.json")
+	_, _ = time.Now().Zone() // (reads the time zone's file)
+	Lock()
 }
-`, "MEMORY", strconv.Itoa(demoMaxMemory))
+`
+	files["ui/components/limits.go"] = "package components\n\nimport _ \"lynstudiodemo/limits\"\n"
+	return nil
+}
 
-const demoMaxMemory = 512 // MB
-
-// macSandbox is the program that puts another one in macOS's own sandbox.
-const macSandbox = "/usr/bin/sandbox-exec"
-
-// demoCommand is the command that runs the demo's program bin with the system's own limits, as far as the system
-// goos has them: on Unix no file grows (not even a core dump), on macOS also no connection, no other program and no
-// file outside its folder. sandbox is macSandbox.
-func demoCommand(goos, sandbox, dir, bin string) []string {
-	if goos == "windows" {
-		return []string{bin}
+// demoSandbox says why a demo can't be kept from files and connections by the system: then it isn't run. The list of
+// packages (checkDemo) is Lyn's own reading of the code, and one layer isn't enough for somebody else's.
+func demoSandbox(goos, goarch, sandbox string) error {
+	switch {
+	case goos == "darwin" && fileExists(sandbox), goos == "linux" && (goarch == "amd64" || goarch == "arm64"):
+		return nil
+	case goos == "darwin":
+		return errors.New("a demo isn't run without " + sandbox + ", which keeps it from files and connections. Read its code below, or install the component")
 	}
+	return fmt.Errorf("a demo isn't run on %s (%s): Lyn knows no way there to keep it from files and connections. Read its code below, or install the component", goos, goarch)
+}
+
+// Variables for tests.
+var (
+	// macSandbox is the program that puts another one in macOS's own sandbox.
+	macSandbox = "/usr/bin/sandbox-exec"
+	demoOS     = runtime.GOOS
+)
+
+// demoCommand is the command that runs the demo's program bin with the limits of the system goos: no file grows (not even
+// a core dump), on macOS also no connection, no other program and no file outside its folder. (On Linux the program
+// itself gives these up: internal/limits.) sandbox is macSandbox.
+func demoCommand(goos, sandbox, dir, bin string) []string {
 	limits := "ulimit -f 0; ulimit -c 0"
 	if goos == "linux" {
 		limits += "; ulimit -v 8000000" // (address space, which Go takes much more of than memory)
 	}
 	command := []string{"/bin/sh", "-c", limits + `; exec "$@"`, "sh"}
-	if goos == "darwin" && fileExists(sandbox) {
+	if goos == "darwin" {
 		quote := func(path string) string {
 			return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(path) + `"`
 		}
@@ -172,6 +201,8 @@ func demoCommand(goos, sandbox, dir, bin string) []string {
 (allow default)
 (deny network*)
 (deny process-fork)
+(deny signal)
+(allow signal (target self))
 (deny process-exec*)
 (allow process-exec* (literal `+quote(bin)+`))
 (deny file-write*)

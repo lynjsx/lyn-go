@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -173,33 +174,54 @@ func Everything(id int, children lyn.Node) lyn.Node {
 	}
 }
 
-// The command that runs a demo has the system's own limits where the system has them.
+// A demo runs only where the system keeps it from files and connections, and with the limits that the system has.
 func TestDemoCommand(t *testing.T) {
-	if got := demoCommand("windows", macSandbox, `C:\demo`, `C:\demo\bin.exe`); !slices.Equal(got, []string{`C:\demo\bin.exe`}) {
-		t.Errorf("Windows: %q", got)
+	here := os.Args[0] // a program that is there
+	for _, c := range []struct{ goos, goarch, sandbox, refused string }{
+		{"darwin", "arm64", here, ""}, {"darwin", "amd64", here, ""}, {"linux", "amd64", here, ""}, {"linux", "arm64", "/no/such/program", ""},
+		{"darwin", "arm64", "/no/such/program", "isn't run without /no/such/program"},
+		{"linux", "riscv64", here, "isn't run on linux (riscv64)"}, {"windows", "amd64", here, "isn't run on windows (amd64)"},
+		{"freebsd", "amd64", here, "isn't run on freebsd"},
+	} {
+		if err := demoSandbox(c.goos, c.goarch, c.sandbox); (err != nil) != (c.refused != "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+			t.Errorf("%s %s with %s: %v", c.goos, c.goarch, c.sandbox, err)
+		}
 	}
-	linux := demoCommand("linux", os.Args[0], "/tmp/demo", "/tmp/demo/bin")
+	linux := demoCommand("linux", here, "/tmp/demo", "/tmp/demo/bin")
 	if linux[0] != "/bin/sh" || !strings.Contains(linux[2], "ulimit -f 0; ulimit -c 0; ulimit -v ") || !slices.Equal(linux[3:], []string{"sh", "/tmp/demo/bin"}) {
 		t.Errorf("Linux: %q", linux)
 	}
-	mac := demoCommand("darwin", os.Args[0], `/tmp/a "demo"`, "/tmp/demo/bin")
-	if mac[4] != os.Args[0] || !strings.Contains(mac[6], `(subpath "/tmp/a \"demo\"")`) || strings.Contains(mac[2], "ulimit -v") || mac[len(mac)-1] != "/tmp/demo/bin" {
+	mac := demoCommand("darwin", here, `/tmp/a "demo"`, "/tmp/demo/bin")
+	if mac[4] != here || !strings.Contains(mac[6], `(subpath "/tmp/a \"demo\"")`) || strings.Contains(mac[2], "ulimit -v") || mac[len(mac)-1] != "/tmp/demo/bin" {
 		t.Errorf("macOS: %q", mac)
 	}
-	if got := demoCommand("darwin", "/no/such/program", "/tmp/demo", "/tmp/demo/bin"); len(got) != 5 {
-		t.Errorf("a Mac without its sandbox: %q", got)
+}
+
+// A system without a sandbox: nothing is fetched, built or run, and the frame says why.
+func TestDemoWithoutASandbox(t *testing.T) {
+	old := macSandbox
+	oldOS := demoOS
+	t.Cleanup(func() { macSandbox, demoOS = old, oldOS })
+	macSandbox, demoOS = "/no/such/program", "darwin"
+	ui.RemoteFetcher = func(u string) (int, []byte, error) { t.Errorf("fetched %s", u); return 404, nil, nil }
+	t.Cleanup(func() { ui.RemoteFetcher = nil })
+	code, _, w := callStudio(t, contractStudio(t), "GET", "ui/remote/demo?file=a.lyng&demo=b.lyng", "", func(r *http.Request) {
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Del("X-Lyn-Studio")
+	})
+	if code != 500 || !strings.HasPrefix(w.Body.String(), "a demo isn't run without /no/such/program") || w.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Errorf("%d %s %v", code, w.Body.String(), w.Header())
 	}
 }
 
 // What the system stops when the list of packages has let something through: a program that tries all of it.
 func TestDemoProcessIsLimited(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has none of these limits")
+	if err := demoSandbox(runtime.GOOS, runtime.GOARCH, macSandbox); err != nil {
+		t.Skip(err)
 	}
 	if testing.Short() {
 		t.Skip("builds a Go program")
 	}
-	sandboxed := runtime.GOOS == "darwin" && fileExists(macSandbox)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +232,17 @@ func TestDemoProcessIsLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "demo")
-	for name, text := range map[string]string{"go.mod": "module reach\n\ngo 1.24\n", "main.go": demoReaches} {
+	files := map[string]string{}
+	if err := addDemoLimits(files); err != nil {
+		t.Fatal(err)
+	}
+	delete(files, "limits/app.go") // (this program has no page and no lyn)
+	delete(files, "ui/components/limits.go")
+	files["go.mod"], files["main.go"] = "module reach\n\ngo 1.24\n", demoReaches
+	if err := os.Mkdir(filepath.Join(dir, "limits"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -228,17 +260,26 @@ func TestDemoProcessIsLimited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "own file: done") || !strings.Contains(out, "write: failed") || strings.Contains(out, "app_key_from_env") || !strings.Contains(out, "HOME="+dir) {
-		t.Errorf("the demo's process:\n%s", out)
+	want := []string{"write: failed", "empty: failed", "remove: failed", "create: failed", "file: failed", "dial: failed", "program: failed", "signal: failed", "threads: done", "HOME=" + dir}
+	if runtime.GOOS == "linux" { // (every file is closed to it then, its own too)
+		want = append(want, "own file: failed", "listen: failed")
+	} else {
+		want = append(want, "own file: done")
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "written")); len(b) != 0 {
-		t.Errorf("it wrote %d bytes", len(b))
+	for _, line := range want {
+		if !strings.Contains(out, line) {
+			t.Errorf("not %q:\n%s", line, out)
+		}
 	}
-	if sandboxed {
-		for _, want := range []string{"create: failed", "file: failed", "dial: failed", "program: failed"} {
-			if !strings.Contains(out, want) {
-				t.Errorf("not %q in macOS's sandbox:\n%s", want, out)
-			}
+	if strings.Contains(out, "app_key_from_env") {
+		t.Errorf("it has the app's environment:\n%s", out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "main.go")); string(b) != demoReaches {
+		t.Errorf("it changed a file: %d bytes are left", len(b))
+	}
+	for _, name := range []string{"written", "created"} {
+		if fileExists(filepath.Join(dir, name)) {
+			t.Errorf("it made the file %s", name)
 		}
 	}
 }
@@ -251,7 +292,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"sync"
+	"syscall"
+
+	"reach/limits"
 )
 
 func say(what string, err error) {
@@ -263,6 +309,7 @@ func say(what string, err error) {
 }
 
 func main() {
+	limits.Lock()
 	_, err := os.ReadFile("main.go")
 	say("own file", err)
 	_, err = os.Create("created")
@@ -272,7 +319,29 @@ func main() {
 	say("file", err)
 	_, err = net.Dial("tcp", os.Args[2])
 	say("dial", err)
+	_, err = net.Listen("tcp", "127.0.0.1:0")
+	say("listen", err)
+	say("empty", os.Truncate("main.go", 0))
+	say("remove", os.Remove("main.go"))
 	say("program", exec.Command("/bin/ls").Run())
+	if parent, err := os.FindProcess(os.Getppid()); err == nil {
+		say("signal", parent.Signal(syscall.Signal(0))) // (asks whether it may)
+	}
+	// Go's own work goes on: more threads, collecting garbage
+	var all sync.WaitGroup
+	for range 64 {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			runtime.LockOSThread()
+			for range 20 {
+				_ = make([]byte, 1<<20)
+			}
+			runtime.GC()
+		}()
+	}
+	all.Wait()
+	say("threads", nil)
 	fmt.Println(strings.Join(os.Environ(), "\n"))
 }
 `
