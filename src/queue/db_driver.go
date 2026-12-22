@@ -450,11 +450,17 @@ func (d *DatabaseDriver) Fail(ctx context.Context, env Envelope, jobErr error) e
 			"unique_key":   nullIfEmpty(env.UniqueKey),
 			"attempts":     env.Attempts,
 			"max_tries":    env.MaxTries,
-			"error":        jobErr.Error(),
+			"error":        storableText(jobErr.Error()),
 			"failed_at":    time.Now().Unix(),
 		})
 		return err
 	})
+}
+
+// storableText is text every database takes: PostgreSQL refuses NUL, and with MariaDB bytes that aren't UTF-8. An
+// error text that has them (a handler that quotes what it couldn't read) would keep the job from being put away.
+func storableText(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
 // Pending lists stored jobs: waiting, delayed and reserved (running; ReservedBy != "").

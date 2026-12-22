@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
@@ -906,15 +908,20 @@ func (s *Studio) apiDbTables(ctx context.Context) (any, error) {
 	}
 	tables := []map[string]any{}
 	for _, name := range names {
-		var rows any
-		if n, err := countRows(ctx, conn, name); err == nil {
-			rows = n
+		table := map[string]any{"name": name, "rows": nil, "columns": []db.ColumnInfo{}}
+		n, err := countRows(ctx, conn, name)
+		if err == nil {
+			table["rows"] = n
+			var cols []db.ColumnInfo
+			if cols, err = conn.Columns(ctx, name); cols != nil {
+				table["columns"] = cols
+			}
 		}
-		cols, _ := conn.Columns(ctx, name)
-		if cols == nil {
-			cols = []db.ColumnInfo{}
+		if err != nil {
+			// One table that can't be read (no permission, a missing extension) doesn't hide the others
+			table["error"] = err.Error()
 		}
-		tables = append(tables, map[string]any{"name": name, "rows": rows, "columns": cols})
+		tables = append(tables, table)
 	}
 	return map[string]any{"connected": true, "driver": string(conn.Dialect), "tables": tables}, nil
 }
@@ -952,7 +959,7 @@ func readRows(ctx context.Context, conn *db.Connection, table string, limit, off
 }
 
 // shownRows makes database values ones a page can show as they are. JSON has no Infinity or NaN, and JavaScript
-// rounds an integer beyond 2^53: both go as text.
+// rounds an integer beyond 2^53: both go as text. Bytes that aren't text go as text that says so.
 func shownRows(rows []map[string]any) []map[string]any {
 	out := make([]map[string]any, len(rows)) // (never null)
 	for i, row := range rows {
@@ -975,12 +982,29 @@ func shownRows(rows []map[string]any) []map[string]any {
 				if n > jsonx.MaxSafeInteger {
 					v = strconv.FormatUint(n, 10)
 				}
+			case string:
+				if !utf8.ValidString(n) {
+					v = binaryText(n)
+				}
 			}
 			shown[col] = v
 		}
 		out[i] = shown
 	}
 	return out
+}
+
+// binaryText says that a value is binary and shows how it starts.
+func binaryText(b string) string {
+	digits := strconv.Itoa(len(b))
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
+	}
+	text := "binary, " + digits + " bytes: 0x" + hex.EncodeToString([]byte(b[:min(len(b), 32)]))
+	if len(b) > 32 {
+		text += "..."
+	}
+	return text
 }
 
 func (s *Studio) apiDbRows(r *http.Request) (any, error) {

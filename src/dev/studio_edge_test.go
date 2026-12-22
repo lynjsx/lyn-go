@@ -149,7 +149,7 @@ func TestStudioOddTableNames(t *testing.T) {
 				table := tables[i].(map[string]any)
 				cols := table["columns"].([]any)
 				if n == "secret" {
-					if table["rows"] != nil || len(cols) != 0 {
+					if table["rows"] != nil || len(cols) != 0 || table["error"] != "permission denied for table secret" {
 						t.Errorf("secret = %v", table)
 					}
 					continue
@@ -188,7 +188,7 @@ func TestStudioRowsOfEveryKind(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	cols := []string{"null", "binary", "inf", "minusinf", "nan", "big", "smallest", "exact", "text", "bool", "time", "float", "empty", "quo\"te"}
 	row := []driver.Value{nil, []byte{0xff, 0x00, 'a'}, math.Inf(1), math.Inf(-1), math.NaN(), int64(1<<53 + 1), int64(math.MinInt64), int64(1<<53 - 1), "</script>\n\"ünï\" 😀\x00", true, at, 1.5, "", "x"}
-	want := map[string]any{"null": nil, "binary": "\ufffd\x00a", "inf": "Inf", "minusinf": "-Inf", "nan": "NaN", "big": "9007199254740993", "smallest": "-9223372036854775808",
+	want := map[string]any{"null": nil, "binary": "binary, 3 bytes: 0xff0061", "inf": "Inf", "minusinf": "-Inf", "nan": "NaN", "big": "9007199254740993", "smallest": "-9223372036854775808",
 		"exact": 9007199254740991.0, "text": "</script>\n\"ünï\" 😀\x00", "bool": true, "time": "2026-01-02T03:04:05Z", "float": 1.5, "empty": "", "quo\"te": "x"}
 	s := contractStudio(t)
 	s.DB = fnDB(t, "fnsqlite", func(q string, _ []driver.NamedValue) ([]string, [][]driver.Value, error) {
