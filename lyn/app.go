@@ -2,6 +2,7 @@ package lyn
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,24 +47,69 @@ type ProjectConfig struct {
 
 // UnmarshalJSON reads lyn.json's object. "pages" is a folder, or false for none.
 func (c *ProjectConfig) UnmarshalJSON(b []byte) error {
-	type plain ProjectConfig
-	v := struct {
-		*plain
-		Pages any `json:"pages"`
-	}{plain: (*plain)(c)}
-	err := json.Unmarshal(b, &v)
-	switch pages := v.Pages.(type) {
-	case nil:
-	case string:
-		c.Pages = pages
-	case bool:
-		c.NoPages = !pages
-	default:
-		if err == nil {
-			err = &json.UnmarshalTypeError{Value: fmt.Sprintf("%T", pages), Type: reflect.TypeOf(""), Struct: "lyn.json", Field: "pages"}
-		}
+	problems, err := c.read(b)
+	if err == nil && len(problems) > 0 {
+		err = errors.New(strings.Join(problems, "; "))
 	}
 	return err
+}
+
+// read takes every key of lyn.json's object that has a usable value, and says of each other one what is wrong.
+func (c *ProjectConfig) read(b []byte) (problems []string, err error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		var wrongType *json.UnmarshalTypeError
+		if errors.As(err, &wrongType) {
+			return nil, fmt.Errorf("must be a JSON object ({...}), not %s", wrongType.Value)
+		}
+		return nil, err
+	}
+	take := func(key, what string, into any) {
+		raw, ok := keys[key]
+		if !ok { // as encoding/json: another case of the name will do
+			for k, v := range keys {
+				if strings.EqualFold(k, key) {
+					raw = v
+				}
+			}
+		}
+		if len(raw) == 0 || string(raw) == "null" {
+			return
+		}
+		if json.Unmarshal(raw, into) != nil {
+			shown := string(raw)
+			if len(shown) > 60 {
+				shown = strings.ToValidUTF8(shown[:60], "") + "..."
+			}
+			problems = append(problems, fmt.Sprintf("%q must be %s, not %s", key, what, shown))
+		}
+	}
+	take("name", "a string", &c.Name)
+	take("sources", `an object of folders ({"ui": ""}) or a list of them (["ui"])`, &c.Sources)
+	var noPages *bool
+	if json.Unmarshal(keys["pages"], &noPages) == nil && noPages != nil {
+		c.NoPages = !*noPages
+	} else {
+		take("pages", "a folder, or false", &c.Pages)
+	}
+	take("components", "a folder", &c.Components)
+	take("public", "a folder", &c.PublicDir)
+	take("cache", "a folder", &c.Cache)
+	take("navigation", `"spa" or "mpa"`, &c.Navigation)
+	if n := c.Navigation; n != "" && n != "spa" && !c.IsMPA() {
+		problems = append(problems, fmt.Sprintf(`"navigation" must be "spa" or "mpa", not %q`, n))
+		c.Navigation = ""
+	}
+	take("bootstrap", "a file", &c.Bootstrap)
+	take("database", "a file", &c.Database)
+	take("migrations", "a folder", &c.Migrations)
+	take("port", "a whole number", &c.Port)
+	if c.Port < 0 || c.Port > 65535 {
+		problems = append(problems, fmt.Sprintf(`"port" must be between 1 and 65535, not %d`, c.Port))
+		c.Port = 0
+	}
+	take("basePath", "a path", &c.BasePath)
+	return problems, nil
 }
 
 // SourceDirs is lyn.json's "sources": the folders whose .lyng files belong to the project. Go takes each file's
@@ -91,8 +137,8 @@ func (s *SourceDirs) UnmarshalJSON(b []byte) error {
 }
 
 // ReadProjectConfig reads the lyn.json at path. A missing file gives the zero ProjectConfig and no error.
-// Old spellings still work and print one notice each per process naming the new one. A key with a value of the
-// wrong type ("port": "x") is an error, and the config returned with it has the other keys.
+// Old spellings still work and print one notice each per process naming the new one. The error names every key with
+// a value it can't use ("port": "x"), and the config returned with it has the other keys.
 func ReadProjectConfig(path string) (ProjectConfig, error) {
 	var cfg ProjectConfig
 	data, err := os.ReadFile(path)
@@ -102,12 +148,13 @@ func ReadProjectConfig(path string) (ProjectConfig, error) {
 		}
 		return cfg, err
 	}
-	if err = json.Unmarshal(data, &cfg); err != nil {
-		var wrongType *json.UnmarshalTypeError
-		if !errors.As(err, &wrongType) {
-			return ProjectConfig{}, fmt.Errorf("%s: %w", path, err)
-		}
-		err = fmt.Errorf("%s: %w", path, err)
+	// (an editor on Windows may have put a byte order mark in front)
+	problems, err := cfg.read(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if err != nil {
+		return ProjectConfig{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(problems) > 0 {
+		err = fmt.Errorf("%s: %s", path, strings.Join(problems, "; "))
 	}
 	if cfg.Navigation == "ssr" {
 		// "ssr" was Lyn-Go's name for what every Lyn port now calls "mpa"

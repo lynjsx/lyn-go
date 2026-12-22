@@ -565,7 +565,7 @@ func TestRunMakeCommands(t *testing.T) {
 	if code := Run([]string{"make", "Cards/Hero", dir}, &out, &errBuf); code != 0 {
 		t.Fatalf("make static failed: %d %s", code, errBuf.String())
 	}
-	heroBytes, err := os.ReadFile(filepath.Join(dir, "ui", "components", "Cards", "hero.lyng"))
+	heroBytes, err := os.ReadFile(filepath.Join(dir, "ui", "components", "cards", "hero.lyng"))
 	if err != nil || !strings.Contains(string(heroBytes), "package cards") {
 		t.Fatalf("unexpected static component: err=%v content=%s", err, string(heroBytes))
 	}

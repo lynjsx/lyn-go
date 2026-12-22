@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/config"
 )
 
 // lyn new writes the layout every Lyn port shares (docs/project-structure.md), in every preset.
@@ -129,6 +130,109 @@ func TestScaffoldUsesConfiguredFolders(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "lyn.json"), []byte(`{"migrations":"../elsewhere"}`), 0o644)
 	if _, err := ScaffoldMigration(dir, "x"); err == nil {
 		t.Fatal("a migrations folder outside the project must be refused")
+	}
+}
+
+// The folders of a component's name: lowercase on every disk, with that package, and the ones the project has.
+func TestScaffoldComponentFolders(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name, want, pkg string) {
+		t.Helper()
+		p, err := ScaffoldComponent(dir, name, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if filepath.ToSlash(rel) != want {
+			t.Errorf("lyn make %s wrote %s, want %s", name, rel, want)
+		}
+		// The name as the disk has it, also where the disk doesn't tell cases apart
+		for parent, rest := dir, want; rest != ""; {
+			var first string
+			first, rest, _ = strings.Cut(rest, "/")
+			if !dirNamed(parent, first) {
+				t.Errorf("lyn make %s: %s has no %q", name, parent, first)
+			}
+			parent = filepath.Join(parent, first)
+		}
+		if b, _ := os.ReadFile(p); !strings.HasPrefix(string(b), "package "+pkg+"\n") {
+			t.Errorf("lyn make %s: want package %s: %.40s", name, pkg, b)
+		}
+	}
+	at("Badge", "ui/components/badge.lyng", "components")
+	at("Components/Card", "ui/components/card.lyng", "components")
+	at("ui/components/Table", "ui/components/table.lyng", "components")
+	at("Forms/Input", "ui/components/forms/input.lyng", "forms")
+	at("components/Forms/Select", "ui/components/forms/select.lyng", "forms")
+	at("forms/Inner/Deep", "ui/components/forms/inner/deep.lyng", "inner")
+	at("pages/About", "ui/pages/about.lyng", "pages")
+	at("Pages/Blog/Index", "ui/pages/blog/index.lyng", "blog")
+	// A project that keeps folders of its own next to components, or in another case, keeps using them
+	if err := os.MkdirAll(filepath.Join(dir, "ui", "billing"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "ui", "components", "Charts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	at("billing/Invoice", "ui/billing/invoice.lyng", "billing")
+	at("Charts/Bar", "ui/components/Charts/bar.lyng", "charts")
+	if _, err := ScaffoldComponent(dir, "Type/Thing", false); err == nil || !strings.Contains(err.Error(), "word of Go") {
+		t.Errorf("package type: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "lyn.json"), []byte(`{"pages": "web/screens", "components": "web/parts"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	at("Screens/Home", "web/screens/home.lyng", "screens")
+	at("Parts/Hero", "web/parts/hero.lyng", "parts")
+	at("Nested/Hero", "web/parts/nested/hero.lyng", "nested")
+}
+
+// A folder name goes into Go, JSON and .env: whatever is in it, the app compiles and has that name.
+func TestScaffoldOddFolderNames(t *testing.T) {
+	for folder, title := range map[string]string{
+		`it's "my" shop`:       `It's "my" Shop`,
+		`back\slash`:           `Back\slash`,
+		"caf\u00e9 \U0001f375": "Caf\u00e9 \U0001f375",
+		"\u65e5\u672c":         "\u65e5\u672c",
+		"<script><b>":          "<script><b>",
+		"a$HOME #b `c` %s":     "A$HOME #b `c` %s",
+		"two\nlines":           "Two\nlines",
+	} {
+		dir := filepath.Join(t.TempDir(), folder)
+		if err := ScaffoldApp(dir, "default"); err != nil {
+			t.Errorf("%q: %v", folder, err)
+			continue
+		}
+		cfg, err := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json"))
+		if err != nil || cfg.Name != title {
+			t.Errorf("%q: lyn.json's name = %q, %v", folder, cfg.Name, err)
+		}
+		env, _ := os.ReadFile(filepath.Join(dir, ".env"))
+		if got := config.ParseEnv(string(env))["APP_NAME"]; got != title {
+			t.Errorf("%q: .env's APP_NAME = %q, want %q", folder, got, title)
+		}
+		var out, errOut bytes.Buffer
+		if code := Run([]string{"check", dir}, &out, &errOut); code != 0 {
+			t.Errorf("%q: the app has mistakes: %s%s", folder, out.String(), errOut.String())
+		}
+	}
+
+	// Built for real, by a lyn whose source is in a folder with a space
+	src := filepath.Join(t.TempDir(), "lyn go")
+	if err := os.Symlink(lynSourceDir(), src); err != nil {
+		t.Skip(err)
+	}
+	orig := lynSourceDir
+	lynSourceDir = func() string { return src }
+	t.Cleanup(func() { lynSourceDir = orig })
+	dir := filepath.Join(t.TempDir(), "caf\u00e9 \"1\" \\ $HOME")
+	if err := ScaffoldApp(dir, "saas"); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Run([]string{"build", dir, "--out", filepath.Join(t.TempDir(), "app")}, &out, &errOut); code != 0 {
+		t.Errorf("lyn build: %s%s", out.String(), errOut.String())
 	}
 }
 

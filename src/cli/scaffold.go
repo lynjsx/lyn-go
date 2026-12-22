@@ -213,8 +213,8 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 	return os.Chmod(filepath.Join(abs, "dev"), 0o755)
 }
 
-// projectFolder is lyn.json's components or migrations folder of the project in dir, relative to dir (the
-// standard ui/components and database/migrations when lyn.json doesn't say).
+// projectFolder is lyn.json's components, pages or migrations folder of the project in dir, relative to dir (the
+// standard ui/components, ui/pages and database/migrations when lyn.json doesn't say).
 func projectFolder(dir, key string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -223,13 +223,49 @@ func projectFolder(dir, key string) string {
 	cfg, _ := lyn.ReadProjectConfig(filepath.Join(abs, "lyn.json"))
 	app := &lyn.App{BaseDir: abs, Config: cfg}
 	folder := app.MigrationsDir()
-	if key == "components" {
+	switch key {
+	case "components":
 		folder = app.ComponentsDir()
+	case "pages":
+		folder = filepath.Join(abs, "ui", "pages")
+		if filepath.IsAbs(cfg.Pages) {
+			folder = cfg.Pages
+		} else if cfg.Pages != "" {
+			folder = filepath.Join(abs, filepath.FromSlash(cfg.Pages))
+		}
 	}
 	if rel, err := filepath.Rel(abs, folder); err == nil {
 		return rel
 	}
 	return folder
+}
+
+// componentFolder is the project folder that a component name's folders start from, and those left under it.
+func componentFolder(projectDir string, folders []string) (root string, rest []string) {
+	root = projectFolder(projectDir, "components")
+	for _, dir := range []string{root, projectFolder(projectDir, "pages")} {
+		own := strings.Split(filepath.ToSlash(dir), "/")
+		for n := min(len(folders), len(own)); n > 0; n-- {
+			if strings.EqualFold(strings.Join(folders[:n], "/"), strings.Join(own[len(own)-n:], "/")) {
+				return dir, folders[n:]
+			}
+		}
+	}
+	if len(folders) > 0 && dirNamed(filepath.Join(projectDir, "ui"), folders[0]) {
+		return "ui", folders
+	}
+	return root, folders
+}
+
+// dirNamed reports whether dir has a folder spelled exactly name (a disk may take another case for the same).
+func dirNamed(dir, name string) bool {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.Name() == name {
+			return true
+		}
+	}
+	return false
 }
 
 func validPreset(p string) bool {
@@ -241,8 +277,10 @@ func validPreset(p string) bool {
 }
 
 // ScaffoldComponent generates a new `.lyng` component file in lyn.json's "components" folder (default
-// ui/components). namePath is `Name` or
-// `Folder/Name` (nested folders allowed); every segment must be a Go identifier.
+// ui/components). namePath is `Name` or `Folder/Name` (nested folders allowed); every segment must be a Go
+// identifier. `components/Name` and `pages/Name` mean lyn.json's folders themselves (also as ui/pages/Name), and a
+// folder that ui/ has already is used where it is; any other goes under the components folder. New folders are
+// lowercase, as the package they hold.
 func ScaffoldComponent(projectDir, namePath string, island bool, opts ...ScaffoldOptions) (string, error) {
 	parts := strings.Split(strings.Trim(filepath.ToSlash(namePath), "/"), "/")
 	for _, p := range parts {
@@ -251,12 +289,17 @@ func ScaffoldComponent(projectDir, namePath string, island bool, opts ...Scaffol
 		}
 	}
 	compName := parts[len(parts)-1]
+	compRoot, folders := componentFolder(projectDir, parts[:len(parts)-1])
 	subDir := ""
-	compRoot := projectFolder(projectDir, "components")
-	pkg := strings.ToLower(filepath.Base(compRoot))
-	if len(parts) > 1 {
-		subDir = filepath.Join(parts[:len(parts)-1]...)
-		pkg = strings.ToLower(parts[len(parts)-2])
+	for _, f := range folders {
+		if !dirNamed(filepath.Join(projectDir, compRoot, subDir), f) {
+			f = strings.ToLower(f)
+		}
+		subDir = filepath.Join(subDir, f)
+	}
+	pkg := strings.ToLower(filepath.Base(filepath.Join(compRoot, subDir)))
+	if token.IsKeyword(pkg) {
+		return "", fmt.Errorf("a package can't be called %s, which is a word of Go: choose another folder name", pkg)
 	}
 	fileName := strings.ToLower(compName) + ".lyng"
 	outDir, err := confinedPath(projectDir, compRoot, subDir)

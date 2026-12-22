@@ -39,9 +39,13 @@ func newAppKey() string {
 	return hex.EncodeToString(b)
 }
 
+// jsonString is s as a JSON string, which is a Go string literal too.
 func jsonString(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false) // "Tea & Co" stays readable, and .env knows no \u escapes
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // appFiles returns every file of a new app for preset, by path relative to the app's folder.
@@ -183,7 +187,7 @@ func SaveName(name string) string {
 }
 
 func Index() lyn.Node {
-	lyn.PageTitle("Home — ` + name + `")
+	lyn.PageTitle(` + jsonString("Home — "+name) + `)
 	name := lyn.State("")
 	status := lyn.State("")
 

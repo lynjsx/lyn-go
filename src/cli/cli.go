@@ -565,7 +565,8 @@ func parseServeOptions(rest []string) dev.ServeOptions {
 		if info, err := os.Stat(dir); err == nil && !info.IsDir() {
 			dir = filepath.Dir(dir)
 		}
-		if cfg, err := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json")); err == nil && cfg.Port > 0 {
+		// (another key with a wrong value doesn't take the port away; the app itself reports it)
+		if cfg, _ := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json")); cfg.Port > 0 {
 			opts.Port = cfg.Port
 		}
 	}

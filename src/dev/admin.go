@@ -1448,6 +1448,10 @@ func (a *Admin) apiRbacInspect(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if !info.Known {
+		writeAdminJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": fmt.Sprintf("No account has the id %q", uid)})
+		return
+	}
 	// Only what the users list shows: the row may hold more than its password that is nobody's business here
 	// (two-factor secrets, reset tokens)
 	user := map[string]any{}

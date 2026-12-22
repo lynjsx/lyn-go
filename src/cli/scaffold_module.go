@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/lynjsx/lyn-go/lyn"
@@ -67,7 +68,11 @@ func lynGoRequirement() (lines string, ok bool) {
 		return "require " + lynGoModule + " " + v + "\n", true
 	}
 	if dir := lynSourceDir(); dir != "" {
-		return "require " + lynGoModule + " v0.0.0\n\nreplace " + lynGoModule + " => " + filepath.ToSlash(dir) + "\n", true
+		path := filepath.ToSlash(dir)
+		if strings.ContainsAny(path, " \"'`,()[]{}") || strings.Contains(path, "//") {
+			path = strconv.Quote(path) // go.mod's own rule
+		}
+		return "require " + lynGoModule + " v0.0.0\n\nreplace " + lynGoModule + " => " + path + "\n", true
 	}
 	if rePseudoVersion.MatchString(v) {
 		return "require " + lynGoModule + " " + v + "\n", true

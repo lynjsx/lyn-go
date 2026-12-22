@@ -107,6 +107,9 @@ type UserInspection struct {
 	Groups      []GroupSummary  `json:"groups"`
 	Roles       []EffectiveRole `json:"roles"`
 	Permissions []string        `json:"permissions"`
+	// Known reports whether there is such an account, or roles or groups were given to its id (an app whose
+	// accounts live elsewhere has nothing to look one up in).
+	Known bool `json:"-"`
 }
 
 type memRole struct {
@@ -1706,6 +1709,7 @@ func (pm *PermissionManager) InspectUser(ctx context.Context, userID string) (*U
 			}
 		}
 	}
+	known := user != nil
 	if user == nil {
 		user = &User{ID: uid}
 	}
@@ -1801,6 +1805,7 @@ func (pm *PermissionManager) InspectUser(ctx context.Context, userID string) (*U
 		Groups:      memberGroups,
 		Roles:       effRoles,
 		Permissions: effPerms,
+		Known:       known || len(memberGroups) > 0 || len(effRoles) > 0,
 	}, nil
 }
 
