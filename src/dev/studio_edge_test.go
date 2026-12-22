@@ -291,16 +291,13 @@ func TestStudioWithABrokenDatabase(t *testing.T) {
 		return nil, nil, errors.New(`FATAL: password authentication failed for user "shop"`)
 	})
 	for _, c := range [][3]string{
-		{"GET", "db/tables"}, {"GET", "migrations"}, {"POST", "migrations/run"}, {"POST", "migrations/rollback"},
+		{"GET", "db/tables"}, {"GET", "db/rows?table=t"}, {"GET", "migrations"}, {"POST", "migrations/run"}, {"POST", "migrations/rollback"},
 		{"POST", "db/query", `{"sql":"SELECT 1"}`}, {"POST", "db/query", `{"sql":"DELETE FROM t","allowWrite":true}`},
 	} {
 		code, m, w := callStudio(t, s, c[0], c[1], c[2], nil)
 		if msg, _ := m["error"].(string); code < 400 || !strings.Contains(msg, "password authentication failed") {
 			t.Errorf("%s = %d %s", c[1], code, w.Body.String())
 		}
-	}
-	if code, m, _ := callStudio(t, s, "GET", "db/rows?table=t", "", nil); code != 404 {
-		t.Errorf("db/rows = %d %v", code, m)
 	}
 	if code, m, _ := callStudio(t, s, "GET", "overview", "", nil); code != 200 || m["dbConnected"] != true || m["tablesCount"] != 0.0 || m["dbDriver"] != "postgres" {
 		t.Errorf("overview = %d %v %v %v", code, m["dbConnected"], m["tablesCount"], m["dbDriver"])
@@ -400,7 +397,7 @@ func TestStudioBodiesOfTheWrongKind(t *testing.T) {
 		`{"table":7}`, `{"table":"nope"}`, `{"model":["Task"]}`, `{"model":"Task","fields":[{"name":"a"}]}`, `{"model":"</script>"}`, `{"model":"Tâche 😀"}`,
 		`{"file":"a.lyng","commit":7}`, `{"file":"a.lyng","commit":"main"}`, `{"channel":7}`, `{"channel":""}`,
 	}
-	actions := []string{"impersonation/start", "env/reveal", "db/query", "queue/retry", "queue/forget", "cache/forget", "ui/add", "ui/crud", "ui/export", "ui/install", "ui/remote/install", "live/notify", "queues/retry"}
+	actions := []string{"impersonation/start", "env/reveal", "db/query", "queue/retry", "queue/forget", "cache/forget", "ui/add", "ui/crud", "ui/export", "ui/install", "ui/remote/install", "live/send", "schedules/run", "queues/retry"}
 	ui.RemoteFetcher = func(u string) (int, []byte, error) { t.Errorf("GitHub was asked for %s", u); return 404, nil, nil }
 	ui.ResetRemote()
 	t.Cleanup(func() { ui.RemoteFetcher = nil; ui.ResetRemote() })

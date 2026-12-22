@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"runtime"
+	"slices"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/ui"
@@ -21,10 +22,19 @@ var StudioFeatures = []string{
 	"routes.pages", "routes.endpoints", "routes.rpc", "routes.services", "routes.playground",
 	"graph",
 	"auth.impersonation", "auth.matrix", "auth.global", "auth.builtin",
-	"db.tables", "db.sql", "db.migrations", "db.queue",
+	"db.tables", "db.sql", "db.migrations", "db.queue", "db.connections",
+	"activity.live", "activity.schedules", "activity.mail", "activity.workflows", "activity.traces",
 	"ui.catalog", "ui.remote", "ui.crud", "ui.export", "ui.install",
 	"profiler",
-	"diagnostics",
+	"diagnostics", "diagnostics.files",
+}
+
+// studioFeatures is StudioFeatures without what isn't there in production: no mail is kept then.
+func studioFeatures() []string {
+	if !lyn.IsProduction() {
+		return StudioFeatures
+	}
+	return slices.DeleteFunc(slices.Clone(StudioFeatures), func(f string) bool { return f == "activity.mail" })
 }
 
 // AdminFeatures lists every Admin Console feature; the page hides the tabs of the ones a port leaves out.
@@ -56,6 +66,13 @@ func studioText() map[string]string {
 		"dbNotConnected":     `No database connected. Call <code>db.Connect("sqlite", "database/app.sqlite")</code> in app/boot.go, or set <code>"database"</code> in lyn.json and link a SQLite driver.`,
 		"queueEmpty":         "No active or delayed jobs in queue. Dispatch jobs with <code>queue.Dispatch(ctx, MyJob{...})</code>.",
 		"queueProgressEmpty": "No tracked progress yet. Call <code>queue.ReportProgress(ctx, pct, msg)</code> inside a job handler.",
+		"liveEmpty":          `No channels. Pages may follow one after <code>live.Channel("orders", func(r *http.Request, _ map[string]string) bool { return auth.Default.User(r) != nil })</code> in app/boot.go.`,
+		"liveEventsEmpty":    `No events yet. The app sends one with <code>live.Publish(ctx, "orders", map[string]any{"id": 1})</code>.`,
+		"schedulesEmpty":     `No scheduled tasks. Add one with <code>schedule.Default.Call("clean-up", func(ctx context.Context) error { return cleanUp(ctx) }).DailyAt("03:00")</code> in app/boot.go.`,
+		"schedulesNote":      "Due tasks run while <code>lyn schedule:work</code> runs, when cron calls <code>lyn schedule:run</code> every minute, or in the server itself after <code>go schedule.Default.Start(ctx)</code>. Run now runs a task in a process of its own: <code>WithoutOverlapping()</code> keeps it from running next to one of the scheduler's only with a lock that both reach, <code>OnOneServer(locker)</code>.",
+		"mailEmpty":          "No mail yet. Mail sent with <code>mail.New().AddTo(...).Send(ctx)</code> shows here; queued mail does once <code>lyn queue:work</code> has sent it.",
+		"workflowsEmpty":     `No workflow runs yet. Start one with <code>workflow.Default.Start(ctx, "onboarding", input)</code>.`,
+		"tracesEmpty":        `No traces yet. Turn tracing on with <code>trace.Configure("shop", nil)</code> and <code>app.Use(trace.Middleware())</code>.`,
 		"crudAuthLabel":      "Protect with <code>//lyn:auth</code>",
 		"bundlePlaceholder":  `{"schema":"lyn-ui/v1","name":"MyCard","source":"package components ..."}`,
 	}

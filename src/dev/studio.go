@@ -2,6 +2,7 @@ package dev
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -10,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +26,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lynjsx/lyn-go/internal/activity"
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/broadcast"
@@ -65,6 +70,8 @@ type Studio struct {
 	// changeMu lets one action that changes the project's files or its database schema run at a time: a second
 	// click must find what the first one did, not race it.
 	changeMu sync.Mutex
+
+	runningNow sync.Map // the ids of the tasks whose Run now goes on
 }
 
 var defaultDB = db.Default
@@ -103,6 +110,7 @@ func NewStudio(rootDir string, app *lyn.App) *Studio {
 		s.disabled = true
 		return s
 	}
+	activity.KeepIn(s.cacheDir())
 	prof.UserOf = s.requestUser
 	prof.PathParams = func(path string) map[string]string {
 		if s.App == nil || s.App.Routes == nil {
@@ -173,8 +181,8 @@ var studioActions = map[string]studioGuard{
 	"overview": guardRead, "routes": guardRead, "graph": guardRead, "services": guardRead,
 	"middlewares": guardRead, "impersonation": guardRead,
 	"impersonation/start": guardMutation, "impersonation/stop": guardMutation,
-	"env/reveal": guardMutation,
-	"db/tables":  guardRead, "db/rows": guardRead, "db/query": guardMutation,
+	"env/reveal":     guardMutation,
+	"db/connections": guardRead, "db/tables": guardRead, "db/rows": guardRead, "db/query": guardMutation,
 	"migrations": guardRead, "migrations/run": guardMutation, "migrations/rollback": guardMutation,
 	"queue": guardRead, "queue/work": guardMutation, "queue/retry": guardMutation, "queue/forget": guardMutation,
 	"cache": guardRead, "cache/forget": guardMutation, "cache/flush": guardMutation,
@@ -183,8 +191,12 @@ var studioActions = map[string]studioGuard{
 	"ui/remote/demo": guardFrame, "ui/remote/install": guardMutation,
 	"ui/add": guardMutation, "ui/crud": guardMutation, "ui/export": guardMutation, "ui/install": guardMutation,
 	"diagnostics": guardRead,
+	"live":        guardRead, "live/send": guardMutation,
+	"schedules": guardRead, "schedules/run": guardMutation,
+	"mail": guardRead, "mail/message": guardRead, "mail/clear": guardMutation,
+	"workflows": guardRead, "workflows/run": guardRead,
+	"traces": guardRead, "traces/trace": guardRead, "traces/clear": guardMutation,
 	// lyn-go's own, which the shared page doesn't use
-	"traces": guardRead, "traces/clear": guardMutation, "live": guardRead, "live/notify": guardMutation,
 	"runtime": guardRead, "queues": guardRead, "queues/retry": guardMutation,
 }
 
@@ -232,6 +244,8 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.activityStore().Renew() // somebody uses Studio here: mails and runs are kept for another 24 hours
+	r = r.WithContext(trace.Quiet(r.Context(), true))
 	p := r.URL.Path
 	if p == "/_lyn/studio" || p == "/_lyn/studio/" {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -249,7 +263,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	guard, known := studioActions[action]
-	if !known {
+	if !known || strings.HasPrefix(action, "mail") && lyn.IsProduction() { // (no mail is kept there: activity.mail isn't listed)
 		writeStudioJSON(w, http.StatusNotFound, map[string]any{"error": "Unknown studio endpoint"})
 		return
 	}
@@ -280,7 +294,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		if rec := recover(); rec != nil {
-			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprint(rec)})
+			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": mask.Message(fmt.Sprint(rec))})
 		}
 	}()
 	s.handleAPI(w, r, action)
@@ -338,18 +352,20 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, action string
 		out, err = s.apiImpersonateStop(w, r)
 	case "env/reveal":
 		out, err = s.apiEnvReveal(r)
+	case "db/connections":
+		out = s.apiDbConnections()
 	case "db/tables":
-		out, err = s.apiDbTables(ctx)
+		out, err = s.apiDbTables(r)
 	case "db/rows":
 		out, err = s.apiDbRows(r)
 	case "db/query":
 		out, err = s.apiDbQuery(r)
 	case "migrations":
-		out, err = s.apiMigrations(ctx)
+		out, err = s.apiMigrations(r)
 	case "migrations/run":
-		out, err = s.apiMigrationsChange(ctx, false)
+		out, err = s.apiMigrationsChange(r, false)
 	case "migrations/rollback":
-		out, err = s.apiMigrationsChange(ctx, true)
+		out, err = s.apiMigrationsChange(r, true)
 	case "queue":
 		out, err = s.apiQueue(ctx)
 	case "queue/work":
@@ -390,26 +406,34 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, action string
 		out, err = s.apiUiInstall(r)
 	case "diagnostics":
 		out = s.apiDiagnostics()
+	case "live":
+		out = s.apiLive(ctx)
+	case "live/send":
+		out, err = s.apiLiveSend(r)
+	case "schedules":
+		out = s.apiSchedules()
+	case "schedules/run":
+		out, err = s.apiSchedulesRun(r)
+	case "mail":
+		out = s.apiMail()
+	case "mail/message":
+		out, err = s.apiMailMessage(r)
+	case "mail/clear":
+		s.activityStore().ClearMails()
+		out = map[string]any{"ok": true}
+	case "workflows":
+		out, err = s.apiWorkflows(ctx)
+	case "workflows/run":
+		out, err = s.apiWorkflowsRun(r)
 	case "traces":
-		out = map[string]any{"spans": trace.RecentSpans()}
+		out = s.apiTraces()
+	case "traces/trace":
+		out, err = s.apiTrace(r)
 	case "traces/clear":
 		trace.ClearRecent()
 		out = map[string]any{"ok": true}
-	case "live":
-		out = live.Default.Stats()
-	case "live/notify":
-		out, err = s.apiLiveNotify(r)
 	case "queues":
-		// the queue with lyn-go's workflows and schedules
-		ctx := r.Context()
-		pending, _ := queue.Default.Driver().Pending(ctx)
-		failed, _ := queue.Default.Driver().Failed(ctx)
-		wfRuns, _ := workflow.Default.Store.ListRuns(ctx)
-		tasks := schedule.Default.Tasks()
-		out = map[string]any{
-			"stats": queue.Default.Stats(ctx), "progress": queue.Default.AllProgress(), "pending": pending,
-			"failed": failed, "schedules": tasks, "scheduled": tasks, "workflows": wfRuns,
-		}
+		out = s.apiQueues(ctx)
 	case "queues/retry":
 		var req struct {
 			ID string `json:"id"`
@@ -431,9 +455,9 @@ func (s *Studio) handleAPI(w http.ResponseWriter, r *http.Request, action string
 	if err != nil {
 		var se *studioError
 		if errors.As(err, &se) {
-			writeStudioJSON(w, se.status, map[string]any{"error": se.msg})
+			writeStudioJSON(w, se.status, map[string]any{"error": mask.Secrets(se.msg)})
 		} else {
-			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			writeStudioJSON(w, http.StatusInternalServerError, map[string]any{"error": mask.Message(err.Error())})
 		}
 		return
 	}
@@ -604,7 +628,7 @@ func (s *Studio) apiOverview(ctx context.Context) map[string]any {
 		"refreshMs":                  refreshMs,
 		"env":                        config.PartlyMaskedEnv(),
 		"framework":                  portFramework(),
-		"features":                   StudioFeatures,
+		"features":                   studioFeatures(),
 		"text":                       studioText(),
 		"live":                       live.Default.Stats(), // lyn-go's own
 	}
@@ -921,25 +945,6 @@ func (s *Studio) apiEnvReveal(r *http.Request) (any, error) {
 	return map[string]any{"key": req.Key, "value": v}, nil
 }
 
-func (s *Studio) apiLiveNotify(r *http.Request) (any, error) {
-	var req struct {
-		Channel string `json:"channel"`
-		Payload any    `json:"payload"`
-	}
-	if err := readJSON(r, &req, 1<<20); err != nil {
-		return nil, err
-	}
-	ch := strings.TrimSpace(req.Channel)
-	if ch == "" {
-		return nil, errStatus(http.StatusBadRequest, "Channel required")
-	}
-	cursor, err := live.Default.Publish(r.Context(), ch, req.Payload)
-	if err != nil {
-		return nil, errStatus(http.StatusBadRequest, err.Error())
-	}
-	return map[string]any{"ok": true, "channel": ch, "cursor": cursor}, nil
-}
-
 func (s *Studio) activeDB() *db.Connection {
 	if s.DB != nil {
 		return s.DB
@@ -949,8 +954,12 @@ func (s *Studio) activeDB() *db.Connection {
 
 var errNoDB = errStatus(http.StatusBadRequest, "Database is not connected")
 
-func (s *Studio) apiDbTables(ctx context.Context) (any, error) {
-	conn := s.activeDB()
+func (s *Studio) apiDbTables(r *http.Request) (any, error) {
+	ctx := r.Context()
+	conn, isDefault, err := s.connection(ctx, r.URL.Query().Get("connection"))
+	if err != nil {
+		return nil, err
+	}
 	if conn == nil {
 		return map[string]any{"connected": false, "tables": []any{}}, nil
 	}
@@ -961,20 +970,72 @@ func (s *Studio) apiDbTables(ctx context.Context) (any, error) {
 	tables := []map[string]any{}
 	for _, name := range names {
 		table := map[string]any{"name": name, "rows": nil, "columns": []map[string]any{}}
-		n, err := countRows(ctx, conn, name)
+		var err error
+		if isDefault { // (another one may be a reporting database with tables of billions)
+			var n int64
+			if n, err = countRows(ctx, conn, name); err == nil {
+				table["rows"] = n
+			}
+		}
 		if err == nil {
-			table["rows"] = n
 			var cols []db.ColumnInfo
 			cols, err = conn.Columns(ctx, name)
 			table["columns"] = shownColumns(cols)
 		}
 		if err != nil {
 			// One table that can't be read (no permission, a missing extension) doesn't hide the others
-			table["error"] = err.Error()
+			table["rows"], table["error"] = nil, mask.Message(err.Error())
 		}
 		tables = append(tables, table)
 	}
 	return map[string]any{"connected": true, "driver": string(conn.Dialect), "tables": tables}, nil
+}
+
+// connection is the app's connection with this name, "" for the default one; nil when the app has no default. Any other
+// name must be one that db/connections lists.
+func (s *Studio) connection(ctx context.Context, name string) (conn *db.Connection, isDefault bool, err error) {
+	def, list := s.connections()
+	if name == "" || def != nil && name == *def {
+		return s.activeDB(), true, nil
+	}
+	if !slices.ContainsFunc(list, func(c db.ConnectionInfo) bool { return c.Name == name }) {
+		return nil, false, errStatus(http.StatusNotFound, fmt.Sprintf("No connection is called \"%s\"", mask.Cut(mask.UTF8(name), 100)))
+	}
+	if conn = db.Get(name); conn == nil {
+		return nil, false, fmt.Errorf("the connection %q can't be opened: is its driver linked into the app?", name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
+	if err = conn.DB.PingContext(ctx); err != nil {
+		return nil, false, fmt.Errorf("the connection %q can't be opened: %w", name, err)
+	}
+	return conn, false, nil
+}
+
+// connections lists the app's connections, the one Studio uses without a name first, without opening any.
+func (s *Studio) connections() (def *string, list []db.ConnectionInfo) {
+	list = db.Connections()
+	if s.DB == nil {
+		if len(list) > 0 && list[0].Name == "default" {
+			def = &list[0].Name
+		}
+		return def, list
+	}
+	own := db.ConnectionInfo{Name: s.DB.Name, Driver: string(s.DB.Dialect)}
+	if own.Name == "" {
+		own.Name = "default"
+	}
+	list = slices.DeleteFunc(list, func(c db.ConnectionInfo) bool { return c.Name == own.Name })
+	return &own.Name, append([]db.ConnectionInfo{own}, list...)
+}
+
+func (s *Studio) apiDbConnections() any {
+	def, list := s.connections()
+	out := []map[string]any{}
+	for _, c := range list {
+		out = append(out, map[string]any{"name": mask.UTF8(c.Name), "driver": nullIfEmpty(c.Driver)})
+	}
+	return map[string]any{"default": def, "connections": out}
 }
 
 func (s *Studio) hasTable(ctx context.Context, conn *db.Connection, table string) bool {
@@ -1059,14 +1120,21 @@ func binaryText(b string) string {
 }
 
 func (s *Studio) apiDbRows(r *http.Request) (any, error) {
-	conn := s.activeDB()
+	ctx := r.Context()
+	q := r.URL.Query()
+	conn, _, err := s.connection(ctx, q.Get("connection"))
+	if err != nil {
+		return nil, err
+	}
 	if conn == nil {
 		return nil, errNoDB
 	}
-	ctx := r.Context()
-	q := r.URL.Query()
 	table := q.Get("table")
-	if table == "" || !s.hasTable(ctx, conn, table) {
+	names, err := conn.Tables(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(names, table) {
 		return nil, errStatus(http.StatusNotFound, "Unknown table")
 	}
 	page, _ := strconv.Atoi(q.Get("page"))
@@ -1118,16 +1186,20 @@ func shownColumns(cols []db.ColumnInfo) []map[string]any {
 const maxSQLRows = 200
 
 func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
-	conn := s.activeDB()
-	if conn == nil {
-		return nil, errNoDB
-	}
 	var req struct {
 		SQL        string `json:"sql"`
 		AllowWrite bool   `json:"allowWrite"`
+		Connection string `json:"connection"`
 	}
 	if err := readJSON(r, &req, 1<<20); err != nil {
 		return nil, err
+	}
+	conn, _, err := s.connection(r.Context(), req.Connection)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, errNoDB
 	}
 	sqlText := strings.TrimSpace(req.SQL)
 	if sqlText == "" {
@@ -1143,7 +1215,7 @@ func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 		res, err := conn.Exec(ctx, sqlText)
 		ms := float64(time.Since(start).Microseconds()) / 1000
 		if err != nil {
-			return nil, errStatus(http.StatusBadRequest, err.Error())
+			return nil, errStatus(http.StatusBadRequest, mask.Message(err.Error()))
 		}
 		var affected any
 		if n, err := res.RowsAffected(); err == nil {
@@ -1155,24 +1227,35 @@ func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 	rows, count, err := runReadOnlyQuery(ctx, conn, stmt)
 	ms := float64(time.Since(start).Microseconds()) / 1000
 	if err != nil {
-		return nil, errStatus(http.StatusBadRequest, err.Error())
+		return nil, errStatus(http.StatusBadRequest, mask.Message(err.Error()))
 	}
 	return map[string]any{"type": "select", "rows": shownRows(rows), "count": count, "durationMs": ms}, nil
 }
 
-func (s *Studio) migrator() *db.Migrator {
-	if s.Migrator != nil {
-		return s.Migrator
+// migrator is the migrations of a connection, nil without one. runnable is false for a connection other than the default
+// one when migrations are written in Go: such a function may use db.Table or db.Default, and the server can't make
+// another connection stand in for the default without the requests that run at the same time getting it too. Files of
+// SQL only ever go to the chosen connection.
+func (s *Studio) migrator(ctx context.Context, name string) (m *db.Migrator, runnable bool, err error) {
+	conn, isDefault, err := s.connection(ctx, name)
+	if err != nil {
+		return nil, false, err
 	}
-	conn := s.activeDB()
+	if s.Migrator != nil && isDefault {
+		return s.Migrator, true, nil
+	}
 	if conn == nil {
-		return nil
+		return nil, false, nil
 	}
-	m := db.DefaultMigrator(conn)
+	m = db.DefaultMigrator(conn)
+	if s.Migrator != nil {
+		m = db.NewMigrator(conn, s.Migrator.Dir, s.Migrator.Migrations...)
+	}
 	if !filepath.IsAbs(m.Dir) && s.RootDir != "" {
 		m.Dir = filepath.Join(s.RootDir, m.Dir)
 	}
-	return m
+	inGo := slices.ContainsFunc(m.Migrations, func(one db.Migration) bool { return one.Up != nil || one.Down != nil })
+	return m, isDefault || !inGo, nil
 }
 
 func migrationRows(st []db.MigrationStatus) []map[string]any {
@@ -1191,8 +1274,12 @@ func migrationRows(st []db.MigrationStatus) []map[string]any {
 	return out
 }
 
-func (s *Studio) apiMigrations(ctx context.Context) (any, error) {
-	m := s.migrator()
+func (s *Studio) apiMigrations(r *http.Request) (any, error) {
+	ctx := r.Context()
+	m, runnable, err := s.migrator(ctx, r.URL.Query().Get("connection"))
+	if err != nil {
+		return nil, err
+	}
 	if m == nil {
 		return map[string]any{"connected": false, "migrations": []any{}}, nil
 	}
@@ -1201,18 +1288,30 @@ func (s *Studio) apiMigrations(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	dir, _ := filepath.Abs(m.Dir)
-	return map[string]any{"connected": true, "directory": dir, "migrations": migrationRows(st)}, nil
+	return map[string]any{"connected": true, "directory": dir, "runnable": runnable, "migrations": migrationRows(st)}, nil
 }
 
-func (s *Studio) apiMigrationsChange(ctx context.Context, rollback bool) (any, error) {
-	m := s.migrator()
+func (s *Studio) apiMigrationsChange(r *http.Request, rollback bool) (any, error) {
+	var req struct {
+		Connection string `json:"connection"`
+	}
+	if err := readJSON(r, &req, 64<<10); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	m, runnable, err := s.migrator(ctx, req.Connection)
+	if err != nil {
+		return nil, err
+	}
 	if m == nil {
 		return nil, errNoDB
+	}
+	if !runnable {
+		return nil, errStatus(http.StatusUnprocessableEntity, "This app's migrations run on the default connection only")
 	}
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
 	var names []string
-	var err error
 	key := "applied"
 	if rollback {
 		key = "rolledBack"
@@ -1231,6 +1330,36 @@ func (s *Studio) apiMigrationsChange(ctx context.Context, rollback bool) (any, e
 		return nil, err
 	}
 	return map[string]any{"ok": true, key: names, "migrations": migrationRows(st)}, nil
+}
+
+// apiQueues is lyn-go's own: the queue with the workflows and schedules, as the types of those packages.
+func (s *Studio) apiQueues(ctx context.Context) any {
+	pending, _ := queue.Default.Driver().Pending(ctx)
+	failed, _ := queue.Default.Driver().Failed(ctx)
+	failed = slices.Clone(failed)
+	for i := range failed {
+		failed[i].Error = mask.Secrets(failed[i].Error)
+	}
+	progress := queue.Default.AllProgress()
+	for i := range progress {
+		progress[i].Message, progress[i].Error = mask.Secrets(progress[i].Message), mask.Secrets(progress[i].Error)
+	}
+	runs, _ := workflow.Default.RecentRuns(ctx, workflowRuns)
+	for i := range runs {
+		runs[i].Error = mask.Message(runs[i].Error)
+	}
+	tasks := []map[string]any{}
+	for _, t := range schedule.Default.Tasks() {
+		at, failed := t.Last() // (the fields themselves change while the task runs)
+		tasks = append(tasks, map[string]any{
+			"Name": t.Name, "Description": t.Description, "Expr": t.Expr, "NoOverlap": t.NoOverlap, "Location": t.Location,
+			"LastRun": at, "LastError": mask.Message(failed),
+		})
+	}
+	return map[string]any{
+		"stats": queue.Default.Stats(ctx), "progress": progress, "pending": pending, "failed": failed,
+		"schedules": tasks, "scheduled": tasks, "workflows": runs,
+	}
 }
 
 func queueName(q string) string {
@@ -1328,7 +1457,7 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 		failedOut = append(failedOut, map[string]any{
 			"id": failedJobNumber(f.ID), "jobId": f.ID, "queue": queueName(f.Queue), "name": f.Name,
 			"payload":         string(f.Payload), // the page shows it as it is stored
-			"exception_class": "error", "error_message": f.Error, "attempts": f.Attempts,
+			"exception_class": "error", "error_message": mask.Secrets(f.Error), "attempts": f.Attempts,
 			"trace":     nil, // (a Go error doesn't say where it was made)
 			"failed_at": unixOf(f.FailedAt),
 		})
@@ -1353,7 +1482,7 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 		}
 		progress = append(progress, map[string]any{
 			"jobId": p.JobID, "queue": n[0], "name": n[1], "status": p.Status,
-			"progress": p.Progress, "message": p.Message, "result": shownResult(p.Result), "error": nullIfEmpty(p.Error),
+			"progress": p.Progress, "message": mask.Secrets(p.Message), "result": shownResult(p.Result), "error": nullIfEmpty(mask.Secrets(p.Error)),
 			"updatedAt": unixOf(p.UpdatedAt),
 		})
 	}
@@ -1380,7 +1509,7 @@ func (s *Studio) apiQueueWork(r *http.Request) (any, error) {
 	if err := readJSON(r, &req, 64<<10); err != nil {
 		return nil, err
 	}
-	ctx := context.WithoutCancel(r.Context())
+	ctx := trace.Quiet(context.WithoutCancel(r.Context()), false) // the jobs are the app's own
 	maxJobs := req.MaxJobs
 	if maxJobs <= 0 {
 		maxJobs = 25
@@ -1528,7 +1657,7 @@ func (s *Studio) apiCache(ctx context.Context) map[string]any {
 	if l, ok := store.(cache.Lister); ok {
 		out["listed"] = true
 		if entries, err := l.Entries(ctx, 200); err != nil {
-			out["error"] = err.Error()
+			out["error"] = mask.Message(err.Error())
 		} else if entries != nil {
 			out["entries"] = entries
 		}
@@ -1551,19 +1680,49 @@ func (s *Studio) apiCacheForget(r *http.Request) (any, error) {
 
 func (s *Studio) apiDiagnostics() map[string]any {
 	problems := []map[string]any{}
-	files := 0
+	type checked struct {
+		File     string `json:"file"`
+		Errors   int    `json:"errors"`
+		Warnings int    `json:"warnings"` // lyn-go's check has none: 0, which it knows
+	}
+	files, rows := 0, map[string]*checked{}
+	row := func(file string) *checked {
+		if rows[file] == nil {
+			rows[file] = &checked{File: file}
+		}
+		return rows[file]
+	}
+	known := s.RootDir == ""
 	if s.RootDir != "" {
 		res, err := s.project()
 		if res != nil {
+			known = true
 			files = len(res.Units)
+			for _, u := range res.Units {
+				row(s.relPath(u.File))
+			}
 			for _, e := range res.Errors {
-				problems = append(problems, map[string]any{"message": e.Message, "file": s.relPath(e.File), "line": e.Line, "column": e.Col})
+				file := s.relPath(e.File)
+				problems = append(problems, map[string]any{"message": e.Message, "file": file, "line": e.Line, "column": e.Col, "severity": "error"})
+				if file != "" {
+					row(file).Errors++
+				}
 			}
 		} else if err != nil {
-			problems = append(problems, map[string]any{"message": err.Error(), "file": "", "line": 0, "column": 0})
+			problems = append(problems, map[string]any{"message": mask.Message(err.Error()), "file": "", "line": 0, "column": 0})
 		}
 	}
-	return map[string]any{"files": files, "problems": problems}
+	out := map[string]any{"files": files, "problems": problems}
+	if known {
+		list := slices.SortedFunc(maps.Values(rows), func(a, b *checked) int {
+			return cmp.Or(b.Errors-a.Errors, b.Warnings-a.Warnings, strings.Compare(a.File, b.File))
+		})
+		if list == nil {
+			list = []*checked{}
+		}
+		out["checked"] = list
+	}
+	return out
 }
 
 func writeStudioJSON(w http.ResponseWriter, status int, v any) {

@@ -33,14 +33,14 @@ import (
 
 // docs/studio-api.md: the shared files, and every Studio action's guard and JSON shape.
 
-// The SHA-256 of lyn-php's src/Dev/ui files (branch shared-ui). When lyn-php changes one, copy it here again
+// The SHA-256 of lyn-php's src/Dev/ui files (branch studio-pages). When lyn-php changes one, copy it here again
 // and update its hash: never edit the copies.
 var lynPHPSharedUI = map[string]string{
-	"studio.html":          "18136b00fac241a9c38bb8352c265a16e8da3c09d256f6bf4f479a3464d09d50",
-	"studio-graph.js":      "71d0298774f8b8eef55f4b50b224fe12932a836da0423ee31b69691ea014965b",
-	"admin.html":           "772b71a19cf9163d590966d125b33591aff79c19c3789fba5a34605f84ee336f",
-	"admin-login.html":     "6ec58299edf61010c0d5f6d60b669fe87d29d733fedf72f6148bfcea0823a644",
-	"admin-forbidden.html": "f3c1a9a6bf00745ce78b66305f3e0f0d41d7d054f67c0551dfe97d77e8636311",
+	"studio.html":          "b61b1208f682976271e48c3f02322f0183cafb99852bbd93ff229bcf3c431403",
+	"studio-graph.js":      "69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c",
+	"admin.html":           "9db13d259400e20d6bf354fabc84efa76c0f2383d833af903db3b1ad12124925",
+	"admin-login.html":     "6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530",
+	"admin-forbidden.html": "c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc",
 }
 
 func TestSharedUIFilesAreLynPHPs(t *testing.T) {
@@ -162,10 +162,12 @@ func callStudio(t *testing.T, s *Studio, method, action, body string, edit func(
 func TestStudioContractGuards(t *testing.T) {
 	s := contractStudio(t)
 	reads := []string{"overview", "routes", "graph", "services", "middlewares", "impersonation", "db/tables", "db/rows",
-		"migrations", "queue", "cache", "profiler", "ui/catalog", "ui/remote", "ui/remote/preview", "diagnostics"}
+		"migrations", "queue", "cache", "profiler", "ui/catalog", "ui/remote", "ui/remote/preview", "diagnostics",
+		"db/connections", "live", "schedules", "mail", "mail/message", "workflows", "workflows/run", "traces", "traces/trace"}
 	mutations := []string{"impersonation/start", "impersonation/stop", "env/reveal", "db/query", "migrations/run",
 		"migrations/rollback", "queue/work", "queue/retry", "queue/forget", "cache/forget", "cache/flush",
-		"profiler/clear", "ui/remote/install", "ui/add", "ui/crud", "ui/export", "ui/install"}
+		"profiler/clear", "ui/remote/install", "ui/add", "ui/crud", "ui/export", "ui/install",
+		"live/send", "schedules/run", "mail/clear", "traces/clear"}
 	for _, a := range append(append([]string{}, reads...), mutations...) {
 		if _, ok := studioActions[a]; !ok {
 			t.Errorf("action %s is missing", a)
@@ -292,11 +294,12 @@ func TestStudioContractShapes(t *testing.T) {
 	}
 	if want := strings.Fields(`overview.summary overview.env overview.cache routes.pages routes.endpoints routes.rpc
 		routes.services routes.playground graph auth.impersonation auth.matrix auth.global auth.builtin db.tables db.sql
-		db.migrations db.queue ui.catalog ui.remote ui.crud ui.export ui.install profiler diagnostics`); !slices.Equal(features, want) {
-		t.Errorf("features = %v, want all 24", features)
+		db.migrations db.queue db.connections activity.live activity.schedules activity.mail activity.workflows activity.traces
+		ui.catalog ui.remote ui.crud ui.export ui.install profiler diagnostics diagnostics.files`); !slices.Equal(features, want) {
+		t.Errorf("features = %v, want all 31", features)
 	}
 	text := m["text"].(map[string]any)
-	for _, k := range strings.Fields("envEmpty cacheEmpty servicesEmpty rpcPlaceholder middlewareEmpty accountsEmpty dbNotConnected queueEmpty queueProgressEmpty crudAuthLabel bundlePlaceholder") {
+	for _, k := range strings.Fields("envEmpty cacheEmpty servicesEmpty rpcPlaceholder middlewareEmpty accountsEmpty dbNotConnected queueEmpty queueProgressEmpty liveEmpty liveEventsEmpty schedulesEmpty schedulesNote mailEmpty workflowsEmpty tracesEmpty crudAuthLabel bundlePlaceholder") {
 		if s, _ := text[k].(string); s == "" {
 			t.Errorf("text.%s missing", k)
 		} else if strings.Contains(s, "#[") || strings.Contains(s, "<?php") || strings.Contains(s, "::") || strings.Contains(s, "$") {

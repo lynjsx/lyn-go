@@ -521,11 +521,15 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	sharedStudioStub.mu.Lock()
 	sharedStudioStub.failExec = true
 	sharedStudioStub.mu.Unlock()
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/migrations", "", false))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET migrations writes to the database: %d %s", w.Code, w.Body.String())
+	}
 	for _, tc := range []struct {
 		method string
 		ep     string
 	}{
-		{"GET", "migrations"},
 		{"POST", "migrations/run"},
 		{"POST", "migrations/rollback"},
 	} {
@@ -660,23 +664,6 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 	if _, ok := qResp["schedules"]; !ok || !strings.Contains(w.Body.String(), "cleanup") {
 		t.Fatalf("expected schedules in /api/queues: %s", w.Body.String())
-	}
-
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/live", "", false))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"orders"`) || !strings.Contains(w.Body.String(), `"published":1`) {
-		t.Fatalf("GET /api/live failed: %d %s", w.Code, w.Body.String())
-	}
-
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/live/notify", `{"channel":"orders","payload":{"ping":true}}`, true))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
-		t.Fatalf("POST /api/live/notify failed: %d %s", w.Code, w.Body.String())
-	}
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/live/notify", `{"channel":""}`, true))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for empty channel in /api/live/notify, got %d", w.Code)
 	}
 
 	w = httptest.NewRecorder()

@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/activity"
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
@@ -181,6 +182,12 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		log.Printf("[lyn] WARNING: dev server bound to non-loopback host %q: anyone who can reach it can use the app. "+
 			"Lyn Studio, panic and compile-error details stay restricted to loopback clients.", opts.Host)
 	}
+
+	// Studio is in use here: the mails and the runs of tasks are kept from now on (package activity). Mails of yesterday
+	// go, also when nobody opens Studio today.
+	kept := activity.New(activity.CacheDir(projDir))
+	kept.Renew()
+	kept.PruneMails()
 
 	// Remove binaries leaked by earlier (crashed) dev sessions, then compile & start
 	cleanStaleDevBinaries(filepath.Join(projDir, ".lyn-cache"), "")

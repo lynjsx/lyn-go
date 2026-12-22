@@ -18,14 +18,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/activity"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/cache"
 	"github.com/lynjsx/lyn-go/src/config"
 	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/live"
+	"github.com/lynjsx/lyn-go/src/mail"
 	"github.com/lynjsx/lyn-go/src/queue"
 	"github.com/lynjsx/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/src/trace"
 	"github.com/lynjsx/lyn-go/src/ui"
+	"github.com/lynjsx/lyn-go/src/workflow"
 )
 
 // testdata/studio-api.shapes holds the `shapes` blocks of lyn-php's docs/studio-api.md, the contract of every Lyn
@@ -507,6 +512,52 @@ func TestEveryAnswerHasTheContractsShape(t *testing.T) {
 	ask("GET", "ui/remote/preview?repo=acme/kit&file=c/Pill.lyng", nil)
 	ask("GET", "ui/remote/preview?repo=acme/kit&file=c/card.lyn-ui.json", nil)
 	ask("POST", "ui/remote/install", map[string]any{"repo": "acme/kit", "file": "c/Pill.lyng", "commit": sha})
+
+	// Activity
+	registerTestTasks(useSchedule(t))
+	t.Setenv("LYN_TEST_NOTES", t.TempDir())
+	t.Cleanup(activity.ForTest(s.cacheDir()))
+	live.Default.Reset()
+	t.Cleanup(live.Default.Reset)
+	live.Channel("orders:{id}", func(*http.Request, map[string]string) bool { return true })
+	ask("POST", "live/send", map[string]any{"channel": "orders:7", "payload": `{"n":1}`})
+	ask("GET", "live", nil)
+	live.UseTransport(live.NewDatabaseTransport(nil)) // (no database)
+	ask("GET", "live", nil)
+	for _, id := range []string{"0:notes", "1:fails"} {
+		ask("POST", "schedules/run", map[string]any{"id": id})
+	}
+	ask("GET", "schedules", nil)
+	oldMailer := mail.Default()
+	t.Cleanup(func() { mail.Use(oldMailer) })
+	mail.Use(mail.NewMemoryMailer())
+	message := mail.New().AddTo("ann@example.com")
+	message.From, message.ReplyTo, message.Text, message.HTML, message.Headers = "shop@example.com", "desk@example.com", "Hi", "<p>Hi</p>", map[string]string{"X-Order": "7"}
+	message.CC, message.BCC = []string{"bob@example.com"}, []string{"cy@example.com"}
+	message.AttachData("a.txt", "text/plain", []byte("x"))
+	if err := message.Send(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mails := ask("GET", "mail", nil)["messages"].([]any)
+	ask("GET", "mail/message?id="+mails[0].(map[string]any)["id"].(string), nil)
+	ask("POST", "mail/clear", nil)
+	flows := useWorkflows(t, workflow.NewMemoryJournal())
+	workflow.RegisterOn(flows, "onboarding", func(run *workflow.Run, _ any) error { return run.Sleep("a day", 24*time.Hour) })
+	if _, err := flows.Start(ctx, "onboarding", map[string]any{"user": 7}); err != nil {
+		t.Fatal(err)
+	}
+	runs := ask("GET", "workflows", nil)["runs"].([]any)
+	ask("GET", "workflows/run?id="+runs[0].(map[string]any)["id"].(string), nil)
+	trace.ClearRecent()
+	parent, root := trace.Start(ctx, "GET /cards", trace.Attr("http.status", 200))
+	_, child := trace.Start(parent, "SELECT")
+	child.RecordError(errors.New("locked"))
+	child.End()
+	root.End()
+	traces := ask("GET", "traces", nil)["traces"].([]any)
+	ask("GET", "traces/trace?id="+traces[0].(map[string]any)["id"].(string), nil)
+	ask("POST", "traces/clear", nil)
+	ask("GET", "db/connections", nil)
 
 	// The Admin Console
 	app := lyn.NewApp()

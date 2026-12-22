@@ -252,8 +252,8 @@ func (s secrets) find(name string, v any) {
 	}
 }
 
-// forget masks the secrets wherever else entry has them, in each way that a URL, JSON or a page writes them.
-func (s secrets) forget(entry *ProfiledRequest) {
+// mask replaces the secrets in a text, in each way that a URL, JSON or a page writes them.
+func (s secrets) mask() func(text string) string {
 	var pairs []string
 	for _, v := range slices.SortedFunc(maps.Keys(s), func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }) {
 		inJSON, _ := json.Marshal(v) // with \u003c for <, which others write as it is
@@ -262,13 +262,16 @@ func (s secrets) forget(entry *ProfiledRequest) {
 			pairs = append(pairs, written, redacted)
 		}
 	}
-	mask := func(text string) string { return reSecretText.ReplaceAllLiteralString(text, redacted) }
-	if len(pairs) > 0 {
-		replace := strings.NewReplacer(pairs...)
-		mask = func(text string) string {
-			return reSecretText.ReplaceAllLiteralString(replace.Replace(text), redacted)
-		}
+	if len(pairs) == 0 {
+		return func(text string) string { return reSecretText.ReplaceAllLiteralString(text, redacted) }
 	}
+	replace := strings.NewReplacer(pairs...)
+	return func(text string) string { return reSecretText.ReplaceAllLiteralString(replace.Replace(text), redacted) }
+}
+
+// forget masks the secrets wherever else entry has them.
+func (s secrets) forget(entry *ProfiledRequest) {
+	mask := s.mask()
 	entry.URI, entry.Path = mask(entry.URI), mask(entry.Path)
 	entry.Params.Query, _ = maskText(entry.Params.Query, mask).(map[string]any)
 	entry.Params.Body, entry.Params.RPC = maskText(entry.Params.Body, mask), maskText(entry.Params.RPC, mask)

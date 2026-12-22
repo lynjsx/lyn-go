@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/internal/activity"
 	"github.com/lynjsx/lyn-go/src/scaffold"
 	"github.com/lynjsx/lyn-go/src/ui"
 )
@@ -28,17 +28,7 @@ func (s *Studio) componentsTarget() (dir, pkg string) {
 	return dir, ui.PackageOf(dir)
 }
 
-func (s *Studio) cacheDir() string {
-	cfg, _ := lyn.ReadProjectConfig(filepath.Join(s.RootDir, "lyn.json"))
-	c := cfg.Cache
-	if c == "" {
-		c = ".lyn-cache"
-	}
-	if filepath.IsAbs(c) {
-		return c
-	}
-	return filepath.Join(s.RootDir, c)
-}
+func (s *Studio) cacheDir() string { return activity.CacheDir(s.RootDir) }
 
 func (s *Studio) apiUiCatalog(ctx context.Context) (any, error) {
 	dir, pkg := s.componentsTarget()
