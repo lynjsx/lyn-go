@@ -104,6 +104,13 @@ func NewStudio(rootDir string, app *lyn.App) *Studio {
 		return s
 	}
 	prof.UserOf = s.requestUser
+	prof.PathParams = func(path string) map[string]string {
+		if s.App == nil || s.App.Routes == nil {
+			return nil
+		}
+		_, params, _ := s.App.Routes.MatchPage(strings.TrimPrefix(path, lyn.BasePath()))
+		return params
+	}
 	prof.ParamsOf = func(fn string) ([]string, bool) {
 		if s.App == nil || s.App.Server == nil {
 			return nil, false

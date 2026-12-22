@@ -1,13 +1,18 @@
 package dev
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"html"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,6 +91,8 @@ type Profiler struct {
 	// ParamsOf names a server function's parameters, in order. A browser sends arguments by position, so
 	// the names say which of them are secrets.
 	ParamsOf func(fn string) (names []string, ok bool)
+	// PathParams are the route parameters in the (escaped) path of a page: the page a request came from had a path too.
+	PathParams func(path string) map[string]string
 }
 
 // NewProfiler creates a new Profiler instance.
@@ -156,6 +163,7 @@ func (p *Profiler) RecordRequest(rec lyn.RequestRecord) {
 	if rec.Error != "" {
 		entry.Error = rec.Error
 	}
+	p.secretsOf(rec, uri).forget(&entry)
 	if p.UserOf != nil && rec.Request != nil {
 		entry.Context.User, entry.Context.IsImpersonating = p.UserOf(rec.Request)
 	}
@@ -165,6 +173,158 @@ func (p *Profiler) RecordRequest(rec lyn.RequestRecord) {
 		p.requests = p.requests[len(p.requests)-maxProfilerEntries:]
 	}
 	p.mu.Unlock()
+}
+
+// secrets are the values one request sent under a name that says so. The request may repeat them where no name does:
+// in its path (/reset/{token}), in the Referer of the next page, in an error or an answer.
+type secrets map[string]bool
+
+func (p *Profiler) secretsOf(rec lyn.RequestRecord, uri string) secrets {
+	s := secrets{}
+	for name, v := range rec.RouteParams {
+		s.find(name, v)
+	}
+	if p.PathParams != nil {
+		for _, link := range []string{rec.Headers.Get("Referer"), rec.ResponseHeaders.Get("Location")} {
+			if u, err := url.Parse(link); err == nil && u.Path != "" {
+				for name, v := range p.PathParams(u.EscapedPath()) {
+					s.find(name, v)
+				}
+			}
+		}
+	}
+	query := func(q string) {
+		values, _ := url.ParseQuery(q) // what it could read
+		for name, list := range values {
+			for _, v := range list {
+				s.find(name, v)
+			}
+		}
+	}
+	_, q, _ := strings.Cut(uri, "?")
+	query(q)
+	if strings.HasPrefix(strings.ToLower(rec.Headers.Get("Content-Type")), "application/x-www-form-urlencoded") {
+		query(rec.Body)
+	}
+	var body any
+	if json.Unmarshal([]byte(rec.Body), &body) == nil {
+		s.find("", body)
+	}
+	for _, call := range rec.RPC {
+		var args any
+		_ = json.Unmarshal(call.Args, &args)
+		s.find("", args)
+		if list, ok := args.([]any); ok && p.ParamsOf != nil {
+			names, _ := p.ParamsOf(call.Fn)
+			for i, v := range list[:min(len(list), len(names))] {
+				s.find(names[i], v)
+			}
+		}
+	}
+	return s
+}
+
+// namesSecret is stricter than sensitiveKey: what such a name holds is masked everywhere, so ?key=title or
+// ?author=Maya must not count.
+func namesSecret(name string) bool {
+	return containsAny(strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(name)), []string{"password", "passwd", "pwd",
+		"passphrase", "passcode", "secret", "token", "apikey", "accesskey", "privatekey", "credential", "authorization", "signature"})
+}
+
+// find adds the strings of v that a name says are secret. Ones so short that they are in every text are left.
+func (s secrets) find(name string, v any) {
+	switch t := v.(type) {
+	case string:
+		if len(t) >= 4 && namesSecret(name) {
+			s[t] = true
+		}
+	case []any:
+		for _, item := range t {
+			s.find(name, item)
+		}
+	case map[string]any:
+		for k, item := range t {
+			if namesSecret(name) {
+				k = name
+			}
+			s.find(k, item)
+		}
+	}
+}
+
+// forget masks the secrets wherever else entry has them, in each way that a URL, JSON or a page writes them.
+func (s secrets) forget(entry *ProfiledRequest) {
+	var pairs []string
+	for _, v := range slices.SortedFunc(maps.Keys(s), func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }) {
+		inJSON, _ := json.Marshal(v) // with \u003c for <, which others write as it is
+		for _, written := range []string{v, url.PathEscape(v), url.QueryEscape(v), string(inJSON[1 : len(inJSON)-1]),
+			strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v), html.EscapeString(v)} {
+			pairs = append(pairs, written, redacted)
+		}
+	}
+	mask := func(text string) string { return reSecretText.ReplaceAllLiteralString(text, redacted) }
+	if len(pairs) > 0 {
+		replace := strings.NewReplacer(pairs...)
+		mask = func(text string) string {
+			return reSecretText.ReplaceAllLiteralString(replace.Replace(text), redacted)
+		}
+	}
+	entry.URI, entry.Path = mask(entry.URI), mask(entry.Path)
+	entry.Params.Query, _ = maskText(entry.Params.Query, mask).(map[string]any)
+	entry.Params.Body, entry.Params.RPC = maskText(entry.Params.Body, mask), maskText(entry.Params.RPC, mask)
+	route := map[string]string{}
+	for name, v := range entry.Params.Route {
+		if namesSecret(name) {
+			route[name] = redacted
+		} else {
+			route[name] = mask(v)
+		}
+	}
+	entry.Params.Route = route
+	if entry.Route != nil {
+		entry.Route.Params = route
+	}
+	for _, headers := range []map[string]string{entry.Headers, entry.Response.Headers} {
+		for name, v := range headers {
+			headers[name] = mask(v)
+		}
+	}
+	entry.Response.Preview = maskText(entry.Response.Preview, mask)
+	if text, ok := entry.Error.(string); ok {
+		entry.Error = mask(text)
+	}
+	entry.Queries = slices.Clone(entry.Queries)
+	for i, q := range entry.Queries {
+		q.SQL, q.Error = mask(q.SQL), mask(q.Error)
+		if q.Bindings != nil {
+			q.Bindings, _ = maskText(q.Bindings, mask).([]any)
+		}
+		entry.Queries[i] = q
+	}
+}
+
+// reSecretText is what is a secret wherever it stands: a JWT, a password's hash.
+var reSecretText = regexp.MustCompile(`\beyJ[\w-]+\.[\w-]+\.[\w-]*|\$(?:2[abxy]|argon2id?|scrypt|pbkdf2[\w-]*)\$[^\s"'<>&]+`)
+
+// maskText is mask of every string in decoded JSON.
+func maskText(v any, mask func(string) string) any {
+	switch t := v.(type) {
+	case string:
+		return mask(t)
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, item := range t {
+			out[k] = maskText(item, mask)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, item := range t {
+			out[i] = maskText(item, mask)
+		}
+		return out
+	}
+	return v
 }
 
 // redactedArgs is the arguments of a call with its secrets masked: by the parameter's name for arguments sent
@@ -287,7 +447,7 @@ func redactedQuery(uri string) map[string]any {
 	vals, _ := url.ParseQuery(q)
 	for k, v := range vals {
 		switch {
-		case containsAny(strings.ToLower(k), sensitiveQueryParts), sensitiveKey(k):
+		case secretParam(k):
 			out[k] = redacted
 		case len(v) == 1:
 			out[k] = v[0]
@@ -382,6 +542,11 @@ func sensitiveKey(name string) bool {
 // sensitiveKeyParts: besides sensitiveHeaderParts, what a secret's name in a JSON body or a parameter list contains.
 var sensitiveKeyParts = []string{"pwd", "passphrase", "passcode", "creditcard", "credit_card", "cardnumber", "card_number"}
 
+// secretParam reports whether a parameter of a URL or a form with this name holds a secret.
+func secretParam(name string) bool {
+	return containsAny(strings.ToLower(name), sensitiveQueryParts) || sensitiveKey(name)
+}
+
 // sensitiveQueryParts: query parameters whose lower-cased name contains one of these are masked.
 var sensitiveQueryParts = []string{
 	"token", "key", "secret", "password", "passwd", "pwd", "signature", "sig", "code",
@@ -398,38 +563,39 @@ func containsAny(s string, parts []string) bool {
 }
 
 // RedactHeaders masks sensitive HTTP headers before exposing them in Studio or error pages.
-// URL-bearing headers (Referer, Location, Origin) get their sensitive query parameters masked.
+// The sensitive parameters of URLs in the others (Referer, Location, Refresh, X-Forwarded-Uri, ...) are masked.
 func RedactHeaders(h http.Header) map[string]string {
 	out := make(map[string]string, len(h))
 	for k, vals := range h {
 		lk := strings.ToLower(k)
-		switch {
-		case containsAny(lk, sensitiveHeaderParts):
+		if containsAny(lk, sensitiveHeaderParts) {
 			out[k] = redacted
-		case lk == "referer" || lk == "location" || lk == "content-location":
-			masked := make([]string, len(vals))
-			for i, v := range vals {
-				masked[i] = RedactURL(v)
-			}
-			out[k] = strings.Join(masked, ", ")
-		default:
-			out[k] = strings.Join(vals, ", ")
+			continue
 		}
+		masked := make([]string, len(vals))
+		for i, v := range vals {
+			masked[i] = RedactURL(v)
+		}
+		out[k] = strings.Join(masked, ", ")
 	}
 	return out
 }
 
-// RedactURL masks the values of sensitive query parameters (token, key, secret, password,
-// signature, code, ...) in a URL or request URI, preserving everything else verbatim.
+// RedactURL masks the values of sensitive parameters (token, key, secret, password, signature, code, ...) in a URL or
+// request URI, preserving everything else verbatim. A sign-in may hand its token over in the fragment (#access_token=...).
 func RedactURL(raw string) string {
-	base, query, ok := strings.Cut(raw, "?")
-	if !ok {
-		return raw
+	base, frag, hasFrag := strings.Cut(raw, "#")
+	base, query, hasQuery := strings.Cut(base, "?")
+	if hasQuery {
+		base += "?" + redactParams(query)
 	}
-	frag := ""
-	if q, f, hasFrag := strings.Cut(query, "#"); hasFrag {
-		query, frag = q, "#"+f
+	if hasFrag {
+		base += "#" + redactParams(frag)
 	}
+	return base
+}
+
+func redactParams(query string) string {
 	parts := strings.Split(query, "&")
 	for i, part := range parts {
 		name, _, hasVal := strings.Cut(part, "=")
@@ -440,9 +606,9 @@ func RedactURL(raw string) string {
 		if err != nil {
 			decoded = name
 		}
-		if containsAny(strings.ToLower(decoded), sensitiveQueryParts) {
+		if secretParam(decoded) {
 			parts[i] = name + "=" + redacted
 		}
 	}
-	return base + "?" + strings.Join(parts, "&") + frag
+	return strings.Join(parts, "&")
 }
