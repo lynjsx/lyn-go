@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 // Entry describes one cached key for Lyn Studio: its name, size and expiry, never its value.
@@ -46,29 +48,25 @@ func (m *MemoryStore) Entries(_ context.Context, limit int) ([]Entry, error) {
 // Entries lists up to limit live keys, sorted by name.
 func (d *DatabaseStore) Entries(ctx context.Context, limit int) ([]Entry, error) {
 	d.ensureTable(ctx)
-	q := d.Conn.Table(d.Table).OrderBy("cache_key", "ASC")
+	now := time.Now().Unix()
+	// (an expired row stays until its key is read, so there may be many: they are left out before the limit counts)
+	q := d.Conn.Table(d.Table).WhereGroup(func(g *db.Query) *db.Query {
+		return g.WhereEq("expires_at", 0).OrWhere("expires_at", ">=", now)
+	}).OrderBy("cache_key", "ASC")
 	if limit > 0 {
-		q = q.Limit(limit * 2) // expired rows are skipped below
+		q = q.Limit(limit)
 	}
 	rows, err := q.Get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().Unix()
 	out := []Entry{}
 	for _, row := range rows {
-		exp := toInt64(row["expires_at"])
-		if exp > 0 && now > exp {
-			continue
-		}
 		e := Entry{Key: toStringValue(row["cache_key"]), Bytes: len(decodeValue(row["value"]))}
-		if exp > 0 {
+		if exp := toInt64(row["expires_at"]); exp > 0 {
 			e.ExpiresAt = &exp
 		}
 		out = append(out, e)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
 	}
 	return out, nil
 }
