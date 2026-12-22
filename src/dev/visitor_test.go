@@ -582,9 +582,6 @@ func TestEveryHeaderOfANameCounts(t *testing.T) {
 		}
 		local := append(here, "Origin: http://localhost:8080", "Origin: http://localhost:8080", "Sec-Fetch-Site: same-origin", "Sec-Fetch-Site: same-origin",
 			"X-Forwarded-For: 127.0.0.1", "X-Forwarded-For: ::1, 127.0.0.2", "X-Forwarded-Host: localhost", "X-Forwarded-Host: localhost:8080")
-		if name == "a quick sign-in" {
-			local = local[:5] // not through any proxy
-		}
 		if code, body := rawAnswer(t, addr, start, local...); code != 200 {
 			t.Errorf("%s, everything local and said twice: %d %.200s", name, code, body)
 		}

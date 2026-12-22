@@ -958,16 +958,14 @@ func extractSetCookieVal(h http.Header, name string) string {
 }
 
 // isLocalDevQuickLoginAllowed reports whether r may sign in without a password: only the developer, on the machine
-// the app runs on, and only while nothing else says who may come in. The address alone doesn't show that: a tunnel
-// or proxy on this machine connects from 127.0.0.1 too, for visitors from anywhere. So the Host must be this
-// machine's (a name that is merely allowed, such as the tunnel's own, isn't) and nothing may say that the request
-// was passed on.
+// the app runs on (isLocalClient: a tunnel or proxy on this machine connects from 127.0.0.1 too, for visitors from
+// anywhere), and only while nothing else says who may come in. The Host must be this machine's as well: a name that is
+// merely allowed may be the tunnel's own.
 func (a *Admin) isLocalDevQuickLoginAllowed(r *http.Request) bool {
-	if !a.AllowLoopbackDev || a.configured() || isProductionEnv() || forwardingHeader(r) != "" {
+	if !a.AllowLoopbackDev || a.configured() || isProductionEnv() {
 		return false
 	}
-	name, _ := broadcast.SplitHostPortLoose(r.Host)
-	return isLoopbackName(name) && isLocalClient(r)
+	return isLoopbackName(bareHost(r.Host)) && isLocalClient(r)
 }
 
 func (a *Admin) devAdminAccounts(r *http.Request) []*auth.User {

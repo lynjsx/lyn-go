@@ -133,30 +133,10 @@ func devClientIP(r *http.Request) net.IP {
 	return net.ParseIP(strings.Trim(fwd, "[]"))
 }
 
-// reForwarding matches what proxies, CDNs and tunnels add to the requests they pass on (lyn-php has the same list).
+// reForwarding matches what proxies, CDNs and tunnels add to the requests they pass on.
 var reForwarding = regexp.MustCompile(`^(?:forwarded.*|via|x-forwarded.*|x-original-.+|cf-.+|cdn-loop|client-ip|true-client-ip` +
 	`|(?:fly|fastly)-client-ip|do-connecting-ip|x-(?:real|client|cluster-client|remote|azure-client|envoy-external)-(?:ip|addr|address)` +
 	`|x-(?:azure|appengine|vercel|envoy)-.+)$`)
-
-// forwardingHeader returns a header that shows a proxy or tunnel passed r on (Forwarded, X-Forwarded-*, X-Real-IP,
-// CF-Connecting-IP, ...), or "". For checks that ask whether the visitor sits at this machine: a tunnel running here
-// connects from 127.0.0.1 for visitors from anywhere. Absence proves nothing; combine it with other checks.
-//
-// `lyn serve` is such a proxy itself: the client address it adds to X-Forwarded-For (and vouches for in
-// HeaderDevClient) doesn't count, what the request already had does.
-func forwardingHeader(r *http.Request) string {
-	for name, values := range r.Header {
-		key := headerName(name)
-		if !reForwarding.MatchString(key) {
-			continue
-		}
-		if key == "x-forwarded-for" && len(values) == 1 && fromDevProxy(r) && strings.TrimSpace(values[0]) == r.Header.Get(HeaderDevClient) {
-			continue
-		}
-		return name
-	}
-	return ""
-}
 
 // fromDevProxy reports whether r came through this app's own `lyn serve`.
 func fromDevProxy(r *http.Request) bool {

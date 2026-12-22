@@ -74,12 +74,17 @@ func TestQuickAdminSignInIsForTheDeveloperOnly(t *testing.T) {
 		r.Host = "localhost:8080"
 		r.Header.Del("Origin")
 	})
-	// One header that says the request was passed on is enough, also with a loopback address in it
-	for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
-		"X-Real-IP", "CF-Connecting-IP", "CF-Ray", "True-Client-IP", "Fly-Client-IP", "Via", "X-Original-Host", "X-Client-IP"} {
-		quickLogin(t, a, h, false, func(r *http.Request) { r.Header.Set(h, "127.0.0.1") })
+	// The rule is Studio's: one header that names a visitor elsewhere is enough, one with only this computer's
+	// addresses comes from a proxy the developer runs here
+	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP", "X-Client-IP", "X-Cluster-Client-IP", "Fly-Client-IP", "X_Forwarded_For"} {
+		quickLogin(t, a, h+" of a visitor", false, func(r *http.Request) { r.Header[h] = []string{"203.0.113.9"} })
+		quickLogin(t, a, h+" of a list with a visitor", false, func(r *http.Request) { r.Header[h] = []string{"127.0.0.1, 203.0.113.9", "127.0.0.1"} })
+		quickLogin(t, a, h+" of this computer", true, func(r *http.Request) { r.Header[h] = []string{"127.0.0.1, ::1"} })
 	}
-	quickLogin(t, a, "X_Forwarded_For", false, func(r *http.Request) { r.Header["X_Forwarded_For"] = []string{"127.0.0.1"} })
+	quickLogin(t, a, "Forwarded for a visitor", false, func(r *http.Request) { r.Header.Set("Forwarded", "for=203.0.113.9;host=localhost") })
+	quickLogin(t, a, "Forwarded for this computer", true, func(r *http.Request) { r.Header.Set("Forwarded", `for="[::1]:4711";host=localhost`) })
+	quickLogin(t, a, "a visitor's name", false, func(r *http.Request) { r.Header.Set("X-Forwarded-Host", "abc.ngrok.app") })
+	quickLogin(t, a, "this computer's name", true, func(r *http.Request) { r.Header.Set("X-Forwarded-Host", "localhost:9000") })
 	quickLogin(t, a, "another machine", false, func(r *http.Request) { r.RemoteAddr = "192.168.1.9:5000" })
 	quickLogin(t, a, "DNS rebinding", false, func(r *http.Request) { r.Host = "evil.example" })
 	for _, host := range []string{"localhost.evil.example", "127.0.0.1.evil.example", "", "notlocalhost"} {
@@ -205,12 +210,14 @@ func TestQuickAdminSignInBehindLynServe(t *testing.T) {
 			r.Host = "localhost"
 			r.Header.Del("Origin")
 		},
-		"local proxy in front":  func(r *http.Request) { r.Header.Set("X-Forwarded-For", "127.0.0.1") },
 		"only CF-Connecting-IP": func(r *http.Request) { r.Header.Set("CF-Connecting-IP", "203.0.113.9") },
 	} {
 		if code, body := ask(front.URL, edit); code != 403 {
 			t.Errorf("%s, through lyn serve = %d %s, want 403", name, code, body)
 		}
+	}
+	if code, body := ask(front.URL, func(r *http.Request) { r.Header.Set("X-Forwarded-For", "127.0.0.1") }); code != 200 {
+		t.Errorf("a proxy of the developer's in front of lyn serve = %d %s", code, body)
 	}
 	// Straight to the app's own port, claiming to be `lyn serve`
 	if code, body := ask(child.URL, func(r *http.Request) {
