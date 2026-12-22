@@ -124,6 +124,10 @@ func NewAdmin(rootDir string, app *lyn.App, opts ...AdminOptions) (*Admin, error
 	if prefix == "/" {
 		prefix = AdminPrefixDefault
 	}
+	// The pages go there after signing in: "/\\other.example" and "/<tab>/other.example" are other sites to a browser
+	if strings.ContainsFunc(prefix, unicode.IsControl) || strings.ContainsAny(prefix, `\?#`) || strings.Contains(prefix, "//") {
+		return nil, fmt.Errorf("lyn: the Admin Console's prefix must be a plain path such as %q, not %q", AdminPrefixDefault, o.Prefix)
+	}
 	authMgr := o.Auth
 	if authMgr == nil {
 		authMgr = auth.Default
@@ -153,6 +157,10 @@ func NewAdmin(rootDir string, app *lyn.App, opts ...AdminOptions) (*Admin, error
 	studioURL := strings.TrimSpace(o.StudioURL)
 	if studioURL == "" && app != nil && app.Studio != nil {
 		studioURL = "/_lyn/studio"
+	}
+	if low := strings.ToLower(studioURL); studioURL != "" && (strings.ContainsFunc(studioURL, unicode.IsControl) || strings.Contains(studioURL, `\`) ||
+		strings.HasPrefix(low, "//") || !strings.HasPrefix(low, "/") && !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://")) {
+		return nil, fmt.Errorf("lyn: the Admin Console's StudioURL must be a path or an http(s) URL, not %q", studioURL)
 	}
 
 	hasAuthCfg := o.Guard != nil || strings.TrimSpace(o.Ability) != "" || o.Authenticate != nil || HasAdminEnvCredentials()
@@ -1963,9 +1971,11 @@ func (a *Admin) buildItem(
 		})
 	}
 
-	autoLoad := lyn.AdminDefaultAutoLoad(meta.Type) && !hasRequired
+	// Only what is read: the console's Refresh runs these again, and a form or action that did would be sent twice
+	reads := lyn.AdminDefaultAutoLoad(meta.Type)
+	autoLoad := reads && !hasRequired
 	if meta.AutoLoad != nil {
-		autoLoad = *meta.AutoLoad
+		autoLoad = reads && *meta.AutoLoad
 	}
 
 	ability := strings.TrimSpace(meta.Ability)

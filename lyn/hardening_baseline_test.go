@@ -169,7 +169,11 @@ func TestBaselinePageRedirectRejectsCrossOrigin(t *testing.T) {
 		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://app.test/go?next="+url.QueryEscape(next), nil))
 		return rec.Code, rec.Header().Get("Location")
 	}
-	for _, bad := range []string{"https://evil.example/x", "//evil.example/x", `/\evil.example`, " //evil.example", "javascript:alert(1)", "ftp://app.test/x"} {
+	for _, bad := range []string{"https://evil.example/x", "//evil.example/x", `/\evil.example`, " //evil.example", "javascript:alert(1)", "ftp://app.test/x",
+		// What browsers leave out of an address, or read as a slash
+		"/\t/evil.example", "/\n/evil.example", "\r\n//evil.example", "\x00//evil.example", "/\x00/evil.example", "\x1f/\t\\evil.example",
+		`\\evil.example`, `\/evil.example`, "/\t\\evil.example", "///evil.example", "http:/evil.example", "http:evil.example", "https:///evil.example",
+		"ht\ntp://evil.example", "http://app.test@evil.example", `http://evil.example\@app.test`, "http://app.test:80@evil.example", "\x7f//evil.example"} {
 		if code, loc := try(bad); code != http.StatusBadRequest || loc != "" {
 			t.Errorf("redirect to %q: got %d %q, want 400", bad, code, loc)
 		}
@@ -177,6 +181,12 @@ func TestBaselinePageRedirectRejectsCrossOrigin(t *testing.T) {
 	for _, good := range []string{"/dashboard", "http://app.test/ok", "settings?tab=1"} {
 		if code, _ := try(good); code != http.StatusFound {
 			t.Errorf("redirect to %q: got %d, want 302", good, code)
+		}
+	}
+	// Texts like these in a path of this site stay in it
+	for next, want := range map[string]string{"/%09/evil.example": "/%09/evil.example", "/a//evil.example": "/a//evil.example", "/x\t/evil.example": "/x\t/evil.example", "/a/..//evil.example": "/evil.example"} {
+		if code, loc := try(next); code != http.StatusFound || strings.ReplaceAll(loc, "//", "/") != strings.ReplaceAll(want, "//", "/") || strings.HasPrefix(loc, "//") {
+			t.Errorf("redirect to %q: got %d %q", next, code, loc)
 		}
 	}
 	app.AllowedRedirectHosts = []string{"accounts.example"}

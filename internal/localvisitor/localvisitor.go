@@ -42,12 +42,48 @@ const (
 var addressHeaders = []string{"x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-client-ip",
 	"x-cluster-client-ip", "fly-client-ip"}
 
-// The for= values of a Forwarded header (RFC 7239), each up to the next separator: what follows an address
-// (`for=127.0.0.1 for=203.0.113.9`, `for="127.0.0.1"x`) belongs to it, and makes it unreadable.
-var (
-	reForwardedFor  = regexp.MustCompile(`(?i)(?:^|[;,])\s*for\s*=\s*((?:"[^"]*")?[^;,]*)`)
-	reForwardedHost = regexp.MustCompile(`(?i)(?:^|[;,])\s*host\s*=\s*((?:"[^"]*")?[^;,]*)`)
-)
+// addressHeaderEnds are the ends of the names of such headers: X-Original-Forwarded-For, Fastly-Client-IP.
+var addressHeaderEnds = []string{"forwarded-for", "real-ip", "connecting-ip", "client-ip"}
+
+// reForwardedPair is one name=value of a Forwarded header (RFC 7239), or what is between two of them, up to the next
+// separator.
+var reForwardedPair = regexp.MustCompile("^[ \\t;,]*(?:([\\w!#$%&'*+.^`|~-]+)[ \\t]*=[ \\t]*(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s;,\"\\\\]+)[ \\t]*(?:[;,]|$)|$)")
+
+// forwarded reads the for= and host= values of a Forwarded header. ok is false when it isn't one from end to end: a
+// visitor sends its first part and the proxy adds the rest, so text after a value (`for=127.0.0.1 x`), a quote left
+// open or for= after a space could hide what the proxy wrote.
+func forwarded(value string) (addresses, hosts []string, ok bool) {
+	for value != "" {
+		m := reForwardedPair.FindStringSubmatch(value)
+		if m == nil {
+			return nil, nil, false
+		}
+		value = value[len(m[0]):]
+		given := m[2]
+		if strings.HasPrefix(given, `"`) {
+			given = reEscaped.ReplaceAllString(given[1:len(given)-1], "$1")
+		}
+		switch strings.ToLower(m[1]) {
+		case "for":
+			addresses = append(addresses, given)
+		case "host":
+			hosts = append(hosts, given)
+		}
+	}
+	return addresses, hosts, true
+}
+
+var reEscaped = regexp.MustCompile(`\\(.)`)
+
+// unquoted is value without the spaces around it and one pair of quotes. A quote without another stays: that is no
+// address and no name.
+func unquoted(value string) string {
+	value = strings.Trim(value, " \t")
+	if len(value) > 1 && value[0] == '"' && value[len(value)-1] == '"' {
+		value = strings.Trim(value[1:len(value)-1], " \t")
+	}
+	return value
+}
 
 // visitorUnknown stands for the address of a visitor who comes through a proxy that hides it.
 const visitorUnknown = "unknown"
@@ -99,15 +135,18 @@ func remoteHeader(r *http.Request) (header, address string) {
 	}
 	for _, name := range order {
 		for _, value := range slices.Backward(sent[name]) {
+			if strings.Trim(value, " \t") == "" {
+				continue
+			}
 			if v := remoteHop(strings.Split(value, ",")); v != "" {
 				return found(name, value, v)
 			}
 		}
 	}
 	for _, value := range slices.Backward(sent["forwarded"]) {
-		var hops []string
-		for _, m := range reForwardedFor.FindAllStringSubmatch(value, -1) {
-			hops = append(hops, m[1])
+		hops, _, ok := forwarded(value)
+		if !ok {
+			return found("forwarded", value, visitorUnknown)
 		}
 		if v := remoteHop(hops); v != "" {
 			return found("forwarded", value, v)
@@ -121,10 +160,7 @@ func remoteHeader(r *http.Request) (header, address string) {
 		}
 	}
 	for _, value := range sent["forwarded"] {
-		var names []string
-		for _, m := range reForwardedHost.FindAllStringSubmatch(value, -1) {
-			names = append(names, m[1])
-		}
+		_, names, _ := forwarded(value)
 		if namesOtherHost(names, host) {
 			return found("forwarded", value, visitorUnknown)
 		}
@@ -136,7 +172,7 @@ func remoteHeader(r *http.Request) (header, address string) {
 // asked for (as BareHost gives it). What can't be read as a name is another one.
 func namesOtherHost(names []string, host string) bool {
 	return slices.ContainsFunc(names, func(value string) bool {
-		if value = strings.Trim(value, " \t\""); value == "" {
+		if value = unquoted(value); value == "" {
 			return false
 		}
 		name := BareHost(value)
@@ -149,7 +185,7 @@ func namesOtherHost(names []string, host string) bool {
 // proxy added after it.
 func remoteHop(hops []string) string {
 	for _, hop := range slices.Backward(hops) {
-		hop = strings.Trim(hop, " \t\"")
+		hop = unquoted(hop)
 		bare := hop
 		if strings.HasPrefix(hop, "[") && strings.HasSuffix(hop, "]") {
 			bare = hop[1 : len(hop)-1]
@@ -204,11 +240,8 @@ func TellsVisitor(name string) bool {
 	return name == "forwarded" || strings.HasPrefix(name, "x-forwarded-") || endsWithAddressHeader(name)
 }
 
-// endsWithAddressHeader also knows X-Original-Forwarded-For and the like, which a second proxy makes of the first
-// one's header.
 func endsWithAddressHeader(name string) bool {
-	return strings.HasSuffix(name, "forwarded-for") ||
-		slices.ContainsFunc(addressHeaders, func(h string) bool { return strings.HasSuffix(name, h) })
+	return slices.ContainsFunc(addressHeaderEnds, func(end string) bool { return strings.HasSuffix(name, end) })
 }
 
 // Visitor is the address `lyn serve` tells the app it proxies to that r comes from: the one that connected, or when

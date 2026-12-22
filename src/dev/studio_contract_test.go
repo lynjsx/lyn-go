@@ -36,11 +36,11 @@ import (
 // The SHA-256 of lyn-php's src/Dev/ui files (branch studio-pages). When lyn-php changes one, copy it here again
 // and update its hash: never edit the copies.
 var lynPHPSharedUI = map[string]string{
-	"studio.html":          "b61b1208f682976271e48c3f02322f0183cafb99852bbd93ff229bcf3c431403",
-	"studio-graph.js":      "69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c",
-	"admin.html":           "9db13d259400e20d6bf354fabc84efa76c0f2383d833af903db3b1ad12124925",
-	"admin-login.html":     "6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530",
-	"admin-forbidden.html": "c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc",
+	"studio.html":          "1af507295f019ce5d2013dccbcea52c4df0565350ab44c1b7bfd67b395355c7c",
+	"studio-graph.js":      "7fa92d536a4584e9d39c6a51505d993c2cf44e47338fc7f1133c532c4e035125",
+	"admin.html":           "f9b534977f4673dbffa9e72bfd425f4fba7b3fb0e84acf7d586c30bf368269ec",
+	"admin-login.html":     "5220f7b6c6574481085bf999c6433bf12d7172de22af5c00d9eecd8f4c4ddc14",
+	"admin-forbidden.html": "0bed1b8ecdfe8ff33415ce8d042afc007ca486075eadeed1a5bd02b8ab32e16a",
 }
 
 func TestSharedUIFilesAreLynPHPs(t *testing.T) {

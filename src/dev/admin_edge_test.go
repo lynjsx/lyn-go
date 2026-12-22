@@ -585,3 +585,75 @@ func TestDirectiveBadgesAndValueTypes(t *testing.T) {
 }
 
 var _ = db.DialectSQLite
+
+// A role or group that doesn't exist is refused with its number, and nothing is changed: not the name in the same
+// request, and no id is stored that a later role could get.
+func TestAdminRefusesUnknownRolesAndGroups(t *testing.T) {
+	a := openConsole(t, AdminOptions{Auth: auth.NewManager(nil)}, nil)
+	_, m, _ := adminCall(t, a, http.MethodPost, "rbac/roles", map[string]any{"name": "Staff", "permissions": []string{"orders.view"}})
+	role := m["role"].(map[string]any)["id"]
+	_, m, _ = adminCall(t, a, http.MethodPost, "rbac/groups", map[string]any{"name": "Team", "roleIds": []any{role}, "memberIds": []string{"7"}})
+	group := m["group"].(map[string]any)["id"]
+	state := func() string {
+		_, m, _ := adminCall(t, a, http.MethodGet, "rbac", nil)
+		b, _ := json.Marshal([]any{m["roles"], m["groups"]})
+		return string(b)
+	}
+	before := state()
+	for _, c := range []struct {
+		action string
+		body   map[string]any
+		want   string
+	}{
+		{"rbac/groups", map[string]any{"id": group, "name": "Mine", "roleIds": []any{role, 9}, "memberIds": []string{"8"}}, "Role #9 not found."},
+		{"rbac/groups", map[string]any{"name": "Mine", "roleIds": []any{9}, "memberIds": []string{"8"}}, "Role #9 not found."},
+		{"rbac/groups", map[string]any{"id": 9, "name": "Mine", "roleIds": []any{role}}, "User group #9 not found."},
+		{"rbac/roles", map[string]any{"id": 9, "name": "Mine", "permissions": []string{"*"}}, "Role #9 not found."},
+	} {
+		code, m, _ := adminCall(t, a, http.MethodPost, c.action, c.body)
+		if code != http.StatusUnprocessableEntity || m["error"] != c.want {
+			t.Errorf("%s %v: %d %v", c.action, c.body, code, m)
+		}
+		if after := state(); after != before {
+			t.Errorf("%s %v changed\n%s\nto\n%s", c.action, c.body, before, after)
+		}
+	}
+}
+
+// The console's Refresh runs what loads by itself again: never a form or an action.
+func TestOnlyWhatIsReadLoadsByItself(t *testing.T) {
+	for typ, reads := range map[string]bool{lyn.AdminTable: true, lyn.AdminStats: true, lyn.AdminLog: true, lyn.AdminDetail: true, lyn.AdminChart: true,
+		lyn.AdminForm: false, lyn.AdminAction: false, lyn.AdminImport: false, lyn.AdminCustom: false} {
+		for _, set := range []*bool{nil, lyn.BoolPtr(true), lyn.BoolPtr(false)} {
+			a := openConsole(t, AdminOptions{Auth: auth.NewManager(nil)}, nil)
+			lyn.ResetAdmin()
+			lyn.AdminRegister("one", func() string { return "" }, lyn.AdminMeta{Type: typ, Title: "One", AutoLoad: set})
+			t.Cleanup(lyn.ResetAdmin)
+			_, m, _ := adminCall(t, a, http.MethodGet, "schema", nil)
+			items := m["items"].([]any)
+			want := reads && (set == nil || *set)
+			if len(items) != 1 || items[0].(map[string]any)["autoLoad"] != want {
+				t.Errorf("%s, AutoLoad %v: %v", typ, set != nil && *set, items)
+			}
+		}
+	}
+}
+
+// Addresses that the pages go to are of this site, or a site the app names.
+func TestAdminAddressesArePlain(t *testing.T) {
+	for _, bad := range []string{`/\other.example`, "/\t/other.example", "/a\nb", "/a\x00", "/a?x=1", "/a#x", "//a//b"} {
+		if _, err := NewAdmin(t.TempDir(), nil, AdminOptions{Prefix: bad}); err == nil {
+			t.Errorf("the prefix %q is taken: %v", bad, err)
+		}
+	}
+	for _, bad := range []string{"javascript:alert(1)", "//other.example", `/\other.example`, "/\t/other.example", "studio", "data:text/html,x"} {
+		if _, err := NewAdmin(t.TempDir(), nil, AdminOptions{StudioURL: bad}); err == nil {
+			t.Errorf("the Studio address %q is taken", bad)
+		}
+	}
+	for _, good := range []string{"/_lyn/studio", "https://studio.example/x", ""} {
+		if a, err := NewAdmin(t.TempDir(), nil, AdminOptions{Prefix: "back office/", StudioURL: good}); err != nil || a.Prefix() != "/back office" {
+			t.Errorf("%q: %v", good, err)
+		}
+	}
+}

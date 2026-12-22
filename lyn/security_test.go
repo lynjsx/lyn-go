@@ -53,6 +53,13 @@ func TestTrailingSlashRedirectNeverLeavesOrigin(t *testing.T) {
 		"/%2F%2Fevil.com/":    "/%2F%2Fevil.com",
 		"/a/../..//evil.com/": "/evil.com",
 		"//":                  "/",
+		"/%09/evil.com/":      "/%09/evil.com",
+		"/%0A/evil.com/":      "/%0A/evil.com",
+		"/%00/evil.com/":      "/%00/evil.com",
+		"/%5C%5Cevil.com/":    "/%5C%5Cevil.com",
+		"/%09%5Cevil.com/":    "/%09%5Cevil.com",
+		"//%09/evil.com":      "/%09/evil.com",
+		"/http:/evil.com/":    "/http:/evil.com",
 	}
 	for raw, want := range cases {
 		rec := httptest.NewRecorder()

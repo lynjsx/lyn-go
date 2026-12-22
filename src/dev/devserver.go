@@ -456,7 +456,8 @@ func newDevProxy(target *url.URL, secret string) *httputil.ReverseProxy {
 		if err != nil {
 			peer = pr.In.RemoteAddr
 		}
-		pr.Out.Header.Set("X-Forwarded-For", strings.Join(append(pr.In.Header.Values("X-Forwarded-For"), peer), ", "))
+		hops := slices.DeleteFunc(slices.Clone(pr.In.Header.Values("X-Forwarded-For")), func(v string) bool { return strings.TrimSpace(v) == "" })
+		pr.Out.Header.Set("X-Forwarded-For", strings.Join(append(hops, peer), ", "))
 		pr.Out.Header.Set(HeaderDevClient, visitor(pr.In))
 		pr.Out.Header.Set(HeaderDevSecret, secret)
 	}}

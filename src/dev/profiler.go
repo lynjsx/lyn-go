@@ -2,6 +2,8 @@ package dev
 
 import (
 	"cmp"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -298,12 +300,52 @@ func (s secrets) forget(entry *ProfiledRequest) {
 	}
 	entry.Queries = slices.Clone(entry.Queries)
 	for i, q := range entry.Queries {
-		q.SQL, q.Error = mask(q.SQL), mask(q.Error)
 		if q.Bindings != nil {
-			q.Bindings, _ = maskText(q.Bindings, mask).([]any)
+			q.Bindings, _ = maskText(maskBindings(q.SQL, q.Bindings), mask).([]any)
 		}
+		q.SQL, q.Error = mask(q.SQL), mask(q.Error)
 		entry.Queries[i] = q
 	}
+}
+
+// maskBindings shows a statement's values (db.Connection.LogBindings) without those of a secret column, and without
+// texts whose column the statement doesn't tell.
+func maskBindings(sqlText string, bindings []any) []any {
+	out := make([]any, len(bindings))
+	var positional []int // the bindings without a name
+	for i, v := range bindings {
+		if _, ok := v.(sql.NamedArg); !ok {
+			positional = append(positional, i)
+		}
+	}
+	byPosition, byName := placeholderColumns(sqlText, len(positional))
+	show := func(v any, columns []string) any {
+		value, err := driver.DefaultParameterConverter.ConvertValue(v) // of pointers, sql.NullString and the like
+		if err != nil {
+			return fmt.Sprintf("<%T>", v)
+		}
+		if b, ok := value.([]byte); ok {
+			value = string(b)
+		}
+		_, text := value.(string)
+		if value != nil && slices.ContainsFunc(columns, sensitiveKey) || text && slices.Contains(columns, unknownColumn) {
+			return redacted
+		}
+		return value
+	}
+	for n, i := range positional {
+		out[i] = show(bindings[i], byPosition[n])
+	}
+	for i, v := range bindings {
+		if named, ok := v.(sql.NamedArg); ok {
+			columns := append([]string{named.Name}, byName[named.Name]...)
+			if byName == nil {
+				columns = append(columns, unknownColumn)
+			}
+			out[i] = show(named.Value, columns)
+		}
+	}
+	return out
 }
 
 // reSecretText is what is a secret wherever it stands: a JWT, a password's hash.
