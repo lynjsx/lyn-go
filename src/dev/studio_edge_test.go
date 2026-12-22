@@ -119,13 +119,25 @@ func TestStudioOddTableNames(t *testing.T) {
 					return nil, nil, errors.New("permission denied for table secret")
 				}
 				if strings.HasPrefix(stmt, "PRAGMA table_info(") {
-					return []string{"cid", "name", "type", "notnull", "dflt_value", "pk"}, [][]driver.Value{{int64(0), "id", "INTEGER", int64(1), nil, int64(1)}}, nil
+					return []string{"cid", "name", "type", "notnull", "dflt_value", "pk"}, [][]driver.Value{
+						{int64(0), "id", "INTEGER", int64(1), nil, int64(1)}, {int64(1), "note", "TEXT", int64(0), nil, int64(0)}, {int64(2), "n", "INTEGER", int64(1), "0", int64(0)},
+					}, nil
 				}
 				if strings.Contains(stmt, "information_schema.columns") {
 					if len(args) != 1 || !slices.Contains(names, args[0].Value.(string)) {
 						t.Errorf("columns of %v", args)
 					}
-					return []string{"name", "kind", "nullable", "def"}, [][]driver.Value{{"id", "integer", "NO", nil}, {"note", "text", "YES", nil}, {"n", "integer", "no", "0"}}, nil
+					var none driver.Value
+					if driverName == "fnmysql" {
+						none = "NULL" // MariaDB says it that way
+					}
+					return []string{"name", "kind", "nullable", "def"}, [][]driver.Value{{"id", "INTEGER", "NO", nil}, {"note", "TEXT", "YES", none}, {"n", "INTEGER", "no", "0"}}, nil
+				}
+				if strings.Contains(stmt, "information_schema.key_column_usage") {
+					if len(args) != 1 || !slices.Contains(names, args[0].Value.(string)) || !strings.Contains(stmt, "'PRIMARY KEY'") {
+						t.Errorf("keys of %v: %s", args, stmt)
+					}
+					return []string{"name"}, [][]driver.Value{{"id"}}, nil
 				}
 				for _, n := range names {
 					switch {
@@ -145,6 +157,7 @@ func TestStudioOddTableNames(t *testing.T) {
 			if code != 200 || len(tables) != len(names) {
 				t.Fatalf("db/tables = %d %s", code, w.Body.String())
 			}
+			wantCols := `[{"default":null,"name":"id","nullable":false,"pk":true,"type":"INTEGER"},{"default":null,"name":"note","nullable":true,"pk":false,"type":"TEXT"},{"default":"0","name":"n","nullable":false,"pk":false,"type":"INTEGER"}]`
 			for i, n := range names {
 				table := tables[i].(map[string]any)
 				cols := table["columns"].([]any)
@@ -154,14 +167,11 @@ func TestStudioOddTableNames(t *testing.T) {
 					}
 					continue
 				}
-				if table["name"] != n || table["rows"] != 1.0 || len(cols) == 0 || cols[0].(map[string]any)["name"] != "id" || cols[0].(map[string]any)["required"] != true {
+				if table["name"] != n || table["rows"] != 1.0 || string(mustJSON(t, cols)) != wantCols {
 					t.Errorf("%q = %v", n, table)
 				}
-				if len(cols) == 3 && (cols[1].(map[string]any)["required"] != false || cols[2].(map[string]any)["required"] != false) {
-					t.Errorf("nullable and defaulted columns aren't required: %v", cols)
-				}
 				code, m, w := callStudio(t, s, "GET", "db/rows?table="+url.QueryEscape(n), "", nil)
-				if code != 200 || m["total"] != 1.0 || m["items"].([]any)[0].(map[string]any)["from"] != n {
+				if code != 200 || m["total"] != 1.0 || m["items"].([]any)[0].(map[string]any)["from"] != n || string(mustJSON(t, m["columns"])) != wantCols {
 					t.Errorf("rows of %q = %d %s", n, code, w.Body.String())
 				}
 			}
@@ -260,7 +270,7 @@ func TestStudioPagesOfRows(t *testing.T) {
 			t.Fatalf("%q = %d %s", q, code, w.Body.String())
 		}
 		got := [6]float64{float64(len(m["items"].([]any))), m["page"].(float64), m["perPage"].(float64), m["lastPage"].(float64), m["from"].(float64), m["to"].(float64)}
-		if got != want || m["total"] != 250.0 {
+		if got != want || m["total"] != 250.0 || m["hasMore"] != (want[1] < want[3]) {
 			t.Errorf("%q = %v, want %v", q, got, want)
 		}
 	}
@@ -859,7 +869,7 @@ func TestStudioQueueIDsAndRetries(t *testing.T) {
 		if code, m, _ := callStudio(t, s, "POST", "queue/forget", string(mustJSON(t, map[string]any{"id": id})), nil); code != 200 || m["ok"] != true || m["removed"] != 1.0 {
 			t.Errorf("forget %s = %d %v", id, code, m)
 		}
-		if code, m, _ := callStudio(t, s, "POST", "queue/forget", string(mustJSON(t, map[string]any{"id": id})), nil); code != 200 || m["ok"] != false || m["removed"] != 0.0 {
+		if code, m, _ := callStudio(t, s, "POST", "queue/forget", string(mustJSON(t, map[string]any{"id": id})), nil); code != 404 || !strings.Contains(m["error"].(string), "no failed job "+id) {
 			t.Errorf("forget %s again = %d %v", id, code, m)
 		}
 	}

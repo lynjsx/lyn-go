@@ -358,10 +358,12 @@ func (c *Connection) Tables(ctx context.Context) ([]string, error) {
 
 // ColumnInfo describes a column of an existing table.
 type ColumnInfo struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`     // as the database writes it: "INTEGER", "character varying"
-	Required   bool   `json:"required"` // NOT NULL without a default
-	PrimaryKey bool   `json:"primaryKey,omitempty"`
+	Name       string  `json:"name"`
+	Type       string  `json:"type"`     // as the database writes it: "INTEGER", "character varying"
+	Required   bool    `json:"required"` // NOT NULL without a default
+	Nullable   bool    `json:"nullable"`
+	Default    *string `json:"default"` // as the database writes it: "0", "CURRENT_TIMESTAMP"; nil without one
+	PrimaryKey bool    `json:"primaryKey,omitempty"`
 }
 
 // Columns lists the columns of table (its exact name, with any characters) in their order; none when there is no
@@ -377,6 +379,7 @@ func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, e
 			out = append(out, ColumnInfo{
 				Name: fmt.Sprint(r["name"]), Type: fmt.Sprint(r["type"]),
 				Required: fmt.Sprint(r["notnull"]) == "1" && r["dflt_value"] == nil, PrimaryKey: fmt.Sprint(r["pk"]) != "0",
+				Nullable: fmt.Sprint(r["notnull"]) == "0", Default: textOrNil(r["dflt_value"]),
 			})
 		}
 		return out, err
@@ -388,13 +391,39 @@ func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, e
 	}
 	rows, err := c.QueryRows(ctx, "SELECT column_name AS name, "+kind+" AS kind, is_nullable AS nullable, column_default AS def"+
 		" FROM information_schema.columns WHERE table_schema = "+schema+" AND table_name = "+c.placeholder(1)+" ORDER BY ordinal_position", table)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := c.QueryRows(ctx, "SELECT k.column_name AS name FROM information_schema.table_constraints t"+
+		" JOIN information_schema.key_column_usage k ON k.constraint_schema = t.constraint_schema"+
+		" AND k.constraint_name = t.constraint_name AND k.table_schema = t.table_schema AND k.table_name = t.table_name"+
+		" WHERE t.constraint_type = 'PRIMARY KEY' AND t.table_schema = "+schema+" AND t.table_name = "+c.placeholder(1), table)
+	if err != nil {
+		return nil, err
+	}
+	inKey := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		inKey[fmt.Sprint(k["name"])] = true
+	}
 	for _, r := range rows {
+		nullable, name := !strings.EqualFold(fmt.Sprint(r["nullable"]), "NO"), fmt.Sprint(r["name"])
+		if c.Dialect == DialectMySQL && nullable && r["def"] == "NULL" {
+			r["def"] = nil // MariaDB writes out that there is none (a default text would have quotes)
+		}
 		out = append(out, ColumnInfo{
-			Name: fmt.Sprint(r["name"]), Type: fmt.Sprint(r["kind"]),
-			Required: strings.EqualFold(fmt.Sprint(r["nullable"]), "NO") && r["def"] == nil,
+			Name: name, Type: fmt.Sprint(r["kind"]), Required: !nullable && r["def"] == nil,
+			Nullable: nullable, Default: textOrNil(r["def"]), PrimaryKey: inKey[name],
 		})
 	}
-	return out, err
+	return out, nil
+}
+
+func textOrNil(v any) *string {
+	if v == nil {
+		return nil
+	}
+	s := fmt.Sprint(v)
+	return &s
 }
 
 func columnSQL(col *ColumnDef, d Dialect) string {

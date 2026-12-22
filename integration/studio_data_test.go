@@ -62,7 +62,7 @@ func TestStudioBrowsesRealTables(t *testing.T) {
 			}
 		}
 		drop := func() {
-			for _, n := range append([]string{"it_values", "it_many", "it_empty"}, names...) {
+			for _, n := range append([]string{"it_values", "it_many", "it_empty", "it_keys"}, names...) {
 				_, _ = conn.DB.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+conn.QuoteName(n))
 			}
 		}
@@ -80,6 +80,7 @@ func TestStudioBrowsesRealTables(t *testing.T) {
 		} else {
 			exec(`INSERT INTO it_values VALUES (9007199254740993, 12345678901234.5678, x'00ff10', '2026-01-02 03:04:05', NULL, 'line\n</script>')`)
 		}
+		exec("CREATE TABLE it_keys (shop INT NOT NULL, " + conn.QuoteName("the no") + " INT NOT NULL, code VARCHAR(20) NOT NULL UNIQUE, qty INT NOT NULL DEFAULT 5, note VARCHAR(20), PRIMARY KEY (shop, " + conn.QuoteName("the no") + "))")
 		exec("CREATE TABLE it_empty (id INT)")
 		exec("CREATE TABLE it_many (id INT)")
 		var many []string
@@ -112,6 +113,15 @@ func TestStudioBrowsesRealTables(t *testing.T) {
 			} else if row := items[0].(map[string]any); row["note"] != "it's 😀" || fmt.Sprint(row["the id"]) != fmt.Sprint(i) {
 				t.Errorf("row of %s: %v", n, row)
 			}
+		}
+		var keys []string
+		for _, one := range columnsOf["it_keys"] {
+			c := one.(map[string]any)
+			keys = append(keys, fmt.Sprint(c["name"], " nullable=", c["nullable"], " default=", c["default"], " pk=", c["pk"]))
+		}
+		if got, want := strings.Join(keys, "; "), "shop nullable=false default=<nil> pk=true; the no nullable=false default=<nil> pk=true; "+
+			"code nullable=false default=<nil> pk=false; qty nullable=false default=5 pk=false; note nullable=true default=<nil> pk=false"; got != want {
+			t.Errorf("columns of it_keys:\n%s, want\n%s", got, want)
 		}
 		if rowsOf["it_empty"] != 0.0 || rowsOf["it_many"] != 450.0 {
 			t.Errorf("counts: %v %v", rowsOf["it_empty"], rowsOf["it_many"])

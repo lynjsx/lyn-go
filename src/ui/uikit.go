@@ -46,12 +46,16 @@ type CatalogEntry struct {
 
 // Bundle is the portable `.lyn-ui.json` interchange format for sharing `.lyng` components.
 type Bundle struct {
-	Schema      string `json:"schema"`
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Author      string `json:"author,omitempty"`
-	Description string `json:"description,omitempty"`
-	Source      string `json:"source"`
+	Schema      string   `json:"schema"`
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Description string   `json:"description"`
+	Author      string   `json:"author"`
+	License     string   `json:"license"`
+	Tags        []string `json:"tags"`
+	Components  []string `json:"components"` // what the source defines
+	Source      string   `json:"source"`
+	Requires    []string `json:"requires,omitempty"` // the project's other components it uses: they must be there first
 }
 
 // RemoteItem describes a component advertised in a GitHub registry.json.
@@ -249,11 +253,41 @@ func InstallBundleJSON(raw []byte, destDir string, force bool) (string, error) {
 	if strings.TrimSpace(b.Source) == "" {
 		return "", fmt.Errorf("ui: bundle %q contains empty source", b.Name)
 	}
+	if err := checkRequires(b.Name, b.Requires, destDir); err != nil {
+		return "", err
+	}
 	return InstallSource(b.Name, b.Source, destDir, force)
 }
 
+// checkRequires refuses a component that uses others which destDir's project doesn't have: the app wouldn't build
+// with it.
+func checkRequires(name string, requires []string, destDir string) error {
+	if len(requires) == 0 {
+		return nil
+	}
+	missing := []string{}
+	have := map[string]bool{}
+	if res, _ := compiler.CompileProject(projectRoot(destDir), false); res != nil {
+		for _, u := range res.Units {
+			for _, c := range u.Components {
+				have[c.Name] = true
+			}
+		}
+	}
+	for _, r := range requires {
+		if !have[r] {
+			missing = append(missing, r)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("ui: %s needs %s, which this project doesn't have: install that first", name, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // ExportBundle packages a .lyng component as a bundle after checking that it compiles. Empty fields of meta
-// get the file's name and version 1.0.0.
+// get the file's name, version 1.0.0, the license MIT and the tag lyn-ui. The components of its project that it
+// uses are named in Requires.
 func ExportBundle(componentPath string, meta Bundle) (*Bundle, error) {
 	raw, err := os.ReadFile(componentPath)
 	if err != nil {
@@ -268,14 +302,36 @@ func ExportBundle(componentPath string, meta Bundle) (*Bundle, error) {
 	if !reSafeCompName.MatchString(name) {
 		return nil, fmt.Errorf("ui: invalid component name %q", name)
 	}
-	if _, err := compiler.CompileSingleFile(filepath.Base(componentPath), "components", src); err != nil {
+	compiled, err := compiler.CompileSingleFile(filepath.Base(componentPath), "components", src)
+	if err != nil {
 		return nil, fmt.Errorf("ui: export blocked by compile error: %w", err)
 	}
-	version := meta.Version
-	if version == "" {
-		version = "1.0.0"
+	b := meta
+	b.Schema, b.Name, b.Source, b.Components = BundleSchema, name, src, nil
+	for _, c := range compiled.Unit.Components {
+		b.Components = append(b.Components, c.Name)
 	}
-	return &Bundle{Schema: BundleSchema, Name: name, Version: version, Author: meta.Author, Description: meta.Description, Source: src}, nil
+	if b.Components == nil {
+		return nil, fmt.Errorf("ui: there is no component in %s", filepath.Base(componentPath))
+	}
+	if b.Version == "" {
+		b.Version = "1.0.0"
+	}
+	if b.License == "" {
+		b.License = "MIT"
+	}
+	if b.Description == "" {
+		b.Description = "Shareable Lyn UI component (" + name + ")"
+	}
+	if b.Tags == nil {
+		b.Tags = []string{"lyn-ui"}
+	}
+	if root := projectRoot(filepath.Dir(componentPath)); isProject(root) {
+		if res, _ := compiler.CompileProject(root, false); res != nil {
+			b.Requires = res.ComponentsUsedBy(componentPath)
+		}
+	}
+	return &b, nil
 }
 
 // Add installs a built-in UI Kit component into the project's components folder (lyn.json's "components",
@@ -291,23 +347,9 @@ func Add(name, projectDir string, opts ...InstallOptions) (string, error) {
 
 // Export packages a `.lyng` component into a portable `.lyn-ui.json` bundle after verifying it compiles.
 func Export(componentPath, outPath string) error {
-	raw, err := os.ReadFile(componentPath)
+	bundle, err := ExportBundle(componentPath, Bundle{})
 	if err != nil {
 		return err
-	}
-	src := string(raw)
-	base := strings.TrimSuffix(filepath.Base(componentPath), filepath.Ext(componentPath))
-	if !reSafeCompName.MatchString(base) {
-		return fmt.Errorf("ui: invalid component file name %q", base)
-	}
-	if _, err := compiler.CompileSingleFile(filepath.Base(componentPath), "components", src); err != nil {
-		return fmt.Errorf("ui: export blocked by compile error: %w", err)
-	}
-	bundle := Bundle{
-		Schema:  BundleSchema,
-		Name:    base,
-		Version: "1.0.0",
-		Source:  src,
 	}
 	data, _ := json.MarshalIndent(bundle, "", "  ") // a struct of plain strings always marshals
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
@@ -324,17 +366,7 @@ func Install(bundlePath, projectDir string, opts ...InstallOptions) (string, err
 	if err != nil {
 		return "", err
 	}
-	var b Bundle
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return "", fmt.Errorf("ui: invalid bundle JSON: %w", err)
-	}
-	if b.Schema != BundleSchema {
-		return "", fmt.Errorf("ui: unsupported bundle schema %q (expected %q)", b.Schema, BundleSchema)
-	}
-	if strings.TrimSpace(b.Source) == "" {
-		return "", fmt.Errorf("ui: bundle %q contains empty source", b.Name)
-	}
-	return validateAndWriteComponent(b.Name, b.Source, projectDir, forceInstall(opts))
+	return InstallBundleJSON(raw, ComponentsDir(projectDir), forceInstall(opts))
 }
 
 // ListRemote fetches `registry.json` from a GitHub HTTPS component repository (default `lynjsx/go-components`).

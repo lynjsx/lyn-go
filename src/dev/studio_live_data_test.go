@@ -337,7 +337,7 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 		t.Fatalf("demo = %d %.1500s", code, page)
 	}
 	// An origin of its own wherever it is opened, in no other site's frame, with all its scripts in it
-	if csp := w.Header().Get("Content-Security-Policy"); csp != "sandbox allow-scripts; frame-ancestors 'self'" || w.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+	if csp := w.Header().Get("Content-Security-Policy"); csp != "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'" || w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
 		t.Errorf("the demo's page isn't sandboxed: %v", w.Header())
 	}
 	if strings.Contains(page, ` src="`) || !strings.Contains(page, "<script data-lyn-runtime>") || !strings.Contains(page, "<script data-lyn-components>") {
@@ -352,7 +352,7 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 		}
 	}
 	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/Panic.lyng", "", frame)
-	if code != 502 || !strings.Contains(w.Body.String(), "didn't run") {
+	if code != 500 || !strings.Contains(w.Body.String(), "didn't run") {
 		t.Errorf("a failing demo = %d %.300s", code, w.Body.String())
 	}
 	// Why it failed must show in Studio's frame too
@@ -360,11 +360,11 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 		t.Errorf("a failing demo's headers: %v", w.Header())
 	}
 	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/Broken.lyng", "", frame)
-	if code != 502 || !strings.Contains(w.Body.String(), "doesn't build") || !strings.Contains(w.Body.String(), "demo.lyng") {
+	if code != 500 || !strings.Contains(w.Body.String(), "doesn't build") || !strings.Contains(w.Body.String(), "demo.lyng") {
 		t.Errorf("a demo with a mistake = %d %.600s", code, w.Body.String())
 	}
 	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/README.md", "", frame)
-	if code != 502 || !strings.Contains(w.Body.String(), "needs a component") {
+	if code != 500 || !strings.Contains(w.Body.String(), "needs a component") {
 		t.Errorf("a demo in Markdown = %d %.300s", code, w.Body.String())
 	}
 	left, _ := os.ReadDir(filepath.Join(s.RootDir, ".lyn-cache", "studio-demos"))

@@ -14,10 +14,12 @@ import (
 
 // QueryNote is one SQL statement a request ran.
 type QueryNote struct {
+	Connection string  `json:"connection"` // its name: "default"
 	SQL        string  `json:"sql"`
 	Bindings   []any   `json:"bindings"` // redacted to type placeholders unless the connection logs bindings
 	Rows       int     `json:"rows"`     // rows read (SELECT) or affected (other statements), -1 when unknown
 	DurationMs float64 `json:"durationMs"`
+	Time       float64 `json:"time"` // when it had run, in seconds since the epoch
 	Error      string  `json:"error,omitempty"`
 }
 

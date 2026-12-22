@@ -908,14 +908,13 @@ func (s *Studio) apiDbTables(ctx context.Context) (any, error) {
 	}
 	tables := []map[string]any{}
 	for _, name := range names {
-		table := map[string]any{"name": name, "rows": nil, "columns": []db.ColumnInfo{}}
+		table := map[string]any{"name": name, "rows": nil, "columns": []map[string]any{}}
 		n, err := countRows(ctx, conn, name)
 		if err == nil {
 			table["rows"] = n
 			var cols []db.ColumnInfo
-			if cols, err = conn.Columns(ctx, name); cols != nil {
-				table["columns"] = cols
-			}
+			cols, err = conn.Columns(ctx, name)
+			table["columns"] = shownColumns(cols)
 		}
 		if err != nil {
 			// One table that can't be read (no permission, a missing extension) doesn't hide the others
@@ -1043,9 +1042,6 @@ func (s *Studio) apiDbRows(r *http.Request) (any, error) {
 		return nil, err
 	}
 	cols, _ := conn.Columns(ctx, table)
-	if cols == nil {
-		cols = []db.ColumnInfo{}
-	}
 	from, to := 0, 0
 	if len(items) > 0 {
 		from = (page-1)*perPage + 1
@@ -1053,8 +1049,17 @@ func (s *Studio) apiDbRows(r *http.Request) (any, error) {
 	}
 	return map[string]any{
 		"items": shownRows(items), "total": total, "page": page, "perPage": perPage, "lastPage": lastPage,
-		"from": from, "to": to, "columns": cols,
+		"hasMore": page < lastPage, "from": from, "to": to, "columns": shownColumns(cols),
 	}, nil
+}
+
+// shownColumns describes a table's columns the way every Lyn port does.
+func shownColumns(cols []db.ColumnInfo) []map[string]any {
+	out := make([]map[string]any, len(cols)) // (never null)
+	for i, c := range cols {
+		out[i] = map[string]any{"name": c.Name, "type": c.Type, "nullable": c.Nullable, "default": c.Default, "pk": c.PrimaryKey}
+	}
+	return out
 }
 
 // maxSQLRows is how many rows of a SELECT the SQL Runner returns (count says how many there were).
@@ -1194,6 +1199,16 @@ func (s *Studio) queueStats(ctx context.Context) map[string]any {
 	return map[string]any{"pending": st.Pending, "delayed": st.Delayed, "reserved": st.Reserved, "failed": st.Failed, "queues": queues}
 }
 
+// unixOf is the first of the times that is set, in seconds since the epoch; 0 without one.
+func unixOf(times ...time.Time) int64 {
+	for _, t := range times {
+		if !t.IsZero() {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
 // unixOrNil is a time as the queue tab reads it: seconds since the epoch.
 func unixOrNil(t time.Time) any {
 	if t.IsZero() {
@@ -1250,9 +1265,9 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 		jobs = append(jobs, map[string]any{
 			"id": env.ID, "queue": queueName(env.Queue), "name": env.Name, "payload": payloadOf(env.Payload),
 			"attempts": env.Attempts, "maxAttempts": env.MaxTries, "priority": env.Priority,
-			"availableAt": unixOrNil(env.AvailableAt), "reservedAt": unixOrNil(env.ReservedAt),
+			"availableAt": unixOf(env.AvailableAt, env.CreatedAt), "reservedAt": unixOrNil(env.ReservedAt),
 			"reservedBy": nullIfEmpty(env.ReservedBy), "uniqueKey": nullIfEmpty(env.UniqueKey), "lastError": nil,
-			"createdAt": unixOrNil(env.CreatedAt),
+			"createdAt": unixOf(env.CreatedAt, env.AvailableAt),
 		})
 	}
 	failedOut := []map[string]any{}
@@ -1262,7 +1277,8 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 			"id": failedJobNumber(f.ID), "jobId": f.ID, "queue": queueName(f.Queue), "name": f.Name,
 			"payload":         string(f.Payload), // the page shows it as it is stored
 			"exception_class": "error", "error_message": f.Error, "attempts": f.Attempts,
-			"failed_at": unixOrNil(f.FailedAt),
+			"trace":     nil, // (a Go error doesn't say where it was made)
+			"failed_at": unixOf(f.FailedAt),
 		})
 	}
 	names := map[string][2]string{} // of jobs whose progress was reported from outside the job
@@ -1284,15 +1300,24 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 			n = [2]string{queueName(p.Queue), p.Name}
 		}
 		progress = append(progress, map[string]any{
-			"jobId": p.JobID, "queue": nullIfEmpty(n[0]), "name": nullIfEmpty(n[1]), "status": p.Status,
-			"progress": p.Progress, "message": nullIfEmpty(p.Message), "error": nullIfEmpty(p.Error),
-			"updatedAt": unixOrNil(p.UpdatedAt),
+			"jobId": p.JobID, "queue": n[0], "name": n[1], "status": p.Status,
+			"progress": p.Progress, "message": p.Message, "result": shownResult(p.Result), "error": nullIfEmpty(p.Error),
+			"updatedAt": unixOf(p.UpdatedAt),
 		})
 	}
 	return map[string]any{
 		"connected": true, "initialized": true, "driver": fmt.Sprintf("%T", drv),
 		"stats": s.queueStats(ctx), "jobs": jobs, "failed": failedOut, "progress": progress,
 	}, nil
+}
+
+// shownResult is what a job reported as its result; text that says so when it can't be sent as JSON.
+func shownResult(v any) any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "not shown: " + err.Error()
+	}
+	return json.RawMessage(raw)
 }
 
 func (s *Studio) apiQueueWork(r *http.Request) (any, error) {
@@ -1423,11 +1448,10 @@ func (s *Studio) apiQueueForget(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	removed := 0
-	if ok {
-		removed = 1
+	if !ok {
+		return nil, errStatus(http.StatusNotFound, fmt.Sprintf("There is no failed job %s: it was retried or removed already", id))
 	}
-	return map[string]any{"ok": ok, "removed": removed, "stats": s.queueStats(ctx)}, nil
+	return map[string]any{"ok": true, "removed": 1, "stats": s.queueStats(ctx)}, nil
 }
 
 // apiCache lists the cache's keys, never its values: those may be what one visitor saw.

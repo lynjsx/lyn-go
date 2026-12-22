@@ -587,7 +587,10 @@ func (c *Connection) noteQuery(ctx context.Context, query string, args []any, du
 	if bindings == nil {
 		bindings = []any{}
 	}
-	note := lyn.QueryNote{SQL: query, Bindings: bindings, Rows: rows, DurationMs: float64(dur.Microseconds()) / 1000.0}
+	note := lyn.QueryNote{
+		Connection: c.Name, SQL: query, Bindings: bindings, Rows: rows, DurationMs: float64(dur.Microseconds()) / 1000.0,
+		Time: float64(time.Now().UnixMicro()) / 1e6,
+	}
 	if err != nil {
 		note.Error = err.Error()
 	}

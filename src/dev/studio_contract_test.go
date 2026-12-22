@@ -152,6 +152,7 @@ func callStudio(t *testing.T, s *Studio, method, action, body string, edit func(
 	}
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
+	checkShape(t, action, w, nil)
 	var m map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &m)
 	return w.Code, m, w

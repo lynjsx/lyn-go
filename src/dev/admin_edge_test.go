@@ -34,6 +34,7 @@ func adminCall(t *testing.T, a *Admin, method, action string, body any) (int, ma
 	t.Helper()
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, mkAdminReq(method, "/_lyn/admin/api/"+action, body, true))
+	checkShape(t, action, w, nil)
 	return w.Code, parityJSON(t, w), w
 }
 

@@ -1532,9 +1532,9 @@ type AdminItemSchema struct {
 	Description  string             `json:"description"`
 	Icon         string             `json:"icon"`
 	Order        int                `json:"order"`
-	Ability      string             `json:"ability,omitempty"`
+	Ability      string             `json:"ability"`
 	Method       string             `json:"method"`
-	Path         string             `json:"path,omitempty"`
+	Path         string             `json:"path"`
 	Fn           string             `json:"fn"`
 	Placeholders []string           `json:"placeholders"`
 	HasUpload    bool               `json:"hasUpload"`
@@ -1542,11 +1542,22 @@ type AdminItemSchema struct {
 	Columns      []string           `json:"columns"`
 	Attributes   []string           `json:"attributes"` // the directives, as display strings (//lyn:auth admin)
 	Source       string             `json:"source"`
-	Confirm      string             `json:"confirm,omitempty"`
+	Confirm      string             `json:"confirm"`
 	Danger       bool               `json:"danger"`
 	AutoLoad     bool               `json:"autoLoad"`
 	SubmitLabel  string             `json:"submitLabel"`
 	Discovery    string             `json:"discovery"` // "attribute" (//lyn:admin), "registered", "convention"
+}
+
+// MarshalJSON sends null, not an empty text, for an ability, a path or a question that the item doesn't have.
+func (i AdminItemSchema) MarshalJSON() ([]byte, error) {
+	type fields AdminItemSchema
+	return json.Marshal(struct {
+		fields
+		Ability any `json:"ability"`
+		Path    any `json:"path"`
+		Confirm any `json:"confirm"`
+	}{fields(i), nullIfEmpty(i.Ability), nullIfEmpty(i.Path), nullIfEmpty(i.Confirm)})
 }
 
 // AdminGroupSchema describes an aggregated top-level tab in `/_lyn/admin`.

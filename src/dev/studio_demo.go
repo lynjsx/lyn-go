@@ -114,7 +114,7 @@ func runDemoStep(ctx context.Context, timeout time.Duration, dir string, env []s
 
 // demoCSP makes the demo's page an origin of its own that may run scripts and nothing else, wherever it is opened:
 // it can't read Studio, the app's pages, cookies or storage, nor call them as the developer.
-const demoCSP = "sandbox allow-scripts; frame-ancestors 'self'"
+const demoCSP = "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'"
 
 func (s *Studio) apiUiRemoteDemo(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
@@ -134,7 +134,7 @@ func (s *Studio) apiUiRemoteDemo(w http.ResponseWriter, r *http.Request) {
 	repo, branch := remoteCoords(q.Get)
 	page, err := s.renderRemoteDemo(r.Context(), repo, branch, file, demo)
 	if err != nil {
-		text(http.StatusBadGateway, err.Error())
+		text(http.StatusInternalServerError, err.Error())
 		return
 	}
 	h.Set("Content-Type", "text/html; charset=utf-8")

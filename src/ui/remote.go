@@ -663,6 +663,13 @@ func InstallRemotePinned(ctx context.Context, file, destDir, repo, branch, commi
 		if n, ok := preview.Bundle["name"].(string); ok && n != "" {
 			name = n
 		}
+		var b Bundle
+		if raw, err := json.Marshal(preview.Bundle["requires"]); err == nil {
+			_ = json.Unmarshal(raw, &b.Requires)
+		}
+		if err := checkRequires(name, b.Requires, destDir); err != nil {
+			return nil, err
+		}
 	}
 	path, err := InstallSource(name, src, destDir, force)
 	if err != nil {
@@ -715,6 +722,16 @@ func readLock(path string) (*uiLock, error) {
 	return lock, nil
 }
 
+// isProject says whether dir has a lyn.json or go.mod of its own.
+func isProject(dir string) bool {
+	for _, marker := range []string{"lyn.json", "go.mod"} {
+		if fi, err := os.Stat(filepath.Join(dir, marker)); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 // projectRoot is the nearest folder at or above dir with lyn.json or go.mod, else dir.
 func projectRoot(dir string) string {
 	abs, err := filepath.Abs(dir)
@@ -722,10 +739,8 @@ func projectRoot(dir string) string {
 		return dir
 	}
 	for cur := abs; ; cur = filepath.Dir(cur) {
-		for _, marker := range []string{"lyn.json", "go.mod"} {
-			if fi, err := os.Stat(filepath.Join(cur, marker)); err == nil && !fi.IsDir() {
-				return cur
-			}
+		if isProject(cur) {
+			return cur
 		}
 		if filepath.Dir(cur) == cur {
 			return abs

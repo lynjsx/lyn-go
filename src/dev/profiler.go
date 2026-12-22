@@ -32,7 +32,7 @@ type ProfiledRequest struct {
 	DurationMs float64           `json:"durationMs"`
 	MemoryMb   float64           `json:"memoryMb"`
 	Kind       string            `json:"kind"`
-	Route      ProfiledRoute     `json:"route"`
+	Route      *ProfiledRoute    `json:"route"` // null when the request reached no page, endpoint or server function
 	Params     ProfiledParams    `json:"params"`
 	Headers    map[string]string `json:"headers"`
 	Context    ProfiledContext   `json:"context"`
@@ -114,9 +114,6 @@ func (p *Profiler) RecordRequest(rec lyn.RequestRecord) {
 		DurationMs: rec.DurationMs,
 		MemoryMb:   math.Round(float64(mem.HeapAlloc)/1048576*10) / 10,
 		Kind:       rec.Kind,
-		Route: ProfiledRoute{
-			Kind: rec.Kind, Pattern: rec.Pattern, Handler: rec.Handler, Params: nonNilStrings(rec.RouteParams),
-		},
 		Params: ProfiledParams{
 			Query: redactedQuery(uri),
 			Route: nonNilStrings(rec.RouteParams),
@@ -131,6 +128,9 @@ func (p *Profiler) RecordRequest(rec lyn.RequestRecord) {
 		QueryCount: rec.QueryCount,
 		TotalSQLMs: math.Round(rec.TotalSQLMs*100) / 100,
 		Queries:    rec.Queries,
+	}
+	if rec.Handler != "" || rec.Pattern != "" {
+		entry.Route = &ProfiledRoute{Kind: rec.Kind, Pattern: rec.Pattern, Handler: rec.Handler, Params: nonNilStrings(rec.RouteParams)}
 	}
 	if entry.Queries == nil {
 		entry.Queries = []lyn.QueryNote{}
