@@ -9,8 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MIN_ALL=97.2      # the whole library
-MIN_CONSOLES=97.2 # Lyn Studio, the Admin Console and what reads and writes a project's files
+MIN_ALL=97.5      # the whole library
+MIN_CONSOLES=97.6 # Lyn Studio, the Admin Console and what reads and writes a project's files
 CONSOLES='^(internal/|src/(dev|ui|scaffold)/|src/cli/(scaffold|crud)|src/db/project|src/cache/listing|lyn/(app|request_notes))'
 
 profile=${1:-cover.out}

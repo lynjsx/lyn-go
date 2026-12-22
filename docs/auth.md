@@ -720,7 +720,7 @@ func Toolbar() lyn.Node {
 
 **2. Define Permission Objects, Roles, and User Groups in Go:**
 
-When a database is attached (`db.SetDefault(conn)` or `auth.DefaultPermissions.SetDB(conn)`), `src/auth`
+When a database is attached (`db.Connect(driver, dsn)` or `auth.DefaultPermissions.SetDB(conn)`), `src/auth`
 auto-creates and persists to 7 SQL tables (`lyn_permission_objects`, `lyn_roles`, `lyn_role_permissions`,
 `lyn_user_groups`, `lyn_user_group_members`, `lyn_group_roles`, `lyn_user_roles`). Without a database, it
 uses a thread-safe in-memory store automatically.

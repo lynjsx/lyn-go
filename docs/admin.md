@@ -195,7 +195,7 @@ func BillingCard() lyn.Node { ... }
 - **Wildcards**: `*` matches everything; `catalog.*` matches `catalog.view`, `catalog.manage`, etc.; `billing:*` matches `billing:export`.
 - **OR expressions**: `catalog.export|catalog.admin` allows either permission.
 - **Roles and groups that aren't there**: creating or changing a role, a group or a user's roles with an id that doesn't exist is an error (`Role #9 not found.`) and changes nothing: an unknown id kept for later would be granted when a role gets it. In the console that is a `422`, or a `404` for the role or group being changed.
-- **Database & In-Memory Fallback**: When a SQL connection is configured (`db.SetDefault(conn)` or `auth.DefaultPermissions.SetDB(conn)`), Lyn auto-creates and persists to 7 tables:
+- **Database & In-Memory Fallback**: When a SQL connection is configured (`db.Connect(driver, dsn)` or `auth.DefaultPermissions.SetDB(conn)`), Lyn auto-creates and persists to 7 tables:
   - `lyn_permission_objects`
   - `lyn_roles`
   - `lyn_role_permissions`

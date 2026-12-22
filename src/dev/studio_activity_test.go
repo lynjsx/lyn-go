@@ -614,6 +614,26 @@ func TestStudioIsNotTraced(t *testing.T) {
 	if spans := trace.RecentSpans(); len(spans) != 0 {
 		t.Errorf("spans %v", spans)
 	}
+	// Also when the app traces its database and not its requests
+	conn := fnDB(t, "fnsqlite", func(string, []driver.NamedValue) ([]string, [][]driver.Value, error) {
+		return []string{"name"}, [][]driver.Value{{"orders"}}, nil
+	})
+	t.Cleanup(conn.AddQueryHook(func(q db.QueryLogEntry) { // (what trace.InstrumentAll does for the default connection)
+		_, sp := trace.Start(q.Ctx, "db.query")
+		sp.End()
+	}))
+	s.DB = conn
+	for _, action := range []string{"db/tables", "db/rows?table=orders", "queue"} {
+		if code, _, w := callStudio(t, s, "GET", action, "", nil); code != 200 {
+			t.Fatalf("%s = %d %s", action, code, w.Body.String())
+		}
+	}
+	if spans := trace.RecentSpans(); len(spans) != 0 {
+		t.Errorf("Studio's own query is kept: %v", spans)
+	}
+	if _, err := conn.QueryRows(context.Background(), "SELECT name FROM t"); err != nil || len(trace.RecentSpans()) != 1 {
+		t.Errorf("the app's own isn't: %v %v", err, trace.RecentSpans())
+	}
 }
 
 // --------------------------------------------------------------------------------------- Several connections

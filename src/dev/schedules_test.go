@@ -69,7 +69,7 @@ func registerTestTasks(s *schedule.Scheduler) {
 	}
 	const never = "0 0 31 2 *" // (the scheduler runs in this process)
 	tokyo, _ := time.LoadLocation("Asia/Tokyo")
-	s.Call("notes", does(func() { note("ran", "x"); fmt.Println("</script>printed") })).DailyAt("03:00").Describe("Old <files> go").Timezone(tokyo)
+	s.Call("notes", does(func() { note("ran", "x"); fmt.Println("</script>printed"); fmt.Fprintln(os.Stderr, "said by a task") })).DailyAt("03:00").Describe("Old <files> go").Timezone(tokyo)
 	s.Call("fails", func(context.Context) error { return errors.New("redis://app:" + theSecret + "@cache.internal said no") })
 	s.Call("says nothing", func(context.Context) error { return errors.New("") })
 	s.Call("panics", does(func() { panic("password=" + theSecret + " was wrong") }))
@@ -132,6 +132,36 @@ func until(t *testing.T, what string, that func() bool) {
 	for end := time.Now().Add(20 * time.Second); !that(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("%s: not within 20 s", what)
+		}
+	}
+}
+
+// lyn serve reads the app's standard error to the end before it starts the next build: a task that goes on longer than
+// the app must not hold it open.
+func TestRunNowLeavesTheErrorPipeAlone(t *testing.T) {
+	s := taskStudio(t)
+	stdout, stderr := os.Stdout, os.Stderr
+	t.Cleanup(func() { os.Stdout, os.Stderr = stdout, stderr })
+	for secret, wants := range map[string]bool{"": true, "a secret": false} {
+		t.Setenv(EnvDevProxySecret, secret)
+		dir := t.TempDir()
+		for name, to := range map[string]**os.File{"out": &os.Stdout, "err": &os.Stderr} {
+			f, err := os.Create(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			*to = f
+		}
+		m := runNow(t, s, "0:notes")
+		os.Stdout, os.Stderr = stdout, stderr
+		said := map[string]bool{}
+		for _, name := range []string{"out", "err"} {
+			b, _ := os.ReadFile(filepath.Join(dir, name))
+			said[name] = strings.Contains(string(b), "said by a task")
+		}
+		if m["ok"] != true || said["err"] != wants || said["out"] == wants {
+			t.Errorf("secret %q: %v, said in %v", secret, m, said)
 		}
 	}
 }

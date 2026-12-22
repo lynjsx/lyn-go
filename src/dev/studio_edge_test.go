@@ -27,6 +27,7 @@ import (
 	"github.com/lynjsx/lyn-go/src/db"
 	"github.com/lynjsx/lyn-go/src/queue"
 	"github.com/lynjsx/lyn-go/src/service"
+	"github.com/lynjsx/lyn-go/src/trace"
 	"github.com/lynjsx/lyn-go/src/ui"
 )
 
@@ -905,7 +906,14 @@ func TestStudioQueueLimitsAndErrors(t *testing.T) {
 	mem := queue.NewMemoryDriver()
 	queue.UseDriver(mem)
 	ran := 0
-	queue.Register("edge_job", func(context.Context, map[string]any) error { ran++; return nil })
+	trace.ClearRecent()
+	t.Cleanup(trace.ClearRecent)
+	queue.Register("edge_job", func(ctx context.Context, _ map[string]any) error {
+		_, sp := trace.Start(ctx, "a job of the app")
+		sp.End()
+		ran++
+		return nil
+	})
 	for i := range 130 {
 		if err := mem.Push(ctx, queue.Envelope{ID: fmt.Sprintf("j%03d", i), Name: "edge_job", Queue: []string{"default", "mail"}[i%2], Payload: json.RawMessage(`{"n":` + fmt.Sprint(i) + `}`), MaxTries: 1, CreatedAt: time.Now()}); err != nil {
 			t.Fatal(err)
@@ -942,6 +950,9 @@ func TestStudioQueueLimitsAndErrors(t *testing.T) {
 	}
 	if ran != 130 {
 		t.Errorf("%d jobs ran", ran)
+	}
+	if spans := trace.RecentSpans(); len(spans) != 130 { // the jobs' own, though Studio's aren't kept
+		t.Errorf("%d spans kept", len(spans))
 	}
 	if code, m, _ := callStudio(t, s, "POST", "queue/work", `{"maxJobs":"many"}`, nil); code != 422 {
 		t.Errorf("maxJobs as text = %d %v", code, m)
