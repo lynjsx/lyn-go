@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -571,6 +572,17 @@ func (pm *PermissionManager) HasTables(ctx context.Context) bool {
 	return hasRoles && hasRolePerms
 }
 
+// rbacBool is v as conn's boolean columns take it: PostgreSQL has a type of its own, for the others it is a number.
+func rbacBool(conn *db.Connection, v bool) any {
+	switch {
+	case conn.Dialect == db.DialectPostgres:
+		return v
+	case v:
+		return 1
+	}
+	return 0
+}
+
 // EnsureTables creates all 7 RBAC database tables idempotently when a DB is attached.
 // When no DB is attached, it is a no-op because the in-memory store is ready immediately.
 func (pm *PermissionManager) EnsureTables(ctx context.Context) error {
@@ -591,7 +603,7 @@ func (pm *PermissionManager) EnsureTables(ctx context.Context) error {
 		t.String("label", 190).SetDefault("''")
 		t.String("category", 120).SetDefault("'General'")
 		t.Text("description").SetNullable()
-		t.Boolean("is_custom").SetDefault("1")
+		t.Boolean("is_custom").SetDefault(fmt.Sprint(rbacBool(conn, true)))
 		t.Timestamps()
 	}); err != nil {
 		return err
@@ -602,7 +614,7 @@ func (pm *PermissionManager) EnsureTables(ctx context.Context) error {
 		t.String("slug", 120).SetUnique()
 		t.String("name", 160)
 		t.Text("description").SetNullable()
-		t.Boolean("is_system").SetDefault("0")
+		t.Boolean("is_system").SetDefault(fmt.Sprint(rbacBool(conn, false)))
 		t.Timestamps()
 	}); err != nil {
 		return err
@@ -964,7 +976,7 @@ func (pm *PermissionManager) SaveCustomPermission(ctx context.Context, key, labe
 				"label":       finalLabel,
 				"category":    finalCat,
 				"description": finalDesc,
-				"is_custom":   1,
+				"is_custom":   rbacBool(conn, true),
 				"created_at":  now,
 			})
 		}
@@ -1160,33 +1172,33 @@ func (pm *PermissionManager) CreateRole(ctx context.Context, name, slug, descrip
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		if existing, _ := conn.Table(TableRoles).WhereEq("slug", cleanSlug).First(ctx); existing != nil {
-			return nil, fmt.Errorf("role slug %q already exists", cleanSlug)
-		}
-		sysVal := 0
-		if sys {
-			sysVal = 1
-		}
-		res, err := conn.Table(TableRoles).Insert(ctx, map[string]any{
-			"slug":        cleanSlug,
-			"name":        cleanName,
-			"description": strings.TrimSpace(description),
-			"is_system":   sysVal,
-			"created_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
+		var id int64
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if existing, _ := conn.Table(TableRoles).WhereEq("slug", cleanSlug).First(ctx); existing != nil {
+				return fmt.Errorf("role slug %q already exists", cleanSlug)
+			}
+			res, err := conn.Table(TableRoles).Insert(ctx, map[string]any{
+				"slug":        cleanSlug,
+				"name":        cleanName,
+				"description": strings.TrimSpace(description),
+				"is_system":   rbacBool(conn, sys),
+				"created_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
+			})
+			if err != nil {
+				return err
+			}
+			if id, _ = res.LastInsertId(); id <= 0 {
+				if row, _ := conn.Table(TableRoles).WhereEq("slug", cleanSlug).First(ctx); row != nil {
+					id = toInt64(row["id"])
+				}
+			}
+			if len(normPerms) > 0 && id > 0 {
+				return replaceRbacLinks(ctx, conn, TableRolePermissions, "role_id", id, "permission_key", normPerms)
+			}
+			return nil
 		})
 		if err != nil {
 			return nil, err
-		}
-		id, _ := res.LastInsertId()
-		if id <= 0 {
-			if row, _ := conn.Table(TableRoles).WhereEq("slug", cleanSlug).First(ctx); row != nil {
-				id = toInt64(row["id"])
-			}
-		}
-		if len(normPerms) > 0 && id > 0 {
-			if _, err := pm.SetRolePermissions(ctx, id, normPerms); err != nil {
-				return nil, err
-			}
 		}
 		if r, err := pm.GetRole(ctx, id); err == nil && r != nil {
 			return r, nil
@@ -1229,32 +1241,32 @@ func (pm *PermissionManager) UpdateRole(ctx context.Context, id int64, name, des
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		existing, err := conn.Table(TableRoles).WhereEq("id", id).First(ctx)
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if err := findRbac(ctx, conn, TableRoles, id); err != nil {
+				return err
+			}
+			upd := map[string]any{
+				"name":        cleanName,
+				"description": strings.TrimSpace(description),
+				"updated_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
+			}
+			if strings.TrimSpace(slug) != "" {
+				cleanSlug := slugifyPerm(slug)
+				if clash, _ := conn.Table(TableRoles).WhereEq("slug", cleanSlug).First(ctx); clash != nil && toInt64(clash["id"]) != id {
+					return fmt.Errorf("role slug %q is already in use", cleanSlug)
+				}
+				upd["slug"] = cleanSlug
+			}
+			if _, err := conn.Table(TableRoles).WhereEq("id", id).Update(ctx, upd); err != nil {
+				return err
+			}
+			if permissions == nil {
+				return nil
+			}
+			return replaceRbacLinks(ctx, conn, TableRolePermissions, "role_id", id, "permission_key", lyn.NormalizePermissionList(permissions))
+		})
 		if err != nil {
 			return nil, err
-		}
-		if existing == nil {
-			return nil, fmt.Errorf("role #%d not found", id)
-		}
-		upd := map[string]any{
-			"name":        cleanName,
-			"description": strings.TrimSpace(description),
-			"updated_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
-		}
-		if strings.TrimSpace(slug) != "" {
-			cleanSlug := slugifyPerm(slug)
-			if clash, _ := conn.Table(TableRoles).WhereEq("slug", cleanSlug).First(ctx); clash != nil && toInt64(clash["id"]) != id {
-				return nil, fmt.Errorf("role slug %q is already in use", cleanSlug)
-			}
-			upd["slug"] = cleanSlug
-		}
-		if _, err := conn.Table(TableRoles).WhereEq("id", id).Update(ctx, upd); err != nil {
-			return nil, err
-		}
-		if permissions != nil {
-			if _, err := pm.SetRolePermissions(ctx, id, permissions); err != nil {
-				return nil, err
-			}
 		}
 		return pm.GetRole(ctx, id)
 	}
@@ -1263,7 +1275,7 @@ func (pm *PermissionManager) UpdateRole(ctx context.Context, id int64, name, des
 	r, ok := pm.memRoles[id]
 	if !ok {
 		pm.mu.Unlock()
-		return nil, fmt.Errorf("role #%d not found", id)
+		return nil, rbacNotFound(TableRoles, id)
 	}
 	if strings.TrimSpace(slug) != "" {
 		cleanSlug := slugifyPerm(slug)
@@ -1291,23 +1303,24 @@ func (pm *PermissionManager) SetRolePermissions(ctx context.Context, roleID int6
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		if _, err := conn.Table(TableRolePermissions).WhereEq("role_id", roleID).Delete(ctx); err != nil {
-			return nil, err
-		}
-		for _, k := range clean {
-			if _, err := conn.Table(TableRolePermissions).Insert(ctx, map[string]any{
-				"role_id":        roleID,
-				"permission_key": k,
-			}); err != nil {
-				return nil, err
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if err := findRbac(ctx, conn, TableRoles, roleID); err != nil {
+				return err
 			}
+			return replaceRbacLinks(ctx, conn, TableRolePermissions, "role_id", roleID, "permission_key", clean)
+		})
+		if err != nil {
+			return nil, err
 		}
 		return clean, nil
 	}
 
 	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.memRoles[roleID] == nil {
+		return nil, rbacNotFound(TableRoles, roleID)
+	}
 	pm.memRolePerms[roleID] = clean
-	pm.mu.Unlock()
 	return clean, nil
 }
 
@@ -1317,15 +1330,7 @@ func (pm *PermissionManager) DeleteRole(ctx context.Context, id int64) (bool, er
 		if err := pm.EnsureTables(ctx); err != nil {
 			return false, err
 		}
-		_, _ = conn.Table(TableRolePermissions).WhereEq("role_id", id).Delete(ctx)
-		_, _ = conn.Table(TableGroupRoles).WhereEq("role_id", id).Delete(ctx)
-		_, _ = conn.Table(TableUserRoles).WhereEq("role_id", id).Delete(ctx)
-		res, err := conn.Table(TableRoles).WhereEq("id", id).Delete(ctx)
-		if err != nil {
-			return false, err
-		}
-		n, _ := res.RowsAffected()
-		return n > 0, nil
+		return deleteRbac(ctx, conn, TableRoles, id, [][2]string{{TableRolePermissions, "role_id"}, {TableGroupRoles, "role_id"}, {TableUserRoles, "role_id"}})
 	}
 
 	pm.mu.Lock()
@@ -1340,6 +1345,81 @@ func (pm *PermissionManager) DeleteRole(ctx context.Context, id int64) (bool, er
 		pm.memUserRoles[uid] = removeInt64(rids, id)
 	}
 	return existed, nil
+}
+
+// -----------------------------------------------------------------------------
+// Changes of roles, groups and who has them. An id that doesn't exist is refused and never stored: the role that gets
+// that id later would go to the group or user without anybody having decided it.
+
+// rbacChange runs one change, with what it checks first, in one transaction.
+func rbacChange(ctx context.Context, conn *db.Connection, fn func(ctx context.Context) error) error {
+	return conn.TransactionWithOptions(ctx, db.TxOptions{Immediate: true}, fn)
+}
+
+func rbacNotFound(table string, id int64) error {
+	if table == TableRoles {
+		return fmt.Errorf("Role #%d not found.", id) //nolint:staticcheck // the text every Lyn port answers
+	}
+	return fmt.Errorf("User group #%d not found.", id) //nolint:staticcheck
+}
+
+// findRbac refuses ids that table, the roles or the groups, doesn't have, and keeps the others from being deleted
+// until the transaction ends.
+func findRbac(ctx context.Context, conn *db.Connection, table string, ids ...int64) error {
+	ids = slices.Clone(ids)
+	slices.Sort(ids) // (two changes that lock the same rows in another order would wait for each other)
+	for _, id := range ids {
+		row, err := conn.Table(table).WhereEq("id", id).LockForUpdate().First(ctx)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			return rbacNotFound(table, id)
+		}
+	}
+	return nil
+}
+
+// replaceRbacLinks makes values the only ones that table has for owner.
+func replaceRbacLinks[O, V int64 | string](ctx context.Context, conn *db.Connection, table, ownerColumn string, owner O, column string, values []V) error {
+	if _, err := conn.Table(table).WhereEq(ownerColumn, owner).Delete(ctx); err != nil {
+		return err
+	}
+	for _, v := range values {
+		if _, err := conn.Table(table).Insert(ctx, map[string]any{ownerColumn: owner, column: v}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteRbac deletes a role or group and what points to it (links: table and column), and reports whether it was there.
+func deleteRbac(ctx context.Context, conn *db.Connection, table string, id int64, links [][2]string) (deleted bool, err error) {
+	err = rbacChange(ctx, conn, func(ctx context.Context) error {
+		res, err := conn.Table(table).WhereEq("id", id).Delete(ctx)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		deleted = n > 0
+		for _, link := range links {
+			if _, err := conn.Table(link[0]).WhereEq(link[1], id).Delete(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return deleted && err == nil, err
+}
+
+// memRolesExistLocked is findRbac for the roles kept in memory.
+func (pm *PermissionManager) memRolesExistLocked(ids []int64) error {
+	for _, id := range ids {
+		if pm.memRoles[id] == nil {
+			return rbacNotFound(TableRoles, id)
+		}
+	}
+	return nil
 }
 
 // ListUserGroups returns all User Groups along with assigned Roles, Members, and Effective Permissions.
@@ -1450,37 +1530,44 @@ func (pm *PermissionManager) CreateUserGroup(ctx context.Context, name, slug, de
 		cleanSlug = slugifyPerm(cleanName)
 	}
 
+	roles, members := uniqueInt64s(roleIDs), uniqueStrings(memberIDs)
+
 	if conn := pm.ActiveDB(); conn != nil {
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		if existing, _ := conn.Table(TableUserGroups).WhereEq("slug", cleanSlug).First(ctx); existing != nil {
-			return nil, fmt.Errorf("user group slug %q already exists", cleanSlug)
-		}
-		res, err := conn.Table(TableUserGroups).Insert(ctx, map[string]any{
-			"slug":        cleanSlug,
-			"name":        cleanName,
-			"description": strings.TrimSpace(description),
-			"created_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
+		var id int64
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if existing, _ := conn.Table(TableUserGroups).WhereEq("slug", cleanSlug).First(ctx); existing != nil {
+				return fmt.Errorf("user group slug %q already exists", cleanSlug)
+			}
+			if err := findRbac(ctx, conn, TableRoles, roles...); err != nil {
+				return err
+			}
+			res, err := conn.Table(TableUserGroups).Insert(ctx, map[string]any{
+				"slug":        cleanSlug,
+				"name":        cleanName,
+				"description": strings.TrimSpace(description),
+				"created_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
+			})
+			if err != nil {
+				return err
+			}
+			if id, _ = res.LastInsertId(); id <= 0 {
+				if row, _ := conn.Table(TableUserGroups).WhereEq("slug", cleanSlug).First(ctx); row != nil {
+					id = toInt64(row["id"])
+				}
+			}
+			if id <= 0 {
+				return errors.New("the new user group has no id")
+			}
+			if err := replaceRbacLinks(ctx, conn, TableGroupRoles, "group_id", id, "role_id", roles); err != nil {
+				return err
+			}
+			return replaceRbacLinks(ctx, conn, TableUserGroupMembers, "group_id", id, "user_id", members)
 		})
 		if err != nil {
 			return nil, err
-		}
-		id, _ := res.LastInsertId()
-		if id <= 0 {
-			if row, _ := conn.Table(TableUserGroups).WhereEq("slug", cleanSlug).First(ctx); row != nil {
-				id = toInt64(row["id"])
-			}
-		}
-		if len(roleIDs) > 0 && id > 0 {
-			if _, err := pm.SetGroupRoles(ctx, id, roleIDs); err != nil {
-				return nil, err
-			}
-		}
-		if len(memberIDs) > 0 && id > 0 {
-			if _, err := pm.SetGroupMembers(ctx, id, memberIDs); err != nil {
-				return nil, err
-			}
 		}
 		return pm.GetUserGroup(ctx, id)
 	}
@@ -1492,6 +1579,10 @@ func (pm *PermissionManager) CreateUserGroup(ctx context.Context, name, slug, de
 			return nil, fmt.Errorf("user group slug %q already exists", cleanSlug)
 		}
 	}
+	if err := pm.memRolesExistLocked(roles); err != nil {
+		pm.mu.Unlock()
+		return nil, err
+	}
 	pm.memNextGroupID++
 	id := pm.memNextGroupID
 	pm.memGroups[id] = &memGroup{
@@ -1500,8 +1591,8 @@ func (pm *PermissionManager) CreateUserGroup(ctx context.Context, name, slug, de
 		Name:        cleanName,
 		Description: strings.TrimSpace(description),
 	}
-	pm.memGroupRoles[id] = uniqueInt64s(roleIDs)
-	pm.memGroupMembers[id] = uniqueStrings(memberIDs)
+	pm.memGroupRoles[id] = roles
+	pm.memGroupMembers[id] = members
 	pm.mu.Unlock()
 	return pm.GetUserGroup(ctx, id)
 }
@@ -1513,41 +1604,46 @@ func (pm *PermissionManager) UpdateUserGroup(ctx context.Context, id int64, name
 		return nil, errors.New("user group name is required")
 	}
 
+	roles, members := uniqueInt64s(roleIDs), uniqueStrings(memberIDs)
+
 	if conn := pm.ActiveDB(); conn != nil {
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		existing, err := conn.Table(TableUserGroups).WhereEq("id", id).First(ctx)
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if err := findRbac(ctx, conn, TableUserGroups, id); err != nil {
+				return err
+			}
+			if err := findRbac(ctx, conn, TableRoles, roles...); err != nil {
+				return err
+			}
+			upd := map[string]any{
+				"name":        cleanName,
+				"description": strings.TrimSpace(description),
+				"updated_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
+			}
+			if strings.TrimSpace(slug) != "" {
+				cleanSlug := slugifyPerm(slug)
+				if clash, _ := conn.Table(TableUserGroups).WhereEq("slug", cleanSlug).First(ctx); clash != nil && toInt64(clash["id"]) != id {
+					return fmt.Errorf("user group slug %q is already in use", cleanSlug)
+				}
+				upd["slug"] = cleanSlug
+			}
+			if _, err := conn.Table(TableUserGroups).WhereEq("id", id).Update(ctx, upd); err != nil {
+				return err
+			}
+			if roleIDs != nil {
+				if err := replaceRbacLinks(ctx, conn, TableGroupRoles, "group_id", id, "role_id", roles); err != nil {
+					return err
+				}
+			}
+			if memberIDs == nil {
+				return nil
+			}
+			return replaceRbacLinks(ctx, conn, TableUserGroupMembers, "group_id", id, "user_id", members)
+		})
 		if err != nil {
 			return nil, err
-		}
-		if existing == nil {
-			return nil, fmt.Errorf("user group #%d not found", id)
-		}
-		upd := map[string]any{
-			"name":        cleanName,
-			"description": strings.TrimSpace(description),
-			"updated_at":  time.Now().UTC().Format("2006-01-02 15:04:05"),
-		}
-		if strings.TrimSpace(slug) != "" {
-			cleanSlug := slugifyPerm(slug)
-			if clash, _ := conn.Table(TableUserGroups).WhereEq("slug", cleanSlug).First(ctx); clash != nil && toInt64(clash["id"]) != id {
-				return nil, fmt.Errorf("user group slug %q is already in use", cleanSlug)
-			}
-			upd["slug"] = cleanSlug
-		}
-		if _, err := conn.Table(TableUserGroups).WhereEq("id", id).Update(ctx, upd); err != nil {
-			return nil, err
-		}
-		if roleIDs != nil {
-			if _, err := pm.SetGroupRoles(ctx, id, roleIDs); err != nil {
-				return nil, err
-			}
-		}
-		if memberIDs != nil {
-			if _, err := pm.SetGroupMembers(ctx, id, memberIDs); err != nil {
-				return nil, err
-			}
 		}
 		return pm.GetUserGroup(ctx, id)
 	}
@@ -1556,7 +1652,11 @@ func (pm *PermissionManager) UpdateUserGroup(ctx context.Context, id int64, name
 	g, ok := pm.memGroups[id]
 	if !ok {
 		pm.mu.Unlock()
-		return nil, fmt.Errorf("user group #%d not found", id)
+		return nil, rbacNotFound(TableUserGroups, id)
+	}
+	if err := pm.memRolesExistLocked(roles); err != nil {
+		pm.mu.Unlock()
+		return nil, err
 	}
 	if strings.TrimSpace(slug) != "" {
 		cleanSlug := slugifyPerm(slug)
@@ -1571,10 +1671,10 @@ func (pm *PermissionManager) UpdateUserGroup(ctx context.Context, id int64, name
 	g.Name = cleanName
 	g.Description = strings.TrimSpace(description)
 	if roleIDs != nil {
-		pm.memGroupRoles[id] = uniqueInt64s(roleIDs)
+		pm.memGroupRoles[id] = roles
 	}
 	if memberIDs != nil {
-		pm.memGroupMembers[id] = uniqueStrings(memberIDs)
+		pm.memGroupMembers[id] = members
 	}
 	pm.mu.Unlock()
 	return pm.GetUserGroup(ctx, id)
@@ -1587,23 +1687,30 @@ func (pm *PermissionManager) SetGroupRoles(ctx context.Context, groupID int64, r
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		if _, err := conn.Table(TableGroupRoles).WhereEq("group_id", groupID).Delete(ctx); err != nil {
-			return nil, err
-		}
-		for _, rid := range clean {
-			if _, err := conn.Table(TableGroupRoles).Insert(ctx, map[string]any{
-				"group_id": groupID,
-				"role_id":  rid,
-			}); err != nil {
-				return nil, err
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if err := findRbac(ctx, conn, TableUserGroups, groupID); err != nil {
+				return err
 			}
+			if err := findRbac(ctx, conn, TableRoles, clean...); err != nil {
+				return err
+			}
+			return replaceRbacLinks(ctx, conn, TableGroupRoles, "group_id", groupID, "role_id", clean)
+		})
+		if err != nil {
+			return nil, err
 		}
 		return clean, nil
 	}
 
 	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.memGroups[groupID] == nil {
+		return nil, rbacNotFound(TableUserGroups, groupID)
+	}
+	if err := pm.memRolesExistLocked(clean); err != nil {
+		return nil, err
+	}
 	pm.memGroupRoles[groupID] = clean
-	pm.mu.Unlock()
 	return clean, nil
 }
 
@@ -1614,23 +1721,24 @@ func (pm *PermissionManager) SetGroupMembers(ctx context.Context, groupID int64,
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		if _, err := conn.Table(TableUserGroupMembers).WhereEq("group_id", groupID).Delete(ctx); err != nil {
-			return nil, err
-		}
-		for _, uid := range clean {
-			if _, err := conn.Table(TableUserGroupMembers).Insert(ctx, map[string]any{
-				"group_id": groupID,
-				"user_id":  uid,
-			}); err != nil {
-				return nil, err
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if err := findRbac(ctx, conn, TableUserGroups, groupID); err != nil {
+				return err
 			}
+			return replaceRbacLinks(ctx, conn, TableUserGroupMembers, "group_id", groupID, "user_id", clean)
+		})
+		if err != nil {
+			return nil, err
 		}
 		return clean, nil
 	}
 
 	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.memGroups[groupID] == nil {
+		return nil, rbacNotFound(TableUserGroups, groupID)
+	}
 	pm.memGroupMembers[groupID] = clean
-	pm.mu.Unlock()
 	return clean, nil
 }
 
@@ -1640,14 +1748,7 @@ func (pm *PermissionManager) DeleteUserGroup(ctx context.Context, id int64) (boo
 		if err := pm.EnsureTables(ctx); err != nil {
 			return false, err
 		}
-		_, _ = conn.Table(TableGroupRoles).WhereEq("group_id", id).Delete(ctx)
-		_, _ = conn.Table(TableUserGroupMembers).WhereEq("group_id", id).Delete(ctx)
-		res, err := conn.Table(TableUserGroups).WhereEq("id", id).Delete(ctx)
-		if err != nil {
-			return false, err
-		}
-		n, _ := res.RowsAffected()
-		return n > 0, nil
+		return deleteRbac(ctx, conn, TableUserGroups, id, [][2]string{{TableGroupRoles, "group_id"}, {TableUserGroupMembers, "group_id"}})
 	}
 
 	pm.mu.Lock()
@@ -1670,23 +1771,24 @@ func (pm *PermissionManager) SetUserRoles(ctx context.Context, userID string, ro
 		if err := pm.EnsureTables(ctx); err != nil {
 			return nil, err
 		}
-		if _, err := conn.Table(TableUserRoles).WhereEq("user_id", uid).Delete(ctx); err != nil {
-			return nil, err
-		}
-		for _, rid := range clean {
-			if _, err := conn.Table(TableUserRoles).Insert(ctx, map[string]any{
-				"user_id": uid,
-				"role_id": rid,
-			}); err != nil {
-				return nil, err
+		err := rbacChange(ctx, conn, func(ctx context.Context) error {
+			if err := findRbac(ctx, conn, TableRoles, clean...); err != nil {
+				return err
 			}
+			return replaceRbacLinks(ctx, conn, TableUserRoles, "user_id", uid, "role_id", clean)
+		})
+		if err != nil {
+			return nil, err
 		}
 		return clean, nil
 	}
 
 	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if err := pm.memRolesExistLocked(clean); err != nil {
+		return nil, err
+	}
 	pm.memUserRoles[uid] = clean
-	pm.mu.Unlock()
 	return clean, nil
 }
 

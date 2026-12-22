@@ -58,6 +58,9 @@ pg_ctl -D $D/pg stop; kill $(cat $D/my.pid)
 | `TestDatabaseSessions` | sessions in the database: shared by two managers, changed and revoked in both, expired rows pruned |
 | `TestRepoRelationsAndDirtyTracking` | the four relations with `With`, and `Edit`/`Save` writing only the changed columns |
 | `TestConcurrentCreateTableWithIndex` | 8 pools run `CreateTable` with a secondary index at once (first deploy): all succeed |
+| `TestStudioReadsASecondDatabase` | Studio on a second database: its own rows, no writes, its own migrations, and no table made by looking |
+| `TestColumnsForAUserWhoMayOnlyRead` | the primary key is known to a user with only `SELECT`, every column of a composite one |
+| `TestRolesThatAreGone` | roles and groups on both servers; an unknown or just deleted role is never stored |
 | `TestQueueAndWorkflowSchemaUpgrade` | pre-v0.8 queue/workflow tables are upgraded in place; envelope fields round-trip |
 
 Last verified with PostgreSQL 17.11 and MariaDB 12.3.3 (pgx v5.12.0, go-sql-driver/mysql v1.10.1).

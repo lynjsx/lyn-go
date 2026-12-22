@@ -413,10 +413,23 @@ func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, e
 	if err != nil {
 		return nil, err
 	}
-	keys, err := c.QueryRows(ctx, "SELECT k.column_name AS name FROM information_schema.table_constraints t"+
-		" JOIN information_schema.key_column_usage k ON k.constraint_schema = t.constraint_schema"+
-		" AND k.constraint_name = t.constraint_name AND k.table_schema = t.table_schema AND k.table_name = t.table_name"+
-		" WHERE t.constraint_type = 'PRIMARY KEY' AND t.table_schema = "+schema+" AND t.table_name = "+c.placeholder(1), table)
+	// The information schema tells the keys of a table to who may change it. PostgreSQL's own catalog and MySQL's
+	// indexes tell them to who may only read it too.
+	keySQL := "SELECT k.column_name AS name FROM information_schema.table_constraints t" +
+		" JOIN information_schema.key_column_usage k ON k.constraint_schema = t.constraint_schema" +
+		" AND k.constraint_name = t.constraint_name AND k.table_schema = t.table_schema AND k.table_name = t.table_name" +
+		" WHERE t.constraint_type = 'PRIMARY KEY' AND t.table_schema = " + schema + " AND t.table_name = " + c.placeholder(1)
+	switch c.Dialect {
+	case DialectPostgres:
+		keySQL = "SELECT a.attname AS name FROM pg_catalog.pg_constraint k" +
+			" JOIN pg_catalog.pg_class t ON t.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace" +
+			" JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY (k.conkey)" +
+			" WHERE k.contype = 'p' AND n.nspname = " + schema + " AND t.relname = " + c.placeholder(1)
+	case DialectMySQL:
+		keySQL = "SELECT column_name AS name FROM information_schema.statistics" +
+			" WHERE index_name = 'PRIMARY' AND table_schema = " + schema + " AND table_name = " + c.placeholder(1)
+	}
+	keys, err := c.QueryRows(ctx, keySQL, table)
 	if err != nil {
 		return nil, err
 	}

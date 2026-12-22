@@ -133,8 +133,8 @@ func TestStudioOddTableNames(t *testing.T) {
 					}
 					return []string{"name", "kind", "nullable", "def"}, [][]driver.Value{{"id", "INTEGER", "NO", nil}, {"note", "TEXT", "YES", none}, {"n", "INTEGER", "no", "0"}}, nil
 				}
-				if strings.Contains(stmt, "information_schema.key_column_usage") {
-					if len(args) != 1 || !slices.Contains(names, args[0].Value.(string)) || !strings.Contains(stmt, "'PRIMARY KEY'") {
+				if strings.Contains(stmt, "AS name FROM information_schema.statistics") || strings.Contains(stmt, "pg_constraint") || strings.Contains(stmt, "information_schema.key_column_usage") {
+					if len(args) != 1 || !slices.Contains(names, args[0].Value.(string)) || !strings.Contains(stmt, "'PRIMARY") && !strings.Contains(stmt, "contype = 'p'") {
 						t.Errorf("keys of %v: %s", args, stmt)
 					}
 					return []string{"name"}, [][]driver.Value{{"id"}}, nil
