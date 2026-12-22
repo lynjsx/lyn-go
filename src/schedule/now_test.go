@@ -1,0 +1,191 @@
+package schedule
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lynjsx/lyn-go/internal/activity"
+)
+
+type oneLock struct {
+	taken map[string]bool
+	err   error
+}
+
+func (l *oneLock) TryLock(_ context.Context, key string, _ time.Duration) (bool, error) {
+	if l.err != nil || l.taken[key] {
+		return false, l.err
+	}
+	l.taken[key] = true
+	return true, nil
+}
+func (l *oneLock) Unlock(_ context.Context, key string) error { delete(l.taken, key); return l.err }
+
+func TestRunNow(t *testing.T) {
+	ctx := context.Background()
+	s := New()
+	ran := 0
+	task := s.Call("a", func(context.Context) error { ran++; return nil }).Cron("0 0 31 2 *")
+	if ok, err := task.RunNow(ctx); !ok || err != nil || ran != 1 {
+		t.Errorf("%v %v %d", ok, err, ran)
+	}
+	if at, failed := task.Last(); at.IsZero() || failed != "" || task.State().Last.Status != "ran" || task.State().Running {
+		t.Errorf("afterwards %v %q", at, failed)
+	}
+	// It doesn't count as the run of this minute, for the lock of OnOneServer either
+	lock := &oneLock{taken: map[string]bool{}}
+	server := s.Call("b", func(context.Context) error { ran++; return nil }).OnOneServer(lock).WithoutOverlapping()
+	if ok, _ := server.RunNow(ctx); !ok || len(lock.taken) != 0 {
+		t.Errorf("locks left: %v", lock.taken)
+	}
+	if errs := s.RunDue(ctx, time.Now()); len(errs) != 0 || ran != 3 {
+		t.Errorf("the scheduler's own run: %v %d", errs, ran)
+	}
+	lock.taken["lyn:schedule:b:overlap"] = true // another server's run
+	if ok, err := server.RunNow(ctx); ok || err != nil {
+		t.Errorf("next to another server's: %v %v", ok, err)
+	}
+	lock.err = errors.New("the lock is down")
+	if ok, err := server.RunNow(ctx); ok || err == nil || !strings.Contains(err.Error(), "the lock is down") {
+		t.Errorf("without its lock: %v %v", ok, err)
+	}
+	if ran != 3 {
+		t.Errorf("ran %d times", ran)
+	}
+	var inner bool
+	var alone *Task
+	alone = s.Call("c", func(ctx context.Context) error { inner, _ = alone.RunNow(ctx); return nil }).WithoutOverlapping()
+	if ok, _ := alone.RunNow(ctx); !ok || inner {
+		t.Errorf("within itself: %v", inner)
+	}
+}
+
+func TestARunThatEndsItsGoroutine(t *testing.T) {
+	task := New().Call("a", func(context.Context) error { runtime.Goexit(); return nil })
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = task.RunNow(context.Background()) }()
+	<-done
+	if _, failed := task.Last(); !strings.Contains(failed, "ended its goroutine") || task.State().Running {
+		t.Errorf("%q", failed)
+	}
+}
+
+func TestATaskOfNoScheduler(t *testing.T) {
+	task := &Task{Name: "a", Expr: "* * * * *", Fn: func(context.Context) error { return errors.New("no") }}
+	if ok, err := task.RunNow(context.Background()); !ok || err == nil {
+		t.Errorf("%v %v", ok, err)
+	}
+	if task.State().Last.Status != "failed" {
+		t.Errorf("%+v", task.State().Last)
+	}
+}
+
+func TestNextRun(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Skip(err)
+	}
+	from := time.Date(2026, 3, 28, 12, 0, 30, 0, time.UTC)
+	for _, c := range []struct {
+		expr string
+		loc  *time.Location
+		want string
+	}{
+		{"* * * * *", nil, "2026-03-28T12:01:00Z"}, {"0 12 * * *", nil, "2026-03-29T12:00:00Z"}, {"0 0 29 2 *", nil, "2028-02-29T00:00:00Z"},
+		{"30 6 1 1 *", nil, "2027-01-01T06:30:00Z"}, {"0 0 * * 1", nil, "2026-03-30T00:00:00Z"}, {"0 0 31 2 *", nil, ""}, {"not a cron", nil, ""},
+		{"30 2 * * *", berlin, "2026-03-29T03:30:00+02:00"}, // that hour isn't there: run once all the same
+		{"0 1 * * *", berlin, "2026-03-29T01:00:00+01:00"}, {"0 4 1 4 *", berlin, "2026-04-01T04:00:00+02:00"},
+	} {
+		task := New().Call("a", nil).Cron(c.expr)
+		if c.loc != nil {
+			task.Timezone(c.loc)
+		}
+		at, ok := task.NextRun(from)
+		if got := at.Format(time.RFC3339); ok != (c.want != "") || ok && got != c.want {
+			// The one place where two rules meet: whatever IsDue says is the truth
+			if !ok || !task.IsDue(at) {
+				t.Errorf("%s: %s %v, not %s", c.expr, got, ok, c.want)
+			}
+		}
+	}
+	// The same minutes as asking IsDue for each of them
+	for _, expr := range []string{"*/45 2,3 * * *", "0 0 1 * 5", "59 23 31 * *", "0 6-8 * 11 *"} {
+		task := New().Call("a", nil).Cron(expr).Timezone(berlin)
+		at := time.Date(2026, 10, 24, 0, 0, 0, 0, berlin)
+		next, ok := task.NextRun(at)
+		slow := at.Add(time.Minute)
+		for ; !task.IsDue(slow); slow = slow.Add(time.Minute) {
+		}
+		if !ok || !next.Equal(slow) {
+			t.Errorf("%s: %v, not %v", expr, next, slow)
+		}
+	}
+}
+
+func TestRunForStudio(t *testing.T) {
+	old := Default
+	t.Cleanup(func() { Default = old })
+	Default = New()
+	cache := t.TempDir()
+	t.Cleanup(activity.ForTest(cache))
+	activity.New(cache).Renew()
+	Default.Call("fine", func(context.Context) error { return nil })
+	Default.Call("fails", func(context.Context) error { return errors.New("no paper") })
+	lock := &oneLock{taken: map[string]bool{}}
+	Default.Call("alone", func(context.Context) error { return nil }).OnOneServer(lock).WithoutOverlapping()
+	file := filepath.Join(t.TempDir(), "run.json")
+	run := func(id string) (int, NowResult) {
+		t.Helper()
+		b, _ := json.Marshal(NowRequest{ID: id, Cache: cache})
+		if err := os.WriteFile(file, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		code := consoleRun(context.Background(), []string{"--studio=" + file}, &stderr, &stderr)
+		var res NowResult
+		b, _ = os.ReadFile(file)
+		if err := json.Unmarshal(b, &res); err != nil {
+			t.Fatalf("%s: %v %s", id, err, b)
+		}
+		return code, res
+	}
+	if code, res := run("0:fine"); code != 0 || res.Status != "ran" || res.Error != nil || res.DurationMs == nil {
+		t.Errorf("%d %+v", code, res)
+	}
+	if code, res := run("1:fails"); code != 1 || res.Status != "failed" || *res.Error != "no paper" {
+		t.Errorf("%d %+v", code, res)
+	}
+	if code, res := run("7:gone"); code != 1 || res.Status != "failed" || !strings.Contains(*res.Error, "doesn't know this task") {
+		t.Errorf("%d %+v", code, res)
+	}
+	keys := activity.TaskKeys([]string{"fine", "fails", "alone"})
+	release, _ := activity.Once(cache, keys[0])
+	if code, res := run("0:fine"); code != 0 || res.Status != "skipped" || *res.Error != "Not run: it is still running" {
+		t.Errorf("a second one: %d %+v", code, res)
+	}
+	release()
+	lock.taken["lyn:schedule:alone:overlap"] = true
+	if _, res := run("2:alone"); res.Status != "skipped" {
+		t.Errorf("next to the scheduler's: %+v", res)
+	}
+	lock.err = errors.New("password=x is wrong")
+	if _, res := run("2:alone"); res.Status != "failed" || !strings.Contains(*res.Error, "password=••••••••") {
+		t.Errorf("without its lock: %+v", res)
+	}
+	runs := activity.New(cache).Runs()
+	if runs[keys[0]].Last.Status != "ran" || *runs[keys[1]].Last.Error != "no paper" || runs[keys[2]].Last != nil {
+		t.Errorf("runs %+v", runs)
+	}
+	var stderr bytes.Buffer
+	if code := consoleRun(context.Background(), []string{"--studio=" + file + ".gone"}, &stderr, &stderr); code != 1 || !strings.Contains(stderr.String(), "--studio") {
+		t.Errorf("no file: %d %s", code, stderr.String())
+	}
+}

@@ -340,17 +340,19 @@ func (m *Migrator) Rollback(ctx context.Context, steps int) ([]string, error) {
 	return rolled, nil
 }
 
-// Status reports all migrations and whether they have been applied.
+// Status reports all migrations and whether they have been applied. It changes nothing: in a database that no
+// migration ran on yet all of them are pending.
 func (m *Migrator) Status(ctx context.Context) ([]MigrationStatus, error) {
-	if err := m.ensureTable(ctx); err != nil {
-		return nil, err
-	}
 	applied, _, err := m.appliedMap(ctx)
 	if err != nil {
-		return nil, err
+		if missing, lerr := m.Conn.lacksTable(ctx, "_lyn_migrations"); lerr != nil || !missing {
+			return nil, err
+		}
 	}
 	ranAt := map[string]string{}
-	if rows, err := m.Conn.Table("_lyn_migrations").Get(ctx); err == nil {
+	if len(applied) == 0 {
+		// nothing ran
+	} else if rows, err := m.Conn.Table("_lyn_migrations").Get(ctx); err == nil {
 		for _, r := range rows {
 			if v := r["ran_at"]; v != nil {
 				if t, ok := v.(time.Time); ok {

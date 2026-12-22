@@ -6,8 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/activity"
 	"github.com/lynjsx/lyn-go/lyn"
 )
 
@@ -45,12 +48,13 @@ func consoleList(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		}
 		out := make([]taskOut, 0, len(tasks))
 		for _, t := range tasks {
+			_, lastError := t.Last()
 			out = append(out, taskOut{
 				Name:        t.Name,
 				Expr:        t.Expr,
 				Description: t.Description,
 				NoOverlap:   t.NoOverlap,
-				LastError:   t.LastError,
+				LastError:   lastError,
 				ConfigError: errString(t.Err()),
 			})
 		}
@@ -82,6 +86,11 @@ func consoleList(ctx context.Context, args []string, stdout, stderr io.Writer) i
 }
 
 func consoleRun(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 {
+		if file, ok := strings.CutPrefix(args[0], "--studio="); ok {
+			return runNow(ctx, file, stderr)
+		}
+	}
 	fs := flag.NewFlagSet("schedule:run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	at := fs.String("at", "", "the minute to run, as RFC 3339 (default: now)")
@@ -126,4 +135,70 @@ func consoleWork(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	fmt.Fprintln(stdout, "Starting Lyn scheduler...")
 	Default.run(ctx)
 	return 0
+}
+
+// NowRequest is what Lyn Studio's Run now writes to the file it starts `schedule:run --studio=<file>` with, and
+// NowResult what it finds there afterwards. A file, because what the task prints goes to the server's log.
+type (
+	NowRequest struct {
+		ID    string `json:"id"`
+		Cache string `json:"cache"` // the project's cache folder
+	}
+	NowResult struct {
+		Status     string   `json:"status"` // ran, failed or skipped
+		DurationMs *float64 `json:"durationMs"`
+		Error      *string  `json:"error"`
+	}
+)
+
+// runNow runs one task for Studio in this process of its own: a task that calls os.Exit or crashes doesn't take the
+// server along, and a long one goes on when Studio has stopped waiting.
+func runNow(ctx context.Context, file string, stderr io.Writer) int {
+	var req NowRequest
+	raw, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(raw, &req)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: --studio: %v\n", err)
+		return 1
+	}
+	answer := func(res NowResult) int {
+		// Not made again when Studio has stopped waiting and deleted it
+		if f, err := os.OpenFile(file, os.O_WRONLY|os.O_TRUNC, 0); err == nil {
+			_ = json.NewEncoder(f).Encode(res)
+			_ = f.Close()
+		}
+		if res.Status == "failed" {
+			return 1
+		}
+		return 0
+	}
+	refused := func(status, why string) int { return answer(NowResult{Status: status, Error: &why}) }
+
+	activity.KeepIn(req.Cache)
+	tasks := Default.Tasks()
+	for i, t := range tasks {
+		if activity.TaskID(i, t.Name) != req.ID {
+			continue
+		}
+		_, key := t.keys()
+		// One Run now of a task at a time, also of a task that may overlap: a second click is a mistake
+		release, ok := activity.Once(req.Cache, key)
+		if !ok {
+			return refused("skipped", activity.StillRunning)
+		}
+		defer release()
+		started := time.Now()
+		ran, err := t.RunNow(ctx)
+		if !ran && err == nil {
+			return refused("skipped", activity.StillRunning)
+		}
+		if !ran {
+			return refused("failed", activity.Reason(err)) // the lock couldn't be asked for
+		}
+		last := activity.NewLastRun(started, err)
+		return answer(NowResult{Status: last.Status, DurationMs: last.DurationMs, Error: last.Error})
+	}
+	return refused("failed", "`schedule:run` doesn't know this task: register it before the app's main reaches app.MustRun() or lyn.RunConsole()")
 }

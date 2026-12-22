@@ -369,7 +369,7 @@ func TestMigratorErrorPaths(t *testing.T) {
 	store.attach(mock)
 	ctx := context.Background()
 
-	// 1. ensureTable error across Migrate, Rollback, Status
+	// 1. ensureTable error across Migrate and Rollback; Status makes no table
 	store.execFilter = func(q string, _ []any) error {
 		if strings.Contains(q, "_lyn_migrations") {
 			return errors.New("ensure table fail")
@@ -383,8 +383,8 @@ func TestMigratorErrorPaths(t *testing.T) {
 	if _, err := m.Rollback(ctx, 1); err == nil {
 		t.Fatal("expected Rollback ensureTable error")
 	}
-	if _, err := m.Status(ctx); err == nil {
-		t.Fatal("expected Status ensureTable error")
+	if _, err := m.Status(ctx); err != nil {
+		t.Fatalf("Status writes to the database: %v", err)
 	}
 	store.execFilter = nil
 

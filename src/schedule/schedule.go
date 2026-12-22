@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/activity"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/queue"
 )
@@ -55,7 +56,11 @@ type Task struct {
 	locker  Locker
 	cfgErr  error
 	running atomic.Bool
-	mu      sync.Mutex
+	mu      sync.Mutex // guards LastRun, LastError and last
+
+	sched *Scheduler
+	going atomic.Int32 // runs in this process
+	last  *activity.LastRun
 }
 
 // Fluent schedule helpers matching Laravel's task scheduler.
@@ -241,7 +246,7 @@ func New() *Scheduler { return &Scheduler{} }
 
 // Call registers a named scheduled task.
 func (s *Scheduler) Call(name string, fn func(ctx context.Context) error) *Task {
-	t := &Task{Name: name, Expr: "* * * * *", Fn: fn}
+	t := &Task{Name: name, Expr: "* * * * *", Fn: fn, sched: s}
 	s.mu.Lock()
 	s.tasks = append(s.tasks, t)
 	s.mu.Unlock()
@@ -314,12 +319,11 @@ func (s *Scheduler) Err() error {
 // one-server locks and converting panics into errors. ran is false when the run
 // was skipped.
 func (t *Task) run(ctx context.Context, now time.Time) (ran bool, err error) {
-	if t.NoOverlap && !t.running.CompareAndSwap(false, true) {
+	release, ok := t.lockInProcess()
+	if !ok {
 		return false, nil
 	}
-	if t.NoOverlap {
-		defer t.running.Store(false)
-	}
+	defer release()
 	if t.locker != nil {
 		key := "lyn:schedule:" + t.Name + ":" + now.UTC().Format("200601021504")
 		ok, lerr := t.locker.TryLock(ctx, key, time.Hour)
@@ -331,35 +335,116 @@ func (t *Task) run(ctx context.Context, now time.Time) (ran bool, err error) {
 		if !ok {
 			return false, nil
 		}
-		if t.NoOverlap {
-			okey := "lyn:schedule:" + t.Name + ":overlap"
-			ttl := t.OverlapTTL
-			if ttl <= 0 {
-				ttl = 24 * time.Hour
-			}
-			ok, lerr = t.locker.TryLock(ctx, okey, ttl)
-			if lerr != nil || !ok {
-				if lerr != nil {
-					logf("schedule: task %q: overlap lock: %v", t.Name, lerr)
-				}
-				return false, nil
-			}
-			defer func() {
-				if uerr := t.locker.Unlock(context.WithoutCancel(ctx), okey); uerr != nil {
-					logf("schedule: task %q: unlock: %v", t.Name, uerr)
-				}
-			}()
-		}
 	}
+	unlock, ok, lerr := t.lockEverywhere(ctx)
+	if lerr != nil {
+		logf("schedule: task %q: overlap lock: %v", t.Name, lerr)
+	}
+	if !ok {
+		return false, nil
+	}
+	defer unlock()
+	return true, t.call(ctx, now)
+}
+
+// RunNow runs t once, whatever its schedule says, as Lyn Studio's Run now does. It takes the lock against overlapping
+// (WithoutOverlapping) as the scheduler does; ran is false when that is taken. It doesn't count as the run of this
+// minute: the scheduler still runs the task when it is due.
+func (t *Task) RunNow(ctx context.Context) (ran bool, err error) {
+	release, ok := t.lockInProcess()
+	if !ok {
+		return false, nil
+	}
+	defer release()
+	unlock, ok, err := t.lockEverywhere(ctx)
+	if err != nil {
+		return false, fmt.Errorf("schedule: overlap lock: %w", err)
+	}
+	if !ok {
+		return false, nil
+	}
+	defer unlock()
+	return true, t.call(ctx, time.Now())
+}
+
+// lockInProcess is WithoutOverlapping's lock within this process.
+func (t *Task) lockInProcess() (release func(), ok bool) {
+	if !t.NoOverlap {
+		return func() {}, true
+	}
+	if !t.running.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	return func() { t.running.Store(false) }, true
+}
+
+// lockEverywhere is WithoutOverlapping's lock across instances, when a Locker is configured.
+func (t *Task) lockEverywhere(ctx context.Context) (unlock func(), ok bool, err error) {
+	if !t.NoOverlap || t.locker == nil {
+		return func() {}, true, nil
+	}
+	key := "lyn:schedule:" + t.Name + ":overlap"
+	ttl := t.OverlapTTL
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	if ok, err = t.locker.TryLock(ctx, key, ttl); err != nil || !ok {
+		return nil, false, err
+	}
+	return func() {
+		if uerr := t.locker.Unlock(context.WithoutCancel(ctx), key); uerr != nil {
+			logf("schedule: task %q: unlock: %v", t.Name, uerr)
+		}
+	}, true, nil
+}
+
+// call runs the task's function and notes how that went, for Studio too.
+func (t *Task) call(ctx context.Context, now time.Time) (err error) {
+	started := time.Now()
+	t.going.Add(1)
+	var run *activity.Run
+	keys, own := t.keys()
+	if store := activity.Keeping(); store != nil && own != "" {
+		run = store.RunStarted(own)
+	}
+	ended := false
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("schedule: task %q panicked: %v", t.Name, r)
 			logf("%v\n%s", err, debug.Stack())
+		} else if !ended {
+			err = fmt.Errorf("schedule: task %q ended its goroutine", t.Name) // runtime.Goexit: nobody gets err
 		}
+		last := activity.NewLastRun(started, err)
+		run.Ended(last, keys)
+		t.mu.Lock()
+		t.last = &last
+		t.mu.Unlock()
 		t.setResult(now, err)
+		t.going.Add(-1)
 	}()
-	ran = true
-	return ran, t.Fn(ctx)
+	err = t.Fn(ctx)
+	ended = true
+	return err
+}
+
+// keys are the keys of all tasks of t's scheduler in Studio's store, and t's own.
+func (t *Task) keys() (all []string, own string) {
+	if t.sched == nil {
+		return nil, ""
+	}
+	tasks := t.sched.Tasks()
+	names := make([]string, len(tasks))
+	for i, task := range tasks {
+		names[i] = task.Name
+	}
+	all = activity.TaskKeys(names)
+	for i, task := range tasks {
+		if task == t {
+			own = all[i]
+		}
+	}
+	return all, own
 }
 
 func (t *Task) setResult(now time.Time, err error) {
@@ -371,6 +456,53 @@ func (t *Task) setResult(now time.Time, err error) {
 		t.LastError = ""
 	}
 	t.mu.Unlock()
+}
+
+// Last is the time and the error of the last run in this process, as LastRun and LastError hold them. Unlike those it
+// may be read while the task runs.
+func (t *Task) Last() (at time.Time, failed string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.LastRun, t.LastError
+}
+
+// NextRun is the first minute after from in which the task is due (IsDue). ok is false when there is none within four
+// years, or the schedule is invalid.
+func (t *Task) NextRun(from time.Time) (at time.Time, ok bool) {
+	if t.Err() != nil {
+		return time.Time{}, false
+	}
+	loc := from.Location()
+	if t.Location != nil {
+		loc = t.Location
+	}
+	fields := strings.Fields(t.Expr)
+	day := "* * " + strings.Join(fields[2:], " ")
+	at = from.In(loc).Truncate(time.Minute).Add(time.Minute)
+	for last := at.AddDate(4, 0, 1); at.Before(last); {
+		// Six hours at a time: none of their minutes is due when none of their days can match
+		until, possible := at.Add(6*time.Hour), false
+		for d := wallUTC(at.Add(-time.Minute)); !d.After(wallUTC(until)); d = d.Add(6 * time.Hour) {
+			possible = possible || MatchCron(day, d)
+		}
+		if possible = possible || MatchCron(day, wallUTC(until)); !possible {
+			at = until
+			continue
+		}
+		for ; at.Before(until); at = at.Add(time.Minute) {
+			if t.IsDue(at) {
+				return at, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// State is what Lyn Studio shows of the task's runs in this process.
+func (t *Task) State() activity.TaskState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return activity.TaskState{Running: t.going.Load() > 0, Last: t.last}
 }
 
 // RunDue synchronously executes all tasks due at now and waits for them,

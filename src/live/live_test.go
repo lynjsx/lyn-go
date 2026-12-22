@@ -12,10 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,6 +178,26 @@ func (c *liveSQLConn) QueryContext(_ context.Context, query string, named []driv
 		args[i] = nv.Value
 	}
 	if strings.Contains(query, `"_lyn_live_events"`) {
+		if m := reNewest.FindStringSubmatch(query); m != nil {
+			most, _ := strconv.Atoi(m[2])
+			var data [][]driver.Value
+			for i := len(c.st.rows) - 1; i >= 0 && len(data) < most; i-- {
+				if r := c.st.rows[i]; m[1] == `"channel"` {
+					data = append(data, []driver.Value{r.channel})
+				} else {
+					payload := r.payload
+					if text, ok := payload.(string); ok {
+						payload = text[:min(len(text), recentPayload)]
+					}
+					data = append(data, []driver.Value{r.id, r.channel, r.event, r.createdAt, payload})
+				}
+			}
+			cols := []string{"id", "channel", "event", "created_at", "payload"}
+			if m[1] == `"channel"` {
+				cols = cols[1:2]
+			}
+			return &liveSQLRows{cols: cols, data: data}, nil
+		}
 		if strings.Contains(query, `ORDER BY "id" DESC`) {
 			if len(c.st.rows) == 0 {
 				return &liveSQLRows{cols: []string{"id"}}, nil
@@ -204,11 +228,17 @@ func (c *liveSQLConn) QueryContext(_ context.Context, query string, named []driv
 			data: data,
 		}, nil
 	}
+	if strings.Contains(query, "sqlite_master") && len(c.st.rows) > 0 {
+		return &liveSQLRows{cols: []string{"name"}, data: [][]driver.Value{{EventsTable}}}, nil
+	}
 	return &liveSQLRows{
 		cols: []string{"id", "cnt"},
 		data: [][]driver.Value{{int64(1), int64(1)}},
 	}, nil
 }
+
+// What RecentEvents asks: the newest events, and the channels of more of them.
+var reNewest = regexp.MustCompile(`^SELECT ("channel"|"id", .*SUBSTR\("payload", 1, 8193\) AS "payload") FROM "_lyn_live_events" ORDER BY "id" DESC LIMIT (\d+)$`)
 
 type liveSQLRows struct {
 	cols []string
@@ -243,6 +273,7 @@ type mockRedisServer struct {
 	failCommand map[string]string
 	dropOnce    bool
 	rawReply    string
+	bigScan     bool
 	wg          sync.WaitGroup
 }
 
@@ -340,7 +371,47 @@ func (s *mockRedisServer) handleConn(conn net.Conn) {
 		case "INCR":
 			s.seq++
 			reply = fmt.Sprintf(":%d\r\n", s.seq)
+		case "SCAN": // two keys at a time, the first of each page twice
+			var keys []string
+			for key := range s.zsets {
+				if ok, _ := path.Match(cmdArgs[3], key); ok {
+					keys = append(keys, key)
+				}
+			}
+			slices.Sort(keys)
+			from, _ := strconv.Atoi(cmdArgs[1])
+			to, next := min(from+2, len(keys)), "0"
+			if s.bigScan {
+				to = len(keys)
+			}
+			if to < len(keys) {
+				next = strconv.Itoa(to)
+			}
+			page := keys[from:to]
+			if len(page) > 0 {
+				page = append(page[:len(page):len(page)], page[0])
+			}
+			reply = fmt.Sprintf("*2\r\n$%d\r\n%s\r\n*%d\r\n", len(next), next, len(page))
+			for _, key := range page {
+				reply += fmt.Sprintf("$%d\r\n%s\r\n", len(key), key)
+			}
 		case "EVAL":
+			if cmdArgs[1] == redisNewestScript {
+				n, _ := strconv.Atoi(cmdArgs[2])
+				most, _ := strconv.Atoi(cmdArgs[3+n])
+				var lines []string
+				for i, key := range cmdArgs[3 : 3+n] {
+					items := s.zsets[key]
+					for j := len(items) - 1; j >= 0 && len(items)-j <= most; j-- {
+						lines = append(lines, fmt.Sprintf("%d %d", i+1, items[j].score))
+					}
+				}
+				reply = fmt.Sprintf("*%d\r\n", len(lines))
+				for _, line := range lines {
+					reply += fmt.Sprintf("$%d\r\n%s\r\n", len(line), line)
+				}
+				break
+			}
 			// Emulates redisPublishScript atomically (the mock handles one command at a time).
 			chKey, pubKey, rawJSON := cmdArgs[4], cmdArgs[5], cmdArgs[6]
 			maxEv, _ := strconv.Atoi(cmdArgs[7])
@@ -384,9 +455,16 @@ func (s *mockRedisServer) handleConn(conn net.Conn) {
 			key := cmdArgs[1]
 			minStr := strings.TrimPrefix(cmdArgs[2], "(")
 			minScore, _ := strconv.ParseInt(minStr, 10, 64)
+			maxScore, err := strconv.ParseInt(cmdArgs[3], 10, 64)
+			if err != nil {
+				maxScore = math.MaxInt64 // +inf
+			}
+			if minStr == cmdArgs[2] {
+				minScore-- // not the open end "("
+			}
 			var matched []string
 			for _, it := range s.zsets[key] {
-				if it.score > minScore {
+				if it.score > minScore && it.score <= maxScore {
 					matched = append(matched, it.member)
 				}
 			}

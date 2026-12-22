@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"github.com/lynjsx/lyn-go/lyn"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,6 +71,10 @@ type QueryLogEntry struct {
 	DurationMs float64   `json:"durationMs"`
 	Error      string    `json:"error,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
+
+	// Ctx is the context the statement ran with, for hooks only (the kept log doesn't have it): a tracing hook finds the
+	// span the statement belongs to.
+	Ctx context.Context `json:"-"`
 }
 
 // Connection wraps a *sql.DB with dialect, query profiling, and nested SAVEPOINT transaction support.
@@ -168,6 +173,32 @@ func RegisterDB(driver string, sqlDB *sql.DB, name ...string) *Connection {
 	conns[n] = c
 	connMu.Unlock()
 	return c
+}
+
+// ConnectionInfo names a registered connection.
+type ConnectionInfo struct {
+	Name   string
+	Driver string // the dialect: sqlite, postgres, mysql or sqlsrv
+}
+
+// Connections lists the connections the app has, by name, the default one ("default") first. It opens none.
+func Connections() []ConnectionInfo {
+	connMu.RLock()
+	defer connMu.RUnlock()
+	out := make([]ConnectionInfo, 0, len(conns)+len(lazyConfigs))
+	for name, c := range conns {
+		out = append(out, ConnectionInfo{Name: name, Driver: string(c.Dialect)})
+	}
+	for name, cfg := range lazyConfigs {
+		out = append(out, ConnectionInfo{Name: name, Driver: string(detectDialect(cfg.driver))})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if first := out[i].Name == defName; first || out[j].Name == defName {
+			return first
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 // Default returns the default Connection (opening lazily if registered via Register, or nil).
@@ -302,7 +333,7 @@ func (c *Connection) ClearQueryLog() {
 	c.log = nil
 }
 
-func (c *Connection) recordQuery(sqlStr string, args []any, dur time.Duration, err error) {
+func (c *Connection) recordQuery(ctx context.Context, sqlStr string, args []any, dur time.Duration, err error) {
 	logged := RedactArgs(args)
 	if c.LogBindings && len(args) > 0 {
 		logged = append([]any(nil), args...)
@@ -327,6 +358,7 @@ func (c *Connection) recordQuery(sqlStr string, args []any, dur time.Duration, e
 		hooks = append(hooks, c.hooks...)
 	}
 	c.mu.Unlock()
+	entry.Ctx = ctx
 	if hook != nil {
 		hook(entry)
 	}
@@ -564,7 +596,7 @@ func (c *Connection) Exec(ctx context.Context, query string, args ...any) (sql.R
 	start := time.Now()
 	res, err := c.executor(ctx).ExecContext(ctx, query, args...)
 	dur := time.Since(start)
-	c.recordQuery(query, args, dur, err)
+	c.recordQuery(ctx, query, args, dur, err)
 	affected := -1
 	if err == nil && res != nil && lyn.NotingQueries(ctx) {
 		if n, e := res.RowsAffected(); e == nil {
@@ -601,7 +633,7 @@ func (c *Connection) noteQuery(ctx context.Context, query string, args []any, du
 func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
 	start := time.Now()
 	rows, err := c.executor(ctx).QueryContext(ctx, query, args...)
-	c.recordQuery(query, args, time.Since(start), err)
+	c.recordQuery(ctx, query, args, time.Since(start), err)
 	if err != nil {
 		c.noteQuery(ctx, query, args, time.Since(start), err, -1)
 		return nil, err

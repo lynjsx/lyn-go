@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -354,6 +355,24 @@ func (c *Connection) Tables(ctx context.Context) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// lacksTable reports whether the database has no such table.
+func (c *Connection) lacksTable(ctx context.Context, table string) (bool, error) {
+	names, err := c.Tables(ctx)
+	return err == nil && !slices.Contains(names, table), err
+}
+
+// ReadTable runs read, which reads table, and forgives that there is no such table: ok is false then. It is for reading
+// a table that Lyn makes itself when it first writes to it, without making it.
+func (c *Connection) ReadTable(ctx context.Context, table string, read func() error) (ok bool, err error) {
+	if err = read(); err == nil {
+		return true, nil
+	}
+	if missing, lerr := c.lacksTable(ctx, table); lerr == nil && missing {
+		return false, nil
+	}
+	return false, err
 }
 
 // ColumnInfo describes a column of an existing table.

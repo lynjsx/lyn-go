@@ -67,7 +67,7 @@ func (m *Message) AttachData(filename, contentType string, data []byte) *Message
 
 // Send delivers the message immediately through Default().
 func (m *Message) Send(ctx context.Context) error {
-	return Default().Send(ctx, *m)
+	return send(ctx, Default(), *m)
 }
 
 // Queue dispatches the message asynchronously onto the background job queue (matching Laravel Go's `.Queue()`).
@@ -93,7 +93,7 @@ var (
 
 func init() {
 	queue.Register("lyn:mail:send", func(ctx context.Context, j queuedMailJob) error {
-		return Default().Send(ctx, j.Message)
+		return send(ctx, Default(), j.Message)
 	})
 }
 
@@ -114,6 +114,7 @@ func Use(m Mailer) {
 // Fake installs a fresh isolated MemoryMailer for tests and returns it.
 func Fake() *MemoryMailer {
 	mm := NewMemoryMailer()
+	mm.fake = true
 	Use(mm)
 	return mm
 }
@@ -152,12 +153,18 @@ func recordSent(msg Message) {
 type MemoryMailer struct {
 	mu       sync.RWMutex
 	Messages []Message
+	fake     bool // made by Fake: Studio keeps nothing of it
 }
 
 func NewMemoryMailer() *MemoryMailer { return &MemoryMailer{} }
 
-func (m *MemoryMailer) Send(_ context.Context, msg Message) error {
+func (m *MemoryMailer) Send(ctx context.Context, msg Message) error {
 	msg.SentAt = time.Now().UTC()
+	if m.fake {
+		skipKept(ctx)
+	} else {
+		keep(ctx, msg, "memory", "logged", nil, nil)
+	}
 	m.mu.Lock()
 	m.Messages = append(m.Messages, msg)
 	// A production app that never configured a mailer must not collect mail until it runs out of memory.
@@ -205,8 +212,9 @@ type LogMailer struct{}
 
 func NewLogMailer() *LogMailer { return &LogMailer{} }
 
-func (l *LogMailer) Send(_ context.Context, msg Message) error {
+func (l *LogMailer) Send(ctx context.Context, msg Message) error {
 	msg.SentAt = time.Now().UTC()
+	keep(ctx, msg, "log", "logged", nil, nil)
 	log.Printf("[lyn mail] To=%q Subject=%q", strings.Join(msg.To, ","), msg.Subject)
 	recordSent(msg)
 	return nil

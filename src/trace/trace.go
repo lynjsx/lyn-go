@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -45,12 +46,16 @@ type Exporter interface {
 
 // Span represents an active in-flight trace span.
 type Span struct {
-	mu   sync.Mutex
-	data SpanData
-	done bool
+	mu    sync.Mutex
+	data  SpanData
+	done  bool
+	quiet bool // not for the Studio buffer
 }
 
-type spanCtxKey struct{}
+type (
+	spanCtxKey  struct{}
+	quietCtxKey struct{}
+)
 
 // KV is a typed span attribute key-value pair.
 type KV struct {
@@ -60,7 +65,8 @@ type KV struct {
 
 func Attr(k string, v any) KV { return KV{Key: k, Value: v} }
 
-const maxRecentSpans = 200
+// A page with thirty queries has more than thirty spans: this is some dozens of requests.
+const maxRecentSpans = 1000
 
 var (
 	trMu        sync.RWMutex
@@ -68,6 +74,7 @@ var (
 	exporter    Exporter
 	batcher     *batchProcessor
 	recent      []SpanData
+	forgotten   bool // recent was full: it doesn't have every span since it was empty
 	dropped     atomic.Uint64
 	exportErrs  atomic.Uint64
 )
@@ -299,11 +306,37 @@ func RecentSpans() []SpanData {
 	return out
 }
 
+// Kept returns the spans of the in-memory buffer in the order they ended, and whether it was full: it then lacks the
+// older spans of traces that are still in it.
+func Kept() (spans []SpanData, full bool) {
+	trMu.RLock()
+	defer trMu.RUnlock()
+	return append([]SpanData(nil), recent...), forgotten
+}
+
 // ClearRecent empties the in-memory span buffer.
 func ClearRecent() {
 	trMu.Lock()
 	recent = nil
+	forgotten = false
 	trMu.Unlock()
+}
+
+// Quiet returns a context whose spans aren't kept for Lyn Studio (quiet: those of the development tools themselves), or
+// are again. An exporter gets them all the same.
+func Quiet(ctx context.Context, quiet bool) context.Context {
+	return context.WithValue(ctx, quietCtxKey{}, quiet)
+}
+
+// quietPath reports whether a request to path is one of Studio's or of live()'s own, which would crowd out the app's.
+func quietPath(path string) bool {
+	path = strings.TrimPrefix(path, lyn.BasePath())
+	for _, own := range []string{"/_lyn/studio", "/_lyn/live", "/_lyn/events", "/_lyn/ws", "/_lyn/hmr"} {
+		if path == own || strings.HasPrefix(path, own+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Start begins a child span (or root span if ctx has no active span) and returns (newCtx, span).
@@ -323,6 +356,7 @@ func Start(ctx context.Context, name string, attrs ...KV) (context.Context, *Spa
 		attrMap[kv.Key] = kv.Value
 	}
 	sp := &Span{
+		quiet: ctx.Value(quietCtxKey{}) == true,
 		data: SpanData{
 			TraceID:      traceID,
 			SpanID:       randHex(8),
@@ -386,12 +420,16 @@ func (s *Span) End() {
 	s.data.EndTime = time.Now().UTC()
 	s.data.DurationMs = float64(s.data.EndTime.Sub(s.data.StartTime).Microseconds()) / 1000.0
 	snap := s.data
+	snap.Attributes = maps.Clone(s.data.Attributes) // SetAttr after End must not write to a map that is being read
 	s.mu.Unlock()
 
 	trMu.Lock()
-	recent = append(recent, snap)
+	if !s.quiet {
+		recent = append(recent, snap)
+	}
 	if len(recent) > maxRecentSpans {
 		recent = recent[len(recent)-maxRecentSpans:]
+		forgotten = true
 	}
 	b := batcher
 	trMu.Unlock()
@@ -409,6 +447,9 @@ func Middleware() lyn.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := extractTraceparent(r.Context(), r.Header.Get("traceparent"))
+			if quietPath(r.URL.Path) {
+				ctx = Quiet(ctx, true)
+			}
 			ctx, sp := Start(ctx, r.Method+" "+r.URL.Path,
 				Attr("http.method", r.Method),
 				Attr("http.route", r.URL.Path),
@@ -556,9 +597,9 @@ func InstrumentAll() {
 	}
 	if conn := db.Default(); conn != nil {
 		removeDBHook = conn.AddQueryHook(func(q db.QueryLogEntry) {
-			_, sp := Start(context.Background(), "db.query", Attr("db.statement", q.SQL))
+			_, sp := Start(q.Ctx, "db.query", Attr("db.statement", q.SQL))
 			sp.SetKind("client")
-			sp.data.StartTime = q.Timestamp
+			sp.data.StartTime = q.Timestamp.UTC().Add(-time.Duration(q.DurationMs * float64(time.Millisecond))) // (Timestamp is its end)
 			if q.Error != "" {
 				sp.data.Status = "error"
 				sp.data.Error = q.Error

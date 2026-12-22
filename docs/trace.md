@@ -44,7 +44,7 @@ func main() {
 	_ = config.LoadEnv(".env")
 
 	// Name your service. With a nil exporter, spans stay in memory and Lyn
-	// Studio shows the last 200 of them. Nothing leaves the process.
+	// Studio shows the last 1,000 of them. Nothing leaves the process.
 	trace.Configure("shop", nil)
 	// Record spans for cache calls, queue jobs, workflow steps and SQL queries.
 	// Call it after your database connection is registered.
@@ -569,7 +569,7 @@ Run with `lyn test ./...`. The span buffer is global, so don't mark tracing test
 | Emails, tokens or card numbers in your tracing tool | You put them in span attributes or span names | Record IDs and counts, not personal data or secrets. Your tracing vendor stores whatever you send. |
 | User data visible in SQL text on `db.query` spans | You built SQL by joining strings with values | Use `?` placeholders or the query builder. Bound arguments are never recorded; literals in the SQL text are. |
 | Cache keys with emails show up in spans | `InstrumentAll` records `cache.key` | Build cache keys from IDs (`user:42`), not emails or tokens. |
-| Studio shows only some spans | The in-memory buffer keeps the last 200 spans | `POST /_lyn/studio/api/traces/clear` (with the header `X-Lyn-Studio: 1`), then repeat the action; or send spans to a collector. |
+| Studio shows only some spans | The in-memory buffer keeps the last 1,000 spans | `POST /_lyn/studio/api/traces/clear` (with the header `X-Lyn-Studio: 1`), then repeat the action; or send spans to a collector. |
 | Every RPC shows as `POST /_lyn/rpc` | All server functions share one URL, and the request span is named after the path | Add your own span inside the server function, named after the action. |
 | A queue job's span is not under the request that queued it | Jobs run later in a worker with their own `ctx` | Expected. Add an attribute (such as `order.id`) to both spans so you can find them together. |
 | Your tracing tool shows numbers as text | The OTLP exporter sends every attribute value as a string | Filter with string values, or compare after converting in your tool. |
@@ -676,7 +676,7 @@ type OTLPExporter struct {
 - `Start` makes a child of the span in `ctx`, or a new root span (new trace ID) when `ctx` has none.
   New spans have kind `internal` and status `ok`.
 - `End` is safe to call twice; the second call does nothing. Every ended span goes into the in-memory
-  buffer that `RecentSpans` reads (newest first, last 200), whether or not an exporter is configured.
+  buffer that `RecentSpans` reads (newest first, last 1,000), whether or not an exporter is configured.
 - `RecordError(nil)` does nothing. A non-nil error sets status `error` and the error text.
 - `Configure` and `ConfigureBatch` replace the current exporter; the old one is flushed and stopped. An
   empty service name keeps the previous one (default `lyn-go`).
