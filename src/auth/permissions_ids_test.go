@@ -18,7 +18,8 @@ func TestUnknownRolesAndGroupsAreRefused(t *testing.T) {
 	rbacSQLOnce.Do(func() { sql.Register("lynrbac_sqlite", &rbacSQLDriver{}) })
 	dsn := fmt.Sprintf("rbac_dsn_%d", atomic.AddInt64(&rbacSQLSeq, 1))
 	rbacSQLMu.Lock()
-	rbacSQLReg[dsn] = newRbacMockDB()
+	mock := newRbacMockDB()
+	rbacSQLReg[dsn] = mock
 	rbacSQLMu.Unlock()
 	conn, err := db.Connect("lynrbac_sqlite", dsn, dsn)
 	if err != nil {
@@ -57,10 +58,16 @@ func TestUnknownRolesAndGroupsAreRefused(t *testing.T) {
 		}
 		before := state()
 		noRole, noGroup := "Role #9 not found.", "User group #9 not found."
+		// Changes that took the lock for writing before they read: on SQLite one that takes it after may fail
+		locked := func() int { mock.mu.Lock(); defer mock.mu.Unlock(); return mock.immediate }
 		refused := func(what, want string, change func() error) {
 			t.Helper()
+			had := locked()
 			if err := change(); err == nil || err.Error() != want {
 				t.Errorf("%s, %s: %v", store, what, err)
+			}
+			if on != nil && locked() != had+1 {
+				t.Errorf("%s, %s: %d transactions with BEGIN IMMEDIATE", store, what, locked()-had)
 			}
 			if after := state(); after != before {
 				t.Errorf("%s, %s changed\n%s\nto\n%s", store, what, before, after)

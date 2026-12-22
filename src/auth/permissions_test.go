@@ -335,6 +335,7 @@ type rbacMockDB struct {
 	failExecSubstr  string
 	failQuerySubstr string
 	zeroLastID      bool
+	immediate       int // transactions that took the write lock first
 }
 
 func newRbacMockDB() *rbacMockDB {
@@ -412,6 +413,9 @@ func (c *rbacSQLConn) ExecContext(_ context.Context, query string, args []driver
 		return nil, fmt.Errorf("injected exec error on %s", c.db.failExecSubstr)
 	}
 	up := strings.ToUpper(q)
+	if up == "BEGIN IMMEDIATE" {
+		c.db.immediate++
+	}
 	vals := make([]any, len(args))
 	for i, a := range args {
 		vals[i] = a.Value
