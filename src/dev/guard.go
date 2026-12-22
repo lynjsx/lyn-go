@@ -57,11 +57,7 @@ func IsLoopbackListenHost(host string) bool {
 // hostAllowed implements the DNS-rebinding defence: the Host header must name a loopback
 // host (localhost, *.localhost, 127.0.0.0/8, ::1) or one of extra / $LYN_STUDIO_HOSTS.
 func hostAllowed(hostHeader string, extra []string) bool {
-	h, _ := broadcast.SplitHostPortLoose(hostHeader)
-	h = strings.TrimSuffix(h, ".")
-	if h == "" {
-		return false
-	}
+	h := bareHost(hostHeader)
 	if isLoopbackName(h) {
 		return true
 	}
@@ -76,18 +72,43 @@ func hostAllowed(hostHeader string, extra []string) bool {
 	return false
 }
 
-// originAllowed requires any Origin header to be exactly the request's own (already
+// originAllowed requires every Origin header to be exactly the request's own (already
 // allow-listed) Host. "null" and malformed origins are refused.
 func originAllowed(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
+	for _, origin := range r.Header.Values("Origin") {
+		origin = strings.TrimSpace(origin)
+		if origin == "" {
+			continue
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
 	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
+	return true
+}
+
+// fetchSite is what the browser says in Sec-Fetch-Site about the page that made r: "same-origin", "same-site",
+// "none", or "" when it doesn't send the header. Anything else, two answers included, counts as "cross-site".
+func fetchSite(r *http.Request) string {
+	site := ""
+	for _, v := range r.Header.Values("Sec-Fetch-Site") {
+		switch v = strings.ToLower(strings.TrimSpace(v)); {
+		case v == site || v == "":
+		case site == "" && (v == "same-origin" || v == "same-site" || v == "none"):
+			site = v
+		default:
+			return "cross-site"
+		}
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	return site
+}
+
+// ownSite reports whether r was made by a page of its own origin, by the developer (an address typed in), or by
+// something that isn't a browser.
+func ownSite(r *http.Request) bool {
+	site := fetchSite(r)
+	return site == "" || site == "same-origin" || site == "none"
 }
 
 // devClientIP returns the effective client IP. When the request arrives from loopback and
@@ -140,8 +161,7 @@ func forwardingHeader(r *http.Request) string {
 // fromDevProxy reports whether r came through this app's own `lyn serve`.
 func fromDevProxy(r *http.Request) bool {
 	secret := os.Getenv(EnvDevProxySecret)
-	return secret != "" && r.Header.Get(HeaderDevClient) != "" &&
-		subtle.ConstantTimeCompare([]byte(secret), []byte(r.Header.Get(HeaderDevSecret))) == 1
+	return secret != "" && subtle.ConstantTimeCompare([]byte(secret), []byte(r.Header.Get(HeaderDevSecret))) == 1
 }
 
 // isLocalClient reports whether the visitor is at this computer: the connection comes from it, and no header says that

@@ -236,7 +236,7 @@ func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/_lyn/hmr" || strings.HasSuffix(r.URL.Path, "/_lyn/hmr") { // below the app's base path
 		// HMR reveals changed file names and build timing: local developer only (loopback
 		// peer, loopback/allow-listed Host, same-origin and not cross-site).
-		if !IsLocalDevRequest(r) || strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		if !IsLocalDevRequest(r) || fetchSite(r) == "cross-site" {
 			http.Error(w, "Lyn HMR is only available to the local developer", http.StatusForbidden)
 			return
 		}

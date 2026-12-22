@@ -699,7 +699,7 @@ Unlike Studio (which is strictly development-only and loopback-only), `/_lyn/adm
 Every Studio request must pass, in order:
 
 1. **Host allow-list** (DNS-rebinding defence): `localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]` (any port), plus `studio.AllowedHosts` / `LYN_STUDIO_HOSTS` (comma-separated).
-2. **Origin**: if present it must equal the request's own host (`null` is refused).
+2. **Origin**: if present it must equal the request's own host (`null` is refused). Of a header sent more than once, here and below, every value has to pass.
 3. **Loopback client**: `RemoteAddr` must be loopback. Behind `lyn serve` the dev proxy strips client-supplied `X-Lyn-Dev-Client` / `X-Lyn-Dev-Secret`, sets the real client IP and authenticates it with a per-process secret passed to the app as `LYN_DEV_PROXY_SECRET`. Any hop in `X-Forwarded-For` / `X-Real-IP` / `Forwarded` / `CF-Connecting-IP` and the like that isn't exactly a loopback address also denies access, and so does an `X-Forwarded-Host` that names another host than the one asked for: see [Tunnels and proxies](#tunnels-and-proxies). `studio.Guard` can replace this check only (explicit opt-out); rules 1, 2 and 4 still apply.
 4. **API calls** (`/_lyn/studio/api/*`, GETs included) need `X-Lyn-Studio: 1`, and `Sec-Fetch-Site`, when sent, must be `same-origin` or `none`. Actions that change something answer only `POST` (`405` with `Allow: POST` otherwise). A body that isn't a JSON object is `400`, a field of the wrong type `422` with its name. The one page Studio shows in its own iframe (`ui/remote/demo`) instead needs `Sec-Fetch-Site: same-origin` (also refused when the header is missing).
 
@@ -711,6 +711,8 @@ ngrok, cloudflared and reverse proxies on your computer connect to the dev serve
 
 - Raw TCP forwards: `ssh -R`, `ngrok tcp`, a port forwarded in a router.
 - A proxy that isn't set to pass the address on. nginx's plain `proxy_pass` is one.
+
+`auth.SetTrustedProxies` changes nothing here: it says whose `X-Forwarded-For` counts for limits, not who the developer is.
 
 A proxy on your own computer needs these lines, with the name you browse to in `LYN_STUDIO_HOSTS` (Apache passes the address on by itself; add `ProxyPreserveHost On`):
 

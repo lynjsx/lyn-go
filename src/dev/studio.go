@@ -204,7 +204,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			EnvStudioHosts + "=" + name + " to the environment (or set Studio.AllowedHosts)."})
 		return
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+	if fetchSite(r) == "cross-site" {
 		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Lyn dev tools do not answer requests from other sites. Open the URL directly."})
 		return
 	}
@@ -245,7 +245,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch guard {
 	case guardFrame:
-		if !strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "same-origin") {
+		if fetchSite(r) != "same-origin" {
 			h.Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, "Lyn Studio only shows this page inside Studio itself (it needs a browser that sends Sec-Fetch-Site: same-origin).")
@@ -263,7 +263,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Missing X-Lyn-Studio header"})
 			return
 		}
-		if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" && site != "same-origin" && site != "none" {
+		if !ownSite(r) {
 			writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Cross-site requests to Lyn Studio are not allowed"})
 			return
 		}

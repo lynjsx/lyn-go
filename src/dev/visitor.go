@@ -52,12 +52,12 @@ func remoteHeader(r *http.Request) (header, address string) {
 		names = append(names, name)
 	}
 	slices.SortFunc(names, func(a, b string) int {
-		// the plain spelling, which a proxy writes, before X_Forwarded_For
+		// the last one is read first: the plain spelling, which a proxy writes, before X_Forwarded_For
 		if pa, pb := headerName(a) == strings.ToLower(a), headerName(b) == strings.ToLower(b); pa != pb {
 			if pa {
-				return -1
+				return 1
 			}
-			return 1
+			return -1
 		}
 		return strings.Compare(a, b)
 	})
@@ -118,16 +118,17 @@ func remoteHop(hops []string) string {
 		if err != nil {
 			return visitorUnknown
 		}
-		if !ip.Unmap().IsLoopback() {
+		if !ip.IsLoopback() {
 			return ip.String()
 		}
 	}
 	return ""
 }
 
+// bareHost is the host name of a Host header: in lower case, without port, brackets or the root's dot.
 func bareHost(hostHeader string) string {
 	h, _ := broadcast.SplitHostPortLoose(hostHeader)
-	return strings.TrimSuffix(strings.ToLower(strings.Trim(h, "[]")), ".")
+	return strings.TrimSuffix(h, ".")
 }
 
 // visitor is the address `lyn serve` tells the app it proxies to that r comes from: the one that connected, or when
@@ -137,7 +138,7 @@ func visitor(r *http.Request) string {
 	if err != nil {
 		peer = r.RemoteAddr
 	}
-	if ip, err := netip.ParseAddr(peer); err != nil || !ip.Unmap().IsLoopback() {
+	if ip, _ := netip.ParseAddr(peer); !ip.IsLoopback() {
 		return peer
 	}
 	if _, address := remoteHeader(r); address != "" {

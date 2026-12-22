@@ -406,13 +406,11 @@ func (a *Admin) requireAdminCall(r *http.Request) string {
 	if r.Header.Get(AdminHeader) != "1" {
 		return "Missing " + AdminHeader + " header"
 	}
-	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+	if !ownSite(r) {
 		return "Cross-site requests to Lyn Admin are not allowed"
 	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if origin == "null" || !originAllowed(r) {
-			return "Cross-origin requests to Lyn Admin are not allowed"
-		}
+	if !originAllowed(r) {
+		return "Cross-origin requests to Lyn Admin are not allowed"
 	}
 	return ""
 }
