@@ -598,7 +598,7 @@ func (d *DatabaseDriver) FlushFailed(ctx context.Context) (int, error) {
 	if err := d.ensureTables(ctx); err != nil {
 		return 0, err
 	}
-	res, err := d.Conn.Exec(ctx, "DELETE FROM "+failedJobsTable)
+	res, err := d.Conn.Exec(ctx, "DELETE FROM "+d.Conn.QuoteName(failedJobsTable))
 	if err != nil {
 		return 0, err
 	}

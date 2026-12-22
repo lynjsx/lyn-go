@@ -331,6 +331,12 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 	if err != nil {
 		return nil, err
 	}
+	// (a mistyped folder is no empty project: it would pass every check, and be created)
+	if fi, err := os.Stat(absDir); err != nil {
+		return nil, err
+	} else if !fi.IsDir() {
+		return nil, fmt.Errorf("%s is not a folder", absDir)
+	}
 	cfg := loadProjectConfig(absDir)
 	modPath := readModulePath(absDir)
 
