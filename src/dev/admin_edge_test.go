@@ -420,6 +420,41 @@ func TestAdminTellsWhoMayEnter(t *testing.T) {
 	}
 }
 
+// Somebody who isn't an administrator hands on what they hold, by name or by a wildcard, and nothing wider.
+func TestWhatAnAccountMayHandOn(t *testing.T) {
+	actor := rbacActor{held: []string{"admin.rbac", "orders.*", "files:*", "*", ".*"}}
+	for keys, want := range map[string]string{
+		"orders.view": "", " Orders.View ": "", "orders.items.*": "", "orders.*": "", "files:read": "", "": "",
+		"orders": `"orders"`, "ordersx.view": `"ordersx.view"`, "users.view": `"users.view"`, "orders.view,users.*": `"users.*"`, "file.read": `"file.read"`,
+	} {
+		if got := actor.lacks(strings.Split(keys, ",")); (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%q: %q, want %q", keys, got, want)
+		}
+	}
+	if (rbacActor{}).lacks([]string{"*"}) == "" || (rbacActor{full: true}).lacks([]string{"*"}) != "" {
+		t.Error("everything is for a full administrator only")
+	}
+	pm := auth.NewPermissionManager(nil)
+	ctx := context.Background()
+	role, err := pm.CreateRole(ctx, "Billing", "", "", []string{"billing.pay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := pm.CreateUserGroup(ctx, "Desk", "", "", []int64{role.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := actor.lacksRoles(ctx, pm, []int64{99999, role.ID}); !strings.Contains(got, "billing.pay") {
+		t.Errorf("a role with more than they hold: %q", got)
+	}
+	if got := actor.lacksGroup(ctx, pm, group.ID); !strings.Contains(got, "billing.pay") {
+		t.Errorf("a group with more than they hold: %q", got)
+	}
+	if a, b := actor.lacksRoles(ctx, pm, []int64{99999}), actor.lacksGroup(ctx, pm, 99999); a != "" || b != "" {
+		t.Errorf("what isn't there protects nothing: %q %q", a, b)
+	}
+}
+
 var adminHash string
 
 func mustHash(t *testing.T, plain string) string {
