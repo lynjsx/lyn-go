@@ -276,6 +276,8 @@ func TestQueueHeartbeatKeepsLongJobReserved(t *testing.T) {
 		const vis = 2 * time.Second
 		var runs atomic.Int64
 		var hbErrs sync.Map
+		wctx, stop := context.WithCancel(ctx)
+		defer stop()
 		managers := make([]*queue.Manager, len(conns))
 		for i := range managers {
 			managers[i], _ = newWorkerManager(conns[i], vis, func(ctx context.Context, j itJob) error {
@@ -286,12 +288,16 @@ func TestQueueHeartbeatKeepsLongJobReserved(t *testing.T) {
 				}
 				return nil
 			})
-			managers[i].OnError = func(err error) { hbErrs.Store(err.Error(), true) }
+			managers[i].OnError = func(err error) {
+				// (the row can be gone, and the workers stopped, before the server's answer to the Ack is here)
+				if wctx.Err() == nil || !errors.Is(err, context.Canceled) {
+					hbErrs.Store(err.Error(), true)
+				}
+			}
 		}
 		if _, err := managers[0].Dispatch(ctx, itJob{N: 1}); err != nil {
 			t.Fatal(err)
 		}
-		wctx, stop := context.WithCancel(ctx)
 		var wg sync.WaitGroup
 		for _, m := range managers {
 			wg.Add(1)

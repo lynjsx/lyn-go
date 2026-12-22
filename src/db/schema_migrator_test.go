@@ -43,7 +43,7 @@ func TestSchemaCreateDropAndTablesAllDialects(t *testing.T) {
 			wantFloat:    `"score" DOUBLE PRECISION NOT NULL`,
 			wantBool:     `"active" BOOLEAN NOT NULL`,
 			wantTime:     `"verified_at" TIMESTAMP`,
-			wantTblQuery: "pg_tables",
+			wantTblQuery: "current_schema()",
 		},
 		{
 			driverName:   "lynmock_mysql",

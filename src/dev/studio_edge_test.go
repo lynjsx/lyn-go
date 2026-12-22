@@ -752,7 +752,11 @@ func TestStudioImpersonationWithEverySessionStore(t *testing.T) {
 			// A changed session cookie is nobody's
 			for n, c := range jar {
 				c2 := *c
-				c2.Value = "x" + c.Value[1:]
+				first := "x"
+				if c.Value[0] == 'x' { // (one time in 64)
+					first = "y"
+				}
+				c2.Value = first + c.Value[1:]
 				jar[n] = &c2
 			}
 			_, m := do("GET", "impersonation", "")

@@ -195,8 +195,31 @@ Nothing has to change. To use the standard layout:
 A few things that were let through before are errors now:
 
 - `dev.NewAdmin` refuses a `Prefix` or `StudioURL` that isn't a plain address, such as a `StudioURL` of `//other.example`.
-- `auth.CreateUserGroup`, `UpdateUserGroup`, `SetUserRoles` and the like refuse roles, groups and ids that don't exist.
+- `auth.CreateUserGroup`, `UpdateUserGroup`, `SetUserRoles`, `SetRolePermissions` and the like refuse roles, groups and ids
+  that don't exist (`Role #9 not found.`). Rows that an older version stored for such an id are no longer listed, give nobody
+  a permission, and go when a new role or group gets that id.
+- `auth.ListRoles` and `ListUserGroups` return the database's error instead of an empty or incomplete list.
 - `autoLoad` no longer starts an admin card that changes something (`form`, `action`, `import`, `custom`).
+- `lyn check` and `lyn build` of a folder that doesn't exist fail instead of finding nothing wrong.
+- A value of the wrong type in `lyn.json` is logged and skipped; the other keys count (before, one such value put the whole
+  file aside). An unknown `navigation` is logged too.
+
+And these work differently:
+
+- `lyn.json`'s `port` is used by `lyn serve` (without `--port`), `MustRun` and `ListenAndServe("")` (without
+  `LYN_ADDR`); `name` is the Admin Console's title. Both were ignored before.
+- Looking makes no tables: `Migrator.Status`, a database queue's `Pending` and `Failed`, a database cache's `Entries`, and
+  Access Control in the Admin Console. The first migration, job, cached value or change of a role does.
+- While `lyn serve` runs, sent mails and the runs of scheduled tasks are kept for Studio in `.lyn-cache/studio/`, for
+  24 hours, on your computer only (see [mail.md](mail.md#how-do-i-see-emails-while-developing)). Never in production or in
+  tests. Keep `.lyn-cache` out of your repository, as `lyn new` does.
+- `trace.RecentSpans` has the last 1,000 spans (200 before) without those of Studio's and `live()`'s own requests, and a
+  query's span is a child of the request's.
+- A `[]byte` field of a `db.Repo` model gets the column's bytes as they are.
+- On PostgreSQL `Connection.Tables` lists the first schema of the `search_path`, where `CREATE TABLE` puts tables, and not
+  always `public`.
+- Errors in the Admin Console and in Studio don't show passwords of addresses and secret settings of `.env`.
+- `ProjectConfig.Sources` has the type `lyn.SourceDirs` (a `map[string]string`).
 - A script that called Studio's old JSON actions: `live/notify` is now `live/send`, `traces` lists traces instead of spans
   (`traces/trace?id=` has a trace's spans), and `live` has the channels and events
   (see [dev.md](dev.md#lyn-studio-endpoints-_lynstudio))

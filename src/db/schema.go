@@ -335,7 +335,8 @@ func (c *Connection) Tables(ctx context.Context) ([]string, error) {
 	var sqlStr string
 	switch c.Dialect {
 	case DialectPostgres:
-		sqlStr = `SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`
+		// (the first schema of the search_path, where CREATE TABLE puts one)
+		sqlStr = `SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename`
 	case DialectMySQL:
 		sqlStr = `SHOW TABLES`
 	case DialectSQLServer:

@@ -135,6 +135,12 @@ func TestRunHelpAndUnknown(t *testing.T) {
 func TestRunNewPresetsAndErrors(t *testing.T) {
 	// Missing dir
 	var out, errBuf bytes.Buffer
+	for _, name := range []string{"--help", "--saas"} { // (not a folder's name)
+		errBuf.Reset()
+		if code := Run([]string{"new", name}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "Usage: lyn new") {
+			t.Errorf("lyn new %s = %d %s", name, code, errBuf.String())
+		}
+	}
 	if code := Run([]string{"new"}, &out, &errBuf); code != 1 {
 		t.Fatalf("expected exit 1 for missing dir, got %d", code)
 	}

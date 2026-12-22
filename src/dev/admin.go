@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/db"
@@ -1165,7 +1166,7 @@ func (a *Admin) apiInvoke(w http.ResponseWriter, r *http.Request) {
 			body := map[string]any{
 				"ok":         false,
 				"status":     status,
-				"error":      rpcErr.Message,
+				"error":      mask.Message(rpcErr.Message),
 				"durationMs": ms,
 			}
 			if rpcErr.Data != nil {
@@ -1181,7 +1182,7 @@ func (a *Admin) apiInvoke(w http.ResponseWriter, r *http.Request) {
 		}
 		msg := "Internal Server Error"
 		if a.AllowLoopbackDev || (a.App != nil && a.App.Debug) {
-			msg = err.Error()
+			msg = mask.Message(err.Error())
 		}
 		writeAdminJSON(w, http.StatusInternalServerError, map[string]any{
 			"ok":         false,
@@ -1231,13 +1232,18 @@ func (a *Admin) apiRbacState(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method Not Allowed"})
 		return
 	}
-	pm := a.perms()
-	if pm.ActiveDB() != nil {
-		_ = pm.EnsureTables(r.Context())
+	pm := a.perms() // (its tables are made by the first change, not by looking)
+	roles, err := pm.ListRoles(r.Context())
+	if err != nil {
+		writeAdminError(w, http.StatusInternalServerError, err)
+		return
+	}
+	groups, err := pm.ListUserGroups(r.Context())
+	if err != nil {
+		writeAdminError(w, http.StatusInternalServerError, err)
+		return
 	}
 	perms := pm.DiscoverInDir(r.Context(), a.RootDir)
-	roles, _ := pm.ListRoles(r.Context())
-	groups, _ := pm.ListUserGroups(r.Context())
 	rawUsers := a.allUsers(r.Context())
 	users := make([]map[string]any, 0, len(rawUsers))
 	for _, u := range rawUsers {
@@ -1245,12 +1251,6 @@ func (a *Admin) apiRbacState(w http.ResponseWriter, r *http.Request) {
 	}
 	if perms == nil {
 		perms = []auth.PermissionObject{}
-	}
-	if roles == nil {
-		roles = []auth.Role{}
-	}
-	if groups == nil {
-		groups = []auth.UserGroup{}
 	}
 
 	writeAdminJSON(w, http.StatusOK, map[string]any{
@@ -1284,7 +1284,7 @@ func (a *Admin) apiRbacPermissions(w http.ResponseWriter, r *http.Request) {
 		}
 		saved, err := pm.SaveCustomPermission(r.Context(), body.Key, body.Label, body.Category, body.Description)
 		if err != nil {
-			writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+			writeAdminError(w, http.StatusUnprocessableEntity, err)
 			return
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "permission": saved})
@@ -1307,7 +1307,7 @@ func (a *Admin) apiRbacPermissions(w http.ResponseWriter, r *http.Request) {
 		}
 		deleted, err := pm.DeleteCustomPermission(r.Context(), body.Key)
 		if err != nil {
-			writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+			writeAdminError(w, http.StatusUnprocessableEntity, err)
 			return
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
@@ -1353,7 +1353,7 @@ func (a *Admin) apiRbacRoles(w http.ResponseWriter, r *http.Request) {
 			role, err = pm.CreateRole(r.Context(), body.Name, body.Slug, body.Description, body.Permissions)
 		}
 		if err != nil {
-			writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+			writeAdminError(w, http.StatusUnprocessableEntity, err)
 			return
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "role": role})
@@ -1376,7 +1376,7 @@ func (a *Admin) apiRbacRoles(w http.ResponseWriter, r *http.Request) {
 		}
 		deleted, err := pm.DeleteRole(r.Context(), body.ID)
 		if err != nil {
-			writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+			writeAdminError(w, http.StatusUnprocessableEntity, err)
 			return
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
@@ -1426,7 +1426,7 @@ func (a *Admin) apiRbacGroups(w http.ResponseWriter, r *http.Request) {
 			group, err = pm.CreateUserGroup(r.Context(), body.Name, body.Slug, body.Description, body.RoleIDs, body.MemberIDs)
 		}
 		if err != nil {
-			writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+			writeAdminError(w, http.StatusUnprocessableEntity, err)
 			return
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "group": group})
@@ -1449,7 +1449,7 @@ func (a *Admin) apiRbacGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		deleted, err := pm.DeleteUserGroup(r.Context(), body.ID)
 		if err != nil {
-			writeAdminJSON(w, http.StatusUnprocessableEntity, map[string]any{"ok": false, "error": err.Error()})
+			writeAdminError(w, http.StatusUnprocessableEntity, err)
 			return
 		}
 		writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
@@ -1474,7 +1474,7 @@ func (a *Admin) apiRbacInspect(w http.ResponseWriter, r *http.Request) {
 	pm := a.perms()
 	info, err := pm.InspectUser(r.Context(), uid)
 	if err != nil {
-		writeAdminJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		writeAdminError(w, http.StatusInternalServerError, err)
 		return
 	}
 	if !info.Known {
@@ -1555,7 +1555,7 @@ type AdminItemSchema struct {
 	Danger       bool               `json:"danger"`
 	AutoLoad     bool               `json:"autoLoad"`
 	SubmitLabel  string             `json:"submitLabel"`
-	Discovery    string             `json:"discovery"` // "attribute" (//lyn:admin), "registered", "convention"
+	Discovery    string             `json:"discovery"` // "attribute" (//lyn:admin), "registered", "convention", "all"
 }
 
 // MarshalJSON sends null, not an empty text, for an ability, a path or a question that the item doesn't have.
@@ -1793,11 +1793,11 @@ func (a *Admin) inspectEndpoint(ep lyn.EndpointRoute) (AdminItemSchema, bool) {
 		item.Attributes = DirectiveBadges(ep.Auth, ep.RateLimit, ep.Middleware, ep.Admin, ep.Permissions)
 		return item, true
 	}
-	if !a.IncludeAll && !(a.AutoDiscover && matchesAdminConvention(ep.Name, ep.Pattern, ep.Auth)) {
+	mode := a.discoveryMode(ep.Name, ep.Pattern, ep.Auth)
+	if mode == "" {
 		return AdminItemSchema{}, false
 	}
 	inferred := inferAdminMeta(ep.Name, ep.Method, ep.Pattern, ep.Params)
-	mode := "convention" // (also with IncludeAll)
 	item := a.buildItem(id, "endpoint", ep.Name, ep.Description, ep.SourceFile, ep.Method, ep.Pattern, ep.Params, ep.Auth, ep.Permissions, inferred, mode)
 	item.Attributes = DirectiveBadges(ep.Auth, ep.RateLimit, ep.Middleware, nil, ep.Permissions)
 	return item, true
@@ -1821,11 +1821,11 @@ func (a *Admin) inspectServerFunc(fn lyn.ServerFuncMeta, kind string) (AdminItem
 	if kind == "admin_rpc" {
 		return AdminItemSchema{}, false
 	}
-	if !a.IncludeAll && !(a.AutoDiscover && matchesAdminConvention(fn.Name, "", fn.Auth)) {
+	mode := a.discoveryMode(fn.Name, "", fn.Auth)
+	if mode == "" {
 		return AdminItemSchema{}, false
 	}
 	inferred := inferAdminMeta(fn.Name, http.MethodPost, "", fn.Params)
-	mode := "convention" // (also with IncludeAll)
 	item := a.buildItem(id, kind, fn.Name, fn.Description, fn.SourceFile, http.MethodPost, "", fn.Params, fn.Auth, fn.Permissions, inferred, mode)
 	item.Attributes = DirectiveBadges(fn.Auth, fn.RateLimit, fn.Middleware, nil, fn.Permissions)
 	return item, true
@@ -2067,6 +2067,18 @@ var (
 	reInferAction = regexp.MustCompile(`(?i)^(delete|remove|purge|prune|clear|reset|flush|run|trigger|dispatch|revoke|suspend|ban)`)
 	reInferDanger = regexp.MustCompile(`(?i)(delete|remove|purge|prune|flush|revoke|reset|drop|destroy|ban|suspend)`)
 )
+
+// discoveryMode is why a function without //lyn:admin is in the console: the app asked for everything (all), or its
+// name or path looks like it (convention). "" when it isn't.
+func (a *Admin) discoveryMode(fnName, pattern string, authMeta *lyn.AuthMeta) string {
+	switch {
+	case a.IncludeAll:
+		return "all"
+	case a.AutoDiscover && matchesAdminConvention(fnName, pattern, authMeta):
+		return "convention"
+	}
+	return ""
+}
 
 func matchesAdminConvention(fnName, pattern string, authMeta *lyn.AuthMeta) bool {
 	if pattern != "" {

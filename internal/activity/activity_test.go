@@ -531,3 +531,36 @@ func TestHowARunWent(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// Studio looks at the runs whenever it likes, also just when one starts: that is noted all the same.
+func TestRunsThatStartWhileStudioLooks(t *testing.T) {
+	_, s, _ := in(t)
+	s.Renew()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				s.Runs()
+			}
+		}
+	}()
+	task := TaskKeys([]string{"often"})[0]
+	for i := range 1500 {
+		run := s.RunStarted(task)
+		if run == nil {
+			t.Errorf("run %d isn't noted", i)
+			break
+		}
+		_ = run.lock.Close()
+		_ = os.Remove(run.file)
+	}
+	close(stop)
+	<-stopped
+	if left := files(filepath.Join(s.dir, "runs"), ".run"); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
+}

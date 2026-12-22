@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/config"
 	"github.com/lynjsx/lyn-go/src/db"
 )
 
@@ -157,6 +160,31 @@ func TestProfilerHidesASecretWhereverItIsRepeated(t *testing.T) {
 	s.Profiler.RecordRequest(lyn.RequestRecord{Path: "/", URI: "/?password=hunter2", Timestamp: time.Now(), Queries: notes})
 	if secret[0] != "hunter2" || notes[0].Bindings[0] != "hunter2" {
 		t.Errorf("the app's own values changed: %v", notes)
+	}
+}
+
+// What the app says of its own settings: an address with a password in an error, a value of .env in an answer.
+func TestProfilerHidesTheAppsOwnSecrets(t *testing.T) {
+	s := contractStudio(t)
+	env := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(env, []byte("PROFILER_TEST_SECRET='from \"env\" 4711'\nPROFILER_TEST_PASSWORD=wxyz\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Unsetenv("PROFILER_TEST_SECRET"); _ = os.Unsetenv("PROFILER_TEST_PASSWORD") })
+	if err := config.LoadEnv(env); err != nil {
+		t.Fatal(err)
+	}
+	s.Profiler.Clear()
+	s.Profiler.RecordRequest(lyn.RequestRecord{Path: "/", Timestamp: time.Now(), Error: "dial app:S3cr/et@1@db.internal: refused", ResponsePreview: `{"key":"from \"env\" 4711","user":"wxyz","to":"ann@x.example"}`,
+		ResponseHeaders: http.Header{"X-Debug": {`from "env" 4711`}, "Content-Type": {"application/json"}},
+		Queries:         []lyn.QueryNote{{SQL: "SELECT 1", Error: "redis://app:S3cr/et@1@cache.internal is down"}}})
+	_, _, w := callStudio(t, s, "GET", "profiler", "", nil)
+	body := w.Body.String()
+	if strings.Contains(body, "S3cr") || strings.Contains(body, "4711") || !strings.Contains(body, redacted+"@db.internal: refused") || !strings.Contains(body, redacted+"@cache.internal is down") {
+		t.Errorf("a secret of the app: %s", body)
+	}
+	if !strings.Contains(body, "wxyz") || !strings.Contains(body, "ann@x.example") { // too short, and no secret
+		t.Errorf("too much is hidden: %s", body)
 	}
 }
 

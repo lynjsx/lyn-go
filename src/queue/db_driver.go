@@ -463,16 +463,26 @@ func storableText(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
+// read runs a query of table. It doesn't make the table: the first job does, not a look at the queue.
+func (d *DatabaseDriver) read(ctx context.Context, table string, q *db.Query) (rows []map[string]any, err error) {
+	if d.Conn.InTransaction(ctx) { // (which PostgreSQL ends when a table isn't there)
+		if err := d.ensureTables(ctx); err != nil {
+			return nil, err
+		}
+	}
+	_, err = d.Conn.ReadTable(ctx, table, func() (err error) {
+		rows, err = q.Get(ctx)
+		return err
+	})
+	return rows, err
+}
+
 // Pending lists stored jobs: waiting, delayed and reserved (running; ReservedBy != "").
 func (d *DatabaseDriver) Pending(ctx context.Context) ([]Envelope, error) {
-	if err := d.ensureTables(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := d.Conn.Table(jobsTable).
+	rows, err := d.read(ctx, jobsTable, d.Conn.Table(jobsTable).
 		OrderBy("priority", "DESC").
 		OrderBy("available_at", "ASC").
-		OrderBy("created_at", "ASC").
-		Get(ctx)
+		OrderBy("created_at", "ASC"))
 	if err != nil {
 		return nil, err
 	}
@@ -484,10 +494,7 @@ func (d *DatabaseDriver) Pending(ctx context.Context) ([]Envelope, error) {
 }
 
 func (d *DatabaseDriver) Failed(ctx context.Context) ([]FailedJob, error) {
-	if err := d.ensureTables(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := d.Conn.Table(failedJobsTable).OrderBy("failed_at", "DESC").Get(ctx)
+	rows, err := d.read(ctx, failedJobsTable, d.Conn.Table(failedJobsTable).OrderBy("failed_at", "DESC"))
 	if err != nil {
 		return nil, err
 	}

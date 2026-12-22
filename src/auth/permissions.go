@@ -519,7 +519,7 @@ func (pm *PermissionManager) userRoleIDsDB(ctx context.Context, conn *db.Connect
 					gids = append(gids, gid)
 				}
 			}
-			if len(gids) > 0 {
+			if gids = existingRbac(ctx, conn, TableUserGroups, gids); len(gids) > 0 {
 				if grRows, err := conn.Table(TableGroupRoles).WhereIn("group_id", gids).Get(ctx); err == nil {
 					for _, gr := range grRows {
 						add(toInt64(gr["role_id"]))
@@ -533,6 +533,17 @@ func (pm *PermissionManager) userRoleIDsDB(ctx context.Context, conn *db.Connect
 			}
 		}
 	}
+	if len(out) > 0 {
+		linked := make([]any, len(out))
+		for i, rid := range out {
+			linked[i] = rid
+		}
+		clear(seen)
+		out = nil
+		for _, rid := range existingRbac(ctx, conn, TableRoles, linked) {
+			add(rid.(int64))
+		}
+	}
 	slug := strings.ToLower(strings.TrimSpace(user.Role))
 	if slug != "" {
 		if row, err := conn.Table(TableRoles).WhereEq("slug", slug).First(ctx); err == nil && row != nil {
@@ -542,24 +553,57 @@ func (pm *PermissionManager) userRoleIDsDB(ctx context.Context, conn *db.Connect
 	return out
 }
 
+// rbacLinks is every row of one of the RBAC tables: none when only that table is missing (an app may have made just the
+// roles and their permissions).
+func rbacLinks(ctx context.Context, conn *db.Connection, table string) ([]map[string]any, error) {
+	rows, err := conn.Table(table).Get(ctx)
+	if err == nil {
+		return rows, nil
+	}
+	if tables, listErr := conn.Tables(ctx); listErr != nil || slices.Contains(tables, table) {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// existingRbac is those of ids that table, the roles or the groups, has: a row that points to one that doesn't exist
+// (left by a version that stored any id, or by somebody's SQL) gives nobody a permission.
+func existingRbac(ctx context.Context, conn *db.Connection, table string, ids []any) []any {
+	rows, err := conn.Table(table).WhereIn("id", ids).Get(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make([]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toInt64(row["id"]))
+	}
+	return out
+}
+
 // -----------------------------------------------------------------------------
 // Database Schema Management (7 RBAC Tables)
 
 // HasTables reports whether the core RBAC tables exist on the active database connection.
 func (pm *PermissionManager) HasTables(ctx context.Context) bool {
+	there, _ := pm.findTables(ctx)
+	return there
+}
+
+// findTables is HasTables that says when the database didn't answer.
+func (pm *PermissionManager) findTables(ctx context.Context) (bool, error) {
 	conn := pm.ActiveDB()
 	if conn == nil {
-		return false
+		return false, nil
 	}
 	pm.mu.RLock()
 	ensured := pm.tablesEnsured
 	pm.mu.RUnlock()
 	if ensured {
-		return true
+		return true, nil
 	}
 	tables, err := conn.Tables(ctx)
 	if err != nil {
-		return false
+		return false, err
 	}
 	hasRoles, hasRolePerms := false, false
 	for _, t := range tables {
@@ -569,7 +613,7 @@ func (pm *PermissionManager) HasTables(ctx context.Context) bool {
 			hasRolePerms = true
 		}
 	}
-	return hasRoles && hasRolePerms
+	return hasRoles && hasRolePerms, nil
 }
 
 // rbacBool is v as conn's boolean columns take it: PostgreSQL has a type of its own, for the others it is a number.
@@ -1030,8 +1074,8 @@ func (pm *PermissionManager) DeleteCustomPermission(ctx context.Context, key str
 // ListCustomPermissions lists all custom Permission Objects from DB or memory.
 func (pm *PermissionManager) ListCustomPermissions(ctx context.Context) ([]PermissionObject, error) {
 	if conn := pm.ActiveDB(); conn != nil {
-		if !pm.HasTables(ctx) {
-			return nil, nil
+		if there, err := pm.findTables(ctx); !there {
+			return nil, err
 		}
 		rows, err := conn.Table(TablePermissionObjects).OrderBy("perm_key", "asc").Get(ctx)
 		if err != nil {
@@ -1068,15 +1112,30 @@ func (pm *PermissionManager) ListCustomPermissions(ctx context.Context) ([]Permi
 // ListRoles returns all Roles along with their granular permissions and assigned group counts.
 func (pm *PermissionManager) ListRoles(ctx context.Context) ([]Role, error) {
 	if conn := pm.ActiveDB(); conn != nil {
-		if !pm.HasTables(ctx) {
-			return []Role{}, nil
+		if there, err := pm.findTables(ctx); !there {
+			return []Role{}, err
 		}
 		roles, err := conn.Table(TableRoles).OrderBy("name", "asc").Get(ctx)
 		if err != nil {
 			return nil, err
 		}
-		rpRows, _ := conn.Table(TableRolePermissions).Get(ctx)
-		grRows, _ := conn.Table(TableGroupRoles).Get(ctx)
+		// Without one of these the lists would look complete, and saving what they show would take the rest away
+		rpRows, err := rbacLinks(ctx, conn, TableRolePermissions)
+		if err != nil {
+			return nil, err
+		}
+		grRows, err := rbacLinks(ctx, conn, TableGroupRoles)
+		if err != nil {
+			return nil, err
+		}
+		groupRows, err := rbacLinks(ctx, conn, TableUserGroups)
+		if err != nil {
+			return nil, err
+		}
+		groups := make(map[int64]bool, len(groupRows))
+		for _, g := range groupRows {
+			groups[toInt64(g["id"])] = true
+		}
 
 		permsByRole := make(map[int64][]string)
 		for _, rp := range rpRows {
@@ -1086,8 +1145,9 @@ func (pm *PermissionManager) ListRoles(ctx context.Context) ([]Role, error) {
 		groupsByRole := make(map[int64][]int64)
 		for _, gr := range grRows {
 			rid := toInt64(gr["role_id"])
-			gid := toInt64(gr["group_id"])
-			groupsByRole[rid] = append(groupsByRole[rid], gid)
+			if gid := toInt64(gr["group_id"]); groups[gid] {
+				groupsByRole[rid] = append(groupsByRole[rid], gid)
+			}
 		}
 
 		out := make([]Role, 0, len(roles))
@@ -1192,10 +1252,16 @@ func (pm *PermissionManager) CreateRole(ctx context.Context, name, slug, descrip
 					id = toInt64(row["id"])
 				}
 			}
-			if len(normPerms) > 0 && id > 0 {
-				return replaceRbacLinks(ctx, conn, TableRolePermissions, "role_id", id, "permission_key", normPerms)
+			if id <= 0 {
+				return errors.New("the new role has no id")
 			}
-			return nil
+			// What is left from before under this id was never decided for this role
+			for _, links := range []string{TableGroupRoles, TableUserRoles} {
+				if _, err := conn.Table(links).WhereEq("role_id", id).Delete(ctx); err != nil {
+					return err
+				}
+			}
+			return replaceRbacLinks(ctx, conn, TableRolePermissions, "role_id", id, "permission_key", normPerms)
 		})
 		if err != nil {
 			return nil, err
@@ -1349,7 +1415,8 @@ func (pm *PermissionManager) DeleteRole(ctx context.Context, id int64) (bool, er
 
 // -----------------------------------------------------------------------------
 // Changes of roles, groups and who has them. An id that doesn't exist is refused and never stored: the role that gets
-// that id later would go to the group or user without anybody having decided it.
+// that id later would go to the group or user without anybody having decided it. Rows of before that rule aren't listed,
+// count for nothing, and go when a new role or group gets their id.
 
 // rbacChange runs one change, with what it checks first, in one transaction.
 func rbacChange(ctx context.Context, conn *db.Connection, fn func(ctx context.Context) error) error {
@@ -1463,20 +1530,28 @@ func (pm *PermissionManager) ListUserGroups(ctx context.Context) ([]UserGroup, e
 	}
 
 	if conn := pm.ActiveDB(); conn != nil {
-		if !pm.HasTables(ctx) {
-			return []UserGroup{}, nil
+		if there, err := pm.findTables(ctx); !there {
+			return []UserGroup{}, err
 		}
 		groups, err := conn.Table(TableUserGroups).OrderBy("name", "asc").Get(ctx)
 		if err != nil {
 			return nil, err
 		}
-		grRows, _ := conn.Table(TableGroupRoles).Get(ctx)
-		gmRows, _ := conn.Table(TableUserGroupMembers).Get(ctx)
+		grRows, err := rbacLinks(ctx, conn, TableGroupRoles)
+		if err != nil {
+			return nil, err
+		}
+		gmRows, err := rbacLinks(ctx, conn, TableUserGroupMembers)
+		if err != nil {
+			return nil, err
+		}
 
 		ridsByGroup := make(map[int64][]int64)
 		for _, gr := range grRows {
-			gid := toInt64(gr["group_id"])
-			ridsByGroup[gid] = append(ridsByGroup[gid], toInt64(gr["role_id"]))
+			gid, rid := toInt64(gr["group_id"]), toInt64(gr["role_id"])
+			if _, there := rolesByID[rid]; there {
+				ridsByGroup[gid] = append(ridsByGroup[gid], rid)
+			}
 		}
 		midsByGroup := make(map[int64][]string)
 		for _, gm := range gmRows {

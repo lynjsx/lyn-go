@@ -17,6 +17,12 @@ const unknownColumn = "?"
 // longestStatement: longer ones aren't read, as a request must not wait for its profile.
 const longestStatement = 200_000
 
+// deepestStatement: nor are those with more brackets in one another.
+const deepestStatement = 500
+
+// longestBracketName is the longest [name] that is taken for one.
+const longestBracketName = 512
+
 // sqlPlaceholder is one placeholder of a statement. index is that of its value among the positional ones, or -1 for
 // a named one (:token, @token).
 type sqlPlaceholder struct {
@@ -83,6 +89,13 @@ func isSQLWordByte(b byte) bool {
 	return isSQLWordStart(b) || b >= '0' && b <= '9' || b == '$' || b == '#'
 }
 
+// isBracketName reports whether a text starts with a name of SQL Server's, [name], and not with an index or a list.
+func isBracketName(rest string) bool {
+	rest = rest[:min(len(rest), longestBracketName+2)]
+	end := strings.IndexAny(rest, "]?:',")
+	return end > 1 && rest[end] == ']'
+}
+
 // sqlTokens splits a statement. backslash says that \ takes the next character of a text along.
 func sqlTokens(sql string, backslash bool) []sqlToken {
 	var tokens []sqlToken
@@ -141,7 +154,7 @@ func sqlTokens(sql string, backslash bool) []sqlToken {
 			} else {
 				add(sqlRest, rest[:1])
 			}
-		case c == '[' && strings.IndexAny(rest, "]?:',") > 1 && rest[strings.IndexAny(rest, "]?:',")] == ']':
+		case c == '[' && isBracketName(rest):
 			end = at + strings.IndexByte(rest, ']') + 1
 			add(sqlQuoted, sql[at+1:end-1])
 		case c == '$':
@@ -225,8 +238,9 @@ var (
 
 // sqlBracket is an open bracket. outer: the column that the whole bracket belongs to. column: the one its current
 // expression does. last: the last name in it. waiting: placeholders of this expression that nothing is known of yet
-// (? = token). list, in a row of values: the columns they go to.
+// (? = token). list, in a row of values: the columns they go to. is: what opened it, "(", "[" or "CASE".
 type sqlBracket struct {
+	is                  string
 	outer, column, last string
 	waiting             []int
 	between, row, query bool
@@ -238,6 +252,8 @@ type sqlReader struct {
 	tokens []sqlToken
 	found  []sqlPlaceholder
 	open   []sqlBracket
+	// more brackets are open than deepestStatement
+	tooDeep bool
 	// the INSERT whose SELECT comes, and how many brackets are open there
 	into *struct {
 		depth   int
@@ -250,11 +266,11 @@ func readPlaceholders(sql string, backslash bool) ([]sqlPlaceholder, bool) {
 		return nil, false
 	}
 	r := &sqlReader{tokens: sqlTokens(sql, backslash)}
-	r.push("")
-	for i := 0; i < len(r.tokens); i++ {
+	r.push("(", "")
+	for i := 0; i < len(r.tokens) && !r.tooDeep; i++ {
 		i = r.token(i)
 	}
-	return r.found, true
+	return r.found, !r.tooDeep
 }
 
 func (r *sqlReader) top() *sqlBracket { return &r.open[len(r.open)-1] }
@@ -292,8 +308,8 @@ func (r *sqlReader) token(i int) int {
 	case t.kind == sqlCompare:
 		top.column = firstOf(top.last, top.column)
 	case r.is(i, "(", "["):
-		r.push(firstOf(top.column, top.outer))
-	case r.is(i, ")", "]"):
+		r.push(t.text, firstOf(top.column, top.outer))
+	case r.is(i, ")") || r.is(i, "]") && top.is == "[":
 		r.pop()
 	case r.is(i, ","):
 		r.endOfExpression()
@@ -322,8 +338,8 @@ func (r *sqlReader) word(i int) int {
 	case r.is(i, "SELECT") && r.into != nil && r.into.depth == len(r.open):
 		return r.selected(i)
 	case r.is(i, "CASE"):
-		r.push(firstOf(top.column, top.outer))
-	case r.is(i, "END") && len(r.open) > 1:
+		r.push("CASE", firstOf(top.column, top.outer))
+	case r.is(i, "END") && top.is == "CASE":
 		r.pop()
 	case r.is(i, sqlCompares...):
 		top.column = firstOf(top.last, top.column)
@@ -368,11 +384,16 @@ func (r *sqlReader) placeholder(t sqlToken) {
 	}
 }
 
-func (r *sqlReader) push(outer string) { r.open = append(r.open, sqlBracket{outer: outer}) }
+func (r *sqlReader) push(is, outer string) { r.add(sqlBracket{is: is, outer: outer}) }
+
+func (r *sqlReader) add(bracket sqlBracket) {
+	r.tooDeep = r.tooDeep || len(r.open) > deepestStatement
+	r.open = append(r.open, bracket)
+}
 
 // pushRow opens a row of values that go to these columns.
 func (r *sqlReader) pushRow(columns []string) {
-	r.open = append(r.open, sqlBracket{outer: columnAt(columns, 0), row: true, list: columns})
+	r.add(sqlBracket{is: "(", outer: columnAt(columns, 0), row: true, list: columns})
 }
 
 func (r *sqlReader) pop() {
@@ -441,7 +462,7 @@ func (r *sqlReader) insert(at int) int {
 func (r *sqlReader) selected(i int) int {
 	depth := len(r.open)
 	r.pushRow(r.into.columns)
-	for i++; i < len(r.tokens); i++ {
+	for i++; i < len(r.tokens) && !r.tooDeep; i++ {
 		if len(r.open) == depth+1 && r.is(i, "FROM", "WHERE", "UNION", "ON", ")") {
 			break
 		}
@@ -464,7 +485,7 @@ func (r *sqlReader) rows(i int, columns []string) (last int, items [][2]int) {
 			return i - 1, items
 		}
 		r.pushRow(columns)
-		for i++; i < len(r.tokens) && !(r.is(i, ")") && len(r.open) == depth+1); i++ {
+		for i++; i < len(r.tokens) && !r.tooDeep && !(r.is(i, ")") && len(r.open) == depth+1); i++ {
 			before := len(r.found)
 			i = r.token(i)
 			for ; before < len(r.found); before++ {

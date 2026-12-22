@@ -47,7 +47,6 @@ func (m *MemoryStore) Entries(_ context.Context, limit int) ([]Entry, error) {
 
 // Entries lists up to limit live keys, sorted by name.
 func (d *DatabaseStore) Entries(ctx context.Context, limit int) ([]Entry, error) {
-	d.ensureTable(ctx)
 	now := time.Now().Unix()
 	// (an expired row stays until its key is read, so there may be many: they are left out before the limit counts)
 	q := d.Conn.Table(d.Table).WhereGroup(func(g *db.Query) *db.Query {
@@ -56,11 +55,14 @@ func (d *DatabaseStore) Entries(ctx context.Context, limit int) ([]Entry, error)
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
-	rows, err := q.Get(ctx)
-	if err != nil {
+	out := []Entry{}
+	var rows []map[string]any
+	if _, err := d.Conn.ReadTable(ctx, d.Table, func() (err error) { // (looking doesn't make the table)
+		rows, err = q.Get(ctx)
+		return err
+	}); err != nil {
 		return nil, err
 	}
-	out := []Entry{}
 	for _, row := range rows {
 		e := Entry{Key: toStringValue(row["cache_key"]), Bytes: len(decodeValue(row["value"]))}
 		if exp := toInt64(row["expires_at"]); exp > 0 {

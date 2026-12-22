@@ -19,7 +19,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	masking "github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/config"
 	"github.com/lynjsx/lyn-go/src/db"
 )
 
@@ -183,6 +185,11 @@ type secrets map[string]bool
 
 func (p *Profiler) secretsOf(rec lyn.RequestRecord, uri string) secrets {
 	s := secrets{}
+	for _, v := range config.SecretValues() { // an app may print its own settings
+		if len(v) >= 8 { // (a page is full of the word "root")
+			s[v] = true
+		}
+	}
 	for name, v := range rec.RouteParams {
 		s.find(name, v)
 	}
@@ -296,14 +303,14 @@ func (s secrets) forget(entry *ProfiledRequest) {
 	}
 	entry.Response.Preview = maskText(entry.Response.Preview, mask)
 	if text, ok := entry.Error.(string); ok {
-		entry.Error = mask(text)
+		entry.Error = masking.Secrets(mask(text))
 	}
 	entry.Queries = slices.Clone(entry.Queries)
 	for i, q := range entry.Queries {
 		if q.Bindings != nil {
 			q.Bindings, _ = maskText(maskBindings(q.SQL, q.Bindings), mask).([]any)
 		}
-		q.SQL, q.Error = mask(q.SQL), mask(q.Error)
+		q.SQL, q.Error = mask(q.SQL), masking.Secrets(mask(q.Error))
 		entry.Queries[i] = q
 	}
 }

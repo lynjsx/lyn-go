@@ -60,3 +60,26 @@ func TestDatabaseDriverEnsuresTablesAgainAfterRollback(t *testing.T) {
 		}
 	}
 }
+
+// A look at the queue makes no tables, but inside the app's transaction it does as every other call: on PostgreSQL a
+// query of a table that isn't there would end that transaction.
+func TestLookingAtTheQueueInATransaction(t *testing.T) {
+	conn, st := openQueueStubConn(t, "look_tx")
+	made := func() bool { return strings.Contains(strings.Join(st.statements(), "\n"), "CREATE TABLE") }
+	look := func(ctx context.Context) {
+		t.Helper()
+		drv := queue.NewDatabaseDriver(conn)
+		if _, err := drv.Pending(ctx); err != nil {
+			t.Error(err)
+		}
+		if _, err := drv.Failed(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	if look(context.Background()); made() {
+		t.Errorf("a look made tables: %q", st.statements())
+	}
+	if err := conn.Transaction(context.Background(), func(tx context.Context) error { look(tx); return nil }); err != nil || !made() {
+		t.Errorf("in a transaction: %v %q", err, st.statements())
+	}
+}

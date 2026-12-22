@@ -473,7 +473,7 @@ func TestStudioTraces(t *testing.T) {
 	t.Cleanup(trace.ClearRecent)
 	ctx, root := trace.Start(context.Background(), "GET /orders?token=abcdef", trace.Attr("http.route", "/orders"), trace.Attr("http.status", 500), trace.Attr("big", int64(9007199254740993)),
 		trace.Attr("api_key", theSecret), trace.Attr("cache.key", "cards"), trace.Attr("list", []any{1, "a"}), trace.Attr("why", errors.New("password="+theSecret)), trace.Attr("odd", func() {}),
-		trace.Attr("none", nil), trace.Attr("dsn", "redis://app:"+theSecret+"@cache"))
+		trace.Attr("none", nil), trace.Attr("dsn", "redis://app:"+theSecret+"@cache"), trace.Attr("least", int64(math.MinInt64)), trace.Attr("ratio", math.NaN()))
 	_, child := trace.Start(ctx, "SELECT")
 	child.SetKind("client")
 	child.RecordError(errors.New("locked"))
@@ -505,7 +505,7 @@ func TestStudioTraces(t *testing.T) {
 		t.Errorf("its spans: %s", w.Body.String())
 	}
 	attrs := a["attributes"].(map[string]any)
-	if attrs["http.status"] != 500.0 || attrs["big"] != "9007199254740993" || attrs["api_key"] == theSecret || attrs["cache.key"] != "cards" || attrs["list"] != `[1,"a"]` || attrs["none"] != nil || attrs["dsn"] != "redis://••••••••@cache" || attrs["odd"] != "func()" {
+	if attrs["http.status"] != 500.0 || attrs["big"] != "9007199254740993" || attrs["api_key"] == theSecret || attrs["cache.key"] != "cards" || attrs["list"] != `[1,"a"]` || attrs["none"] != nil || attrs["least"] != "-9223372036854775808" || attrs["ratio"] != nil || attrs["dsn"] != "redis://••••••••@cache" || attrs["odd"] != "func()" {
 		t.Errorf("attributes %v", attrs)
 	}
 	for id, want := range map[string]int{"": 400, "x": 404, "%00": 404} {

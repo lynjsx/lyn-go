@@ -710,8 +710,6 @@ func TestDBQueueSchemaErrorBranches(t *testing.T) {
 		"release": func(d *queue.DatabaseDriver) error { return d.Release(ctx, env) },
 		"extend":  func(d *queue.DatabaseDriver) error { return d.Extend(ctx, env) },
 		"fail":    func(d *queue.DatabaseDriver) error { return d.Fail(ctx, env, errors.New("x")) },
-		"pending": func(d *queue.DatabaseDriver) error { _, err := d.Pending(ctx); return err },
-		"failed":  func(d *queue.DatabaseDriver) error { _, err := d.Failed(ctx); return err },
 		"retry":   func(d *queue.DatabaseDriver) error { return d.RetryFailed(ctx, "x") },
 	}
 	for _, tbl := range []string{"_lyn_jobs", "_lyn_failed_jobs"} {
@@ -728,17 +726,17 @@ func TestDBQueueSchemaErrorBranches(t *testing.T) {
 	conn, stub := openQueueStubConn(t, "alter_err")
 	stub.missingCols["_lyn_jobs.reserved_at"] = true
 	stub.alterErr = errors.New("alter denied")
-	if _, err := queue.NewDatabaseDriver(conn).Pending(ctx); err == nil || !strings.Contains(err.Error(), "alter denied") {
+	if _, err := queue.NewDatabaseDriver(conn).Pop(ctx, "default"); err == nil || !strings.Contains(err.Error(), "alter denied") {
 		t.Fatalf("expected alter error, got %v", err)
 	}
 	stub.alterRaced = true
-	if _, err := queue.NewDatabaseDriver(conn).Pending(ctx); err != nil {
+	if _, err := queue.NewDatabaseDriver(conn).Pop(ctx, "default"); err != nil {
 		t.Fatalf("expected concurrent ALTER to be tolerated, got %v", err)
 	}
 	// PRAGMA table_info failure counts as "missing" and the ALTER is attempted.
 	conn, stub = openQueueStubConn(t, "pragma_err")
 	stub.pragmaErr = errors.New("pragma denied")
-	if _, err := queue.NewDatabaseDriver(conn).Pending(ctx); err != nil || !strings.Contains(strings.Join(stub.statements(), "\n"), "ALTER TABLE") {
+	if _, err := queue.NewDatabaseDriver(conn).Pop(ctx, "default"); err != nil || !strings.Contains(strings.Join(stub.statements(), "\n"), "ALTER TABLE") {
 		t.Fatalf("expected ALTER after PRAGMA failure, err=%v", err)
 	}
 
@@ -754,7 +752,7 @@ func TestDBQueueSchemaErrorBranches(t *testing.T) {
 	} {
 		conn, stub := openQueueStubConn(t, fmt.Sprint("idx_err_", i))
 		mutate(stub, conn)
-		if _, err := queue.NewDatabaseDriver(conn).Pending(ctx); err != nil {
+		if _, err := queue.NewDatabaseDriver(conn).Pop(ctx, "default"); err != nil {
 			t.Fatalf("case %d: unique index failure must not be fatal: %v", i, err)
 		}
 		if stub.uniqueIdx {
@@ -899,7 +897,7 @@ func TestDBQueueUniqueIndexCreationRace(t *testing.T) {
 	var logged strings.Builder
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
-	if _, err := queue.NewDatabaseDriver(conn).Pending(context.Background()); err != nil {
+	if _, err := queue.NewDatabaseDriver(conn).Pop(context.Background(), "default"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(logged.String(), "could not create unique index") {

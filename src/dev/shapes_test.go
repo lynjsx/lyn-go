@@ -344,7 +344,7 @@ var neverInLynGo = map[string]string{
 
 // Every action of the contract is asked, and every field it documents is in an answer: names and types.
 func TestEveryAnswerHasTheContractsShape(t *testing.T) {
-	seen, asked := map[string]bool{}, map[string]bool{}
+	seen, asked, pages := map[string]bool{}, map[string]bool{}, newPageAnswers()
 	s := contractStudio(t)
 	ctx := context.Background()
 	write := func(rel, text string) {
@@ -373,6 +373,7 @@ func TestEveryAnswerHasTheContractsShape(t *testing.T) {
 			t.Fatalf("%s = %d %s", address, code, w.Body.String())
 		}
 		checkShape(t, address, w, seen)
+		pages.keep(pages.Studio, method, address, w)
 		action, _, _ := strings.Cut(address, "?")
 		asked[action] = true
 		if strings.HasPrefix(action, "impersonation/") {
@@ -576,11 +577,13 @@ func TestEveryAnswerHasTheContractsShape(t *testing.T) {
 			t.Fatalf("%s = %d %s", address, code, w.Body.String())
 		}
 		checkShape(t, address, w, seen)
+		pages.keep(pages.Admin, method, address, w)
 		action, _, _ := strings.Cut(address, "?")
 		asked[action] = true
 		return m
 	}
 	console("GET", "schema", nil)
+	console("GET", "docs", nil)
 	signedIn, _ := r2Console(t, AdminOptions{}, &auth.User{ID: "1", Name: "Ada", Email: "ada@example.com", Role: "admin"})
 	w := r2Do(signedIn, mkAdminReq(http.MethodGet, signedIn.Prefix()+"/api/schema", nil, true), r2Login(t, signedIn, "ada@example.com"))
 	if w.Code != http.StatusOK {
@@ -598,6 +601,8 @@ func TestEveryAnswerHasTheContractsShape(t *testing.T) {
 	console("DELETE", "rbac/groups", map[string]any{"id": group})
 	console("DELETE", "rbac/roles", map[string]any{"id": role})
 	console("DELETE", "rbac/permissions", map[string]any{"key": "orders.print"})
+
+	t.Run("every view of the pages opens", func(t *testing.T) { openEveryView(t, pages) })
 
 	for action, of := range contractShapes(t) {
 		if !asked[action] {

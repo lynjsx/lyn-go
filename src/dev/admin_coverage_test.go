@@ -756,6 +756,17 @@ func TestAdminDiscoveryInferenceAndInvokeBranches(t *testing.T) {
 	if wSchema.Code != http.StatusOK || !strings.Contains(wSchema.Body.String(), `"PublicPing"`) {
 		t.Fatalf("schema failed: %d %s", wSchema.Code, wSchema.Body.String())
 	}
+	var listed struct {
+		Items []struct{ Fn, Discovery string }
+	}
+	_ = json.Unmarshal(wSchema.Body.Bytes(), &listed)
+	modes := map[string]string{}
+	for _, it := range listed.Items {
+		modes[it.Fn] = it.Discovery
+	}
+	if modes["PublicPing"] != "all" || modes["PlainRPC"] != "all" || modes["BadTypeRPC"] != "attribute" {
+		t.Errorf("why each is listed: %v", modes)
+	}
 
 	// Invoke edge cases: non-POST (405), bad JSON / blank id (400), unknown id (404)
 	w405 := httptest.NewRecorder()

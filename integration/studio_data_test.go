@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/cache"
 	"github.com/lynjsx/lyn-go/src/db"
 	"github.com/lynjsx/lyn-go/src/dev"
@@ -260,6 +261,41 @@ func TestStudioQueueAndCacheOnARealDatabase(t *testing.T) {
 			}
 			return len(got) == 2 && got[0].Key == "z it's \"mine\" 😀" && got[0].Bytes == 5 && got[0].ExpiresAt == nil && got[1].Key == "z2"
 		})
+	})
+}
+
+// Looking at a database that has none of the framework's tables shows nothing and makes none.
+func TestLookingMakesNoTables(t *testing.T) {
+	forEachEngine(t, func(t *testing.T, e engine) {
+		conn := e.open(t)
+		rbac := []string{auth.TablePermissionObjects, auth.TableRoles, auth.TableRolePermissions, auth.TableUserGroups, auth.TableGroupRoles, auth.TableUserGroupMembers, auth.TableUserRoles}
+		reset(t, conn, append(rbac, "it_cache")...)
+		ctx := ctxT(t, time.Minute)
+		before, err := conn.Tables(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drv := queue.NewDatabaseDriver(conn)
+		if jobs, err := drv.Pending(ctx); err != nil || len(jobs) != 0 {
+			t.Errorf("waiting jobs: %v %v", jobs, err)
+		}
+		if jobs, err := drv.Failed(ctx); err != nil || len(jobs) != 0 {
+			t.Errorf("failed jobs: %v %v", jobs, err)
+		}
+		if entries, err := cache.NewDatabaseStore(conn, "it_cache").Entries(ctx, 5); err != nil || len(entries) != 0 {
+			t.Errorf("cache: %v %v", entries, err)
+		}
+		pm := auth.NewPermissionManager(nil)
+		pm.SetDB(conn)
+		if roles, err := pm.ListRoles(ctx); err != nil || len(roles) != 0 {
+			t.Errorf("roles: %v %v", roles, err)
+		}
+		if groups, err := pm.ListUserGroups(ctx); err != nil || len(groups) != 0 {
+			t.Errorf("groups: %v %v", groups, err)
+		}
+		if after, err := conn.Tables(ctx); err != nil || !slices.Equal(before, after) {
+			t.Errorf("tables before %v, after %v %v", before, after, err)
+		}
 	})
 }
 

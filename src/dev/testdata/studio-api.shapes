@@ -258,7 +258,7 @@ schema = {
     title: string, description: string, icon: string, order: number, ability: string|null,
     method: string, path: string|null, fn: string, placeholders: [string], hasUpload: bool, columns: [string],
     attributes: [string], source: string, confirm: string|null, danger: bool, autoLoad: bool, submitLabel: string,
-    discovery: "attribute"|"registered"|"convention",
+    discovery: "attribute"|"registered"|"convention"|"all",
     params: [{
       name: string, label: string, phpType?: string, valueType: string, input: string,
       source: "query"|"path"|"body"|"file"|"arg", required: bool, nullable: bool, default: any,

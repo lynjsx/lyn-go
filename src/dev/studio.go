@@ -1451,9 +1451,11 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 			"createdAt": unixOf(env.CreatedAt, env.AvailableAt),
 		})
 	}
+	// The newest, in whatever order the driver has them
+	failed = slices.Clone(failed)
+	slices.SortStableFunc(failed, func(a, b queue.FailedJob) int { return b.FailedAt.Compare(a.FailedAt) })
 	failedOut := []map[string]any{}
-	for i := len(failed) - 1; i >= 0 && len(failedOut) < 50; i-- {
-		f := failed[i]
+	for _, f := range failed[:min(len(failed), 50)] {
 		failedOut = append(failedOut, map[string]any{
 			"id": failedJobNumber(f.ID), "jobId": f.ID, "queue": queueName(f.Queue), "name": f.Name,
 			"payload":         string(f.Payload), // the page shows it as it is stored
@@ -1496,7 +1498,7 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 func shownResult(v any) any {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return "not shown: " + err.Error()
+		return "not shown: " + mask.Message(err.Error())
 	}
 	return json.RawMessage(raw)
 }
@@ -1539,9 +1541,12 @@ func (s *Studio) apiQueueWork(r *http.Request) (any, error) {
 			if processed >= maxJobs {
 				break
 			}
-			if ok, _ := queue.Default.ProcessNext(ctx, q); ok {
+			ok, err := queue.Default.ProcessNext(ctx, q)
+			if ok { // (its error is the job's)
 				processed++
 				ran = true
+			} else if err != nil {
+				return nil, err
 			}
 		}
 		if !ran {
@@ -1614,7 +1619,10 @@ func (s *Studio) apiQueueRetry(r *http.Request) (any, error) {
 	}
 	id = failedJobID(ctx, drv, id)
 	if err := drv.RetryFailed(ctx, id); err != nil {
-		return nil, errStatus(http.StatusNotFound, err.Error())
+		if failed, listErr := drv.Failed(ctx); listErr == nil && !slices.ContainsFunc(failed, func(f queue.FailedJob) bool { return f.ID == id }) {
+			return nil, errStatus(http.StatusNotFound, err.Error())
+		}
+		return nil, err // (it is there, or the queue's database doesn't answer)
 	}
 	return map[string]any{"ok": true, "retried": 1, "jobId": id, "stats": s.queueStats(ctx)}, nil
 }

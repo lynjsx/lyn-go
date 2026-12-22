@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/src/config"
@@ -26,11 +27,32 @@ func TestSecrets(t *testing.T) {
 		`host=db password=` + pw + ` user=app`:            `host=db password=` + Text + ` user=app`,
 		`Password = "a b", pwd='c d';passwd=e`:            `Password = ` + Text + `, pwd=` + Text + `;passwd=` + Text,
 		`password authentication failed for user "shop"`:  `password authentication failed for user "shop"`,
-		"bytes \xff\xfe here":                             "bytes \uFFFD here",
+		// (lyn-php's cases)
+		"REDISS+SRV://u:p@h and mysql://v:q@i":                          "REDISS+SRV://" + Text + "@h and mysql://" + Text + "@i",
+		"(app:" + pw + "@cache.internal:6379/0)":                        "(" + Text + "@cache.internal:6379/0)",
+		"dsn=app:S3cr@db/shop,next":                                     "dsn=" + Text + "@db/shop,next",
+		"for ':S3cr@cache'\tand `u:p@h`":                                "for '" + Text + "@cache'\tand `" + Text + "@h`",
+		"jdbc:mysql://u:p@h":                                            "jdbc:mysql://" + Text + "@h",
+		`{"dsn":"app:S3cr@db","to":"x"}`:                                `{"dsn":"` + Text + `@db","to":"x"}`,
+		`{"to":"ann@x.example"}`:                                        `{"to":"ann@x.example"}`,
+		"to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b, x:@": "to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b, x:@",
+		"do/main:pw@h":                                                  Text + "@h",
+		"bytes \xff\xfe here":                                           "bytes \uFFFD here",
 	} {
 		if got := Secrets(text); got != want {
 			t.Errorf("%q\n is %q\nnot %q", text, got, want)
 		}
+	}
+}
+
+// Long words take no time.
+func TestLongWords(t *testing.T) {
+	since := time.Now()
+	for _, odd := range []string{strings.Repeat("a:", 32_000), strings.Repeat("a-", 32_000) + "@", strings.Repeat(`":"`, 21_000) + "@", strings.Repeat("@", 64_000), strings.Repeat("://", 21_000) + "@"} {
+		Message(odd)
+	}
+	if took := time.Since(since); took > 2*time.Second {
+		t.Error(took)
 	}
 }
 

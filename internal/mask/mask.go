@@ -21,10 +21,28 @@ const (
 )
 
 var (
-	// Up to the last @ of the word: S3cr/et@1 is a password somebody has. Without a scheme too: app:secret@localhost.
-	reAddress  = regexp.MustCompile(`(?i)(?:\b([a-z][a-z0-9+.-]*://)\S*|[^\s:/@"'` + "`" + `(]*:[^\s:]\S*)@`)
+	reWord     = regexp.MustCompile(`\S*@\S*`)
 	rePassword = regexp.MustCompile(`(?i)\b(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|'[^']*'?|[^\s;,&)]+)`)
 )
+
+// address is a word without what an address in it has before its last @ (S3cr/et@1 is a password somebody has):
+// redis://app:secret@host, and app:secret@host as many clients are given it. ann@x.example has no password and stays.
+func address(word string) string {
+	at := strings.LastIndexByte(word, '@')
+	before := word[:at]
+	if scheme := strings.Index(before, "://"); scheme >= 0 {
+		return before[:scheme+3] + Text + word[at:]
+	}
+	// The first colon with something behind it; not the one of {"to":"ann@x.example"}
+	for i := range len(before) - 1 {
+		if before[i] != ':' || i > 0 && before[i-1] == '"' && before[i+1] == '"' {
+			continue
+		}
+		user := strings.LastIndexAny(before[:i], "\"'`(<[{=,;") + 1
+		return before[:user] + Text + word[at:]
+	}
+	return word
+}
 
 // Message is what Secrets leaves of an error's message, at most 1,000 characters of it.
 func Message(message string) string {
@@ -51,7 +69,7 @@ func Secrets(message string) string {
 	if len(pairs) > 0 {
 		message = strings.NewReplacer(pairs...).Replace(message)
 	}
-	message = reAddress.ReplaceAllString(message, "${1}"+Text+"@")
+	message = reWord.ReplaceAllStringFunc(message, address)
 	return rePassword.ReplaceAllString(message, "${1}${2}"+Text)
 }
 

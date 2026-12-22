@@ -662,3 +662,17 @@ func TestRecordCallSeedKeyMatchesJSONStringify(t *testing.T) {
 		t.Fatalf("unencodable args must not be seeded: %v", rc.Calls)
 	}
 }
+
+// Browsers leave control characters in front of an address, and tabs and line breaks anywhere, out of it.
+func TestRedirectTargets(t *testing.T) {
+	for target, want := range map[string]bool{
+		"/orders?page=2#top": true, "orders": true, "": true, "http://app.test/x": true, "https://pay.example/x": true,
+		"//other.example": false, `/\other.example`: false, `\\other.example`: false, "\x01//other.example": false, "\x1f\x00//other.example": false,
+		"/\t/other.example": false, "/\n/other.example": false, " //other.example": false, "ht\ntps://other.example": false,
+		"https://other.example": false, "https:other.example": false, "javascript:alert(1)": false, "\x01javascript:alert(1)": false,
+	} {
+		if got := lyn.SafeRedirectTarget(target, "app.test", []string{"pay.example"}); got != want {
+			t.Errorf("%q = %v", target, got)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Which column each placeholder belongs to ("?" where the statement doesn't tell). The cases are lyn-php's.
@@ -56,6 +57,10 @@ func TestColumnsOfPlaceholders(t *testing.T) {
 		{`UPDATE t SET a = a + ?, secret = COALESCE(?, secret), b = CASE WHEN c = ? THEN ? ELSE b END WHERE LOWER(d) = ?`, `a secret b+c b d`},
 		{`UPDATE t SET a = REPLACE(a, ?, ?), b = INSERT(b, 1, 2, ?), secret = ?`, `a a b secret`},
 		{`SELECT * FROM t WHERE LOWER(?) = secret`, `secret`},
+		// A column that is called as what closes a CASE, and brackets of another kind
+		{`UPDATE t SET secret = COALESCE(end, ?), b = CASE a WHEN 1 THEN 2 ELSE ? END`, `secret b`},
+		{`INSERT INTO t (a, secret) VALUES (? END], ?)`, `a secret`},
+		{`UPDATE t SET tags[LOWER(a]) = 1, secret = ARRAY[COALESCE(b, ?)]`, `secret`},
 		{`SELECT * FROM t WHERE CAST(? AS TEXT) = secret`, `TEXT+secret`},
 		{`SELECT ?, secret FROM t WHERE x->>'a' = ? AND data ?? 'k' AND e = ?`, ` x e`},
 		// Texts and comments with question marks in them
@@ -114,6 +119,22 @@ func TestColumnsOfPlaceholders(t *testing.T) {
 		if got := columns(c.sql, c.count); got != c.want {
 			t.Errorf("%.200s\n got %q\nwant %q", c.sql, got, c.want)
 		}
+	}
+	// Brackets that nobody closes: nothing is known then, and it takes no time
+	for start, part := range map[string]string{"(": "(", "VALUES (": "(", "CASE ": "CASE ", "x": "[x", "INSERT INTO t VALUES (": "INSERT INTO t VALUES (", "INSERT INTO t SELECT ": "(SELECT "} {
+		since := time.Now()
+		if got := columns(start+strings.Repeat(part, 190_000/len(part))+" ?", 1); got != "?" {
+			t.Errorf("%s: %q", part, got)
+		}
+		if took := time.Since(since); took > 5*time.Second {
+			t.Errorf("%s takes %s", part, took)
+		}
+	}
+	if got := columns("SELECT "+strings.Repeat("(", 499)+"secret = ?"+strings.Repeat(")", 499), 1); got != "secret" {
+		t.Errorf("499 brackets: %q", got)
+	}
+	if got := columns("UPDATE t SET ["+strings.Repeat("x", 512)+"] = ?", 1); len(got) != 512 {
+		t.Errorf("a long name in brackets: %q", got)
 	}
 	many, _ := placeholderColumns("INSERT INTO t (a, secret) VALUES "+strings.Repeat("(?, ?), ", 4_999)+"(?, ?) -- '"+strings.Repeat("x", 50_000), 10_000)
 	if len(many) != 10_000 || !slices.Equal(many[9_998], []string{"a"}) || !slices.Equal(many[9_999], []string{"secret"}) {

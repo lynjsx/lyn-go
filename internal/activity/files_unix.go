@@ -5,6 +5,7 @@ package activity
 import (
 	"os"
 	"syscall"
+	"time"
 )
 
 // private reports whether dir is a folder of this account's (not a link) that no other account can write to.
@@ -20,16 +21,27 @@ func private(dir string) bool {
 // createLocked makes file, which must not be there, and locks it. The lock ends with the process at the latest;
 // programs that it starts don't get the file (O_CLOEXEC, as with every file Go opens).
 func createLocked(file string) (*os.File, error) {
-	return locked(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for try := 0; ; try++ {
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			return f, nil
+		}
+		if try == 20 {
+			break
+		}
+		time.Sleep(time.Millisecond) // (Studio looks at the file just now: lockHeld)
+	}
+	_ = f.Close()
+	_ = os.Remove(file)
+	return nil, err
 }
 
 // openLocked opens or makes file and locks it, or fails at once when somebody else has it.
 func openLocked(file string) (*os.File, error) {
-	return locked(file, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW)
-}
-
-func locked(file string, flags int) (*os.File, error) {
-	f, err := os.OpenFile(file, flags, 0o600)
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}

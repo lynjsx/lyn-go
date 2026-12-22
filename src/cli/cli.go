@@ -82,7 +82,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	switch cmd {
 	case "new":
-		if len(rest) == 0 {
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
 			fmt.Fprintln(stderr, "Usage: lyn new <dir> [--minimal|--api|--saas]")
 			return 1
 		}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/src/auth"
 )
 
@@ -30,7 +31,12 @@ func writeAdminBodyError(w http.ResponseWriter, err error) {
 	if errors.As(err, &known) {
 		status = known.status
 	}
-	writeAdminJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+	writeAdminError(w, status, err)
+}
+
+// writeAdminError answers with what went wrong, without the secrets a driver's message can repeat.
+func writeAdminError(w http.ResponseWriter, status int, err error) {
+	writeAdminJSON(w, status, map[string]any{"ok": false, "error": mask.Message(err.Error())})
 }
 
 // isAdminRoleName reports whether role is one of the names the console takes for a full administrator.
