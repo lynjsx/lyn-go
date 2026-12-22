@@ -241,6 +241,15 @@ func (p *clientParser) errAt(tok cTok, format string, args ...any) error {
 	return &clientSyntaxError{Offset: tok.Offset, Msg: fmt.Sprintf(format, args...)}
 }
 
+// syntaxErrOffset returns the exact offset of a browser-code syntax error, or fallback (the start
+// of the expression) when err has none. The end-of-input token has no offset of its own.
+func syntaxErrOffset(err error, fallback int) int {
+	if se, ok := err.(*clientSyntaxError); ok && se.Offset > fallback {
+		return se.Offset
+	}
+	return fallback
+}
+
 func lexClient(src string, baseOffset int) ([]cTok, error) {
 	var toks []cTok
 	i := 0
@@ -411,7 +420,7 @@ func ParseClientExpr(src string, baseOffset int) (cNode, error) {
 		return nil, err
 	}
 	if p.peek().Kind != tkEOF {
-		return nil, fmt.Errorf("unexpected token %q", p.peek().Val)
+		return nil, p.errAt(p.peek(), "unexpected token %q", p.peek().Val)
 	}
 	return node, nil
 }
@@ -468,7 +477,7 @@ func (p *clientParser) next() cTok {
 func (p *clientParser) expect(val string) error {
 	t := p.next()
 	if t.Val != val {
-		return fmt.Errorf("expected %q, got %q", val, t.Val)
+		return p.errAt(t, "expected %q, got %q", val, t.Val)
 	}
 	return nil
 }
@@ -662,7 +671,7 @@ func (p *clientParser) parsePostfix() (cNode, error) {
 			dot := p.next()
 			prop := p.next()
 			if prop.Kind != tkIdent {
-				return nil, fmt.Errorf("expected identifier after '.'")
+				return nil, p.errAt(prop, "expected identifier after '.'")
 			}
 			expr = &cMember{Obj: expr, Prop: prop.Val, Offset: dot.Offset}
 		case "[":
@@ -848,7 +857,7 @@ func (p *clientParser) parsePrimary() (cNode, error) {
 		return &cIdent{Name: tok.Val, Offset: tok.Offset}, nil
 	}
 
-	return nil, fmt.Errorf("unexpected token %q", tok.Val)
+	return nil, p.errAt(tok, "unexpected token %q", tok.Val)
 }
 
 func (p *clientParser) parseGoFuncLit() (*cFunc, error) {

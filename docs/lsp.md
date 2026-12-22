@@ -56,7 +56,7 @@ If you see `"name":"lyn-lsp"`, the server works. The `version` is the Lyn-Go rel
 
 | Feature | How you trigger it | What you get |
 |---|---|---|
-| Diagnostics | Open, edit or save a `.lyng` file | Lyn compile errors for the unsaved text: JSX syntax, unknown or missing props, route problems. Cleared when you close the file. |
+| Diagnostics | Open, edit or save a `.lyng` file | Lyn compile errors for the unsaved text: JSX syntax, unknown or missing props, route problems. Then Go's own errors: names that are not declared, wrong types, unused variables. Cleared when you close the file. |
 | Completion after `lyn.` | Type `lyn.` | Lyn functions (`State`, `Context`, `Call`, `Live`, `Navigate`, `PageTitle`, `Map`, ...) with signatures and short docs. |
 | Completion after `<` | Type `<` | Your project's components (from every `.lyng` file) and HTML tags. |
 | Completion inside a tag | Type a space after `<Hello` | The component's props first (`name`), then common attributes (`class`, `href`, ...) and events (`onClick`, `onInput`, ...). |
@@ -88,7 +88,23 @@ As soon as the change reaches the server, the editor underlines `</h2>` with the
 <Hello> is missing required prop "name".
 ```
 
-The server checks Lyn rules only. Go type errors, such as returning `42` from a function that returns `string`, are not underlined. You see those in `lyn serve`, `lyn test` or with `lyn compile . && go vet -overlay=.lyn-cache/overlay.json ./...` (see [dev.md](dev.md#2-fix-a-compile-error-shown-in-the-browser)).
+When the file has no Lyn error, the server also asks Go. It type-checks the Go that Lyn generates for the file's package (with go/types, the checker the Go compiler uses) and underlines Go's errors on the `.lyng` lines they come from, in Go's words:
+
+```go
+func Hello(name string) lyn.Node {
+	comment = "high"          // undefined: comment  (no `comment :=` before it)
+	n := strings.Count(name)  // not enough arguments in call to strings.Count
+	return <h1>{nosuchvar}</h1>  // undefined: nosuchvar
+}
+```
+
+Event handlers run in the browser, so Go never compiles them; the server still checks the names they use. `onClick={() => { comment = "high" }}` with no `comment` in the component or the package gives `undefined: comment` on that line.
+
+How it works and what it needs:
+
+- Your project's own packages are checked from source, including your unsaved text. The standard library, the `lyn` package and other modules come from Go's build cache through `go list -export`. So the `go` command must be on the editor's PATH and `go.mod` must require `github.com/lynjsx/lyn-go`. Without them the server reports Lyn errors only and writes one line to its log (stderr), for example `lyn lsp: Go check skipped for /home/me/app: ...`.
+- The check runs in the background: Lyn's errors appear at once, Go's about 0.1 to 0.3 seconds after you stop typing (the first check in a project can take longer while Go builds its cache).
+- Errors in code that Lyn generates, and Go errors in other files, are not shown on the page.
 
 ### 2. Autocomplete a component and its props
 
