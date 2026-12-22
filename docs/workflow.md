@@ -209,8 +209,12 @@ welcome email to ada@example.com
 tips email to ada@example.com      ← about 10 seconds later
 ```
 
-The welcome email is printed only once, even though the function ran twice. Studio
-(http://127.0.0.1:3000/_lyn/studio, **Jobs & Queue**) lists the runs with their status and journal.
+The welcome email is printed only once, even though the function ran twice. While `lyn serve` runs, Studio's API
+lists the runs with their status and journal, as `workflows`:
+
+```bash
+curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:3000/_lyn/studio/api/queues
+```
 
 ## Use cases
 

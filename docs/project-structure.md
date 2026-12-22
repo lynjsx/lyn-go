@@ -60,7 +60,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | --- | --- | --- |
 | `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |
 | `sources` | The source folders. lyn-go reads the `.lyng` files under each one; the value of each folder is unused (Go files say their package themselves), so `{"ui": ""}` and the list `["ui"]` mean the same | `{"ui": ""}` |
-| `pages` | The pages folder: a component in it is a page at the URL its name gives (`PriceCalc` is `/price-calc`) | `pages` (or `Pages`) in each source folder |
+| `pages` | The pages folder: a component in it is a page at the URL its name gives (`PriceCalc` is `/price-calc`). `false` for none: only `//lyn:route` makes a page or an endpoint | `pages` (or `Pages`) in each source folder |
 | `components` | The components folder: where `lyn make`, `lyn ui:add`, Studio's UI kit and the generators put components | `ui/components` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Compiled files (`.lyn-cache/gen`, the build overlay) | `.lyn-cache` |

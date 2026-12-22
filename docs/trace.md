@@ -151,8 +151,13 @@ func Search() lyn.Node {
 }
 ```
 
-Run `lyn serve`, open `/search`, click **Search**, then open `/_lyn/studio` → **Profiler** →
-**OTel Traces**. You see a `POST /_lyn/rpc` server span and, with the same trace ID, its
+Run `lyn serve`, open `/search`, click **Search**, then ask Studio's API for the spans (with your app's port):
+
+```bash
+curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/traces
+```
+
+You see a `POST /_lyn/rpc` server span and, with the same trace ID, its
 `products.search` child.
 
 ## Use cases
@@ -564,7 +569,7 @@ Run with `lyn test ./...`. The span buffer is global, so don't mark tracing test
 | Emails, tokens or card numbers in your tracing tool | You put them in span attributes or span names | Record IDs and counts, not personal data or secrets. Your tracing vendor stores whatever you send. |
 | User data visible in SQL text on `db.query` spans | You built SQL by joining strings with values | Use `?` placeholders or the query builder. Bound arguments are never recorded; literals in the SQL text are. |
 | Cache keys with emails show up in spans | `InstrumentAll` records `cache.key` | Build cache keys from IDs (`user:42`), not emails or tokens. |
-| Studio shows only some spans | The in-memory buffer keeps the last 200 spans | Use **Clear Traces**, then repeat the action; or send spans to a collector. |
+| Studio shows only some spans | The in-memory buffer keeps the last 200 spans | `POST /_lyn/studio/api/traces/clear` (with the header `X-Lyn-Studio: 1`), then repeat the action; or send spans to a collector. |
 | Every RPC shows as `POST /_lyn/rpc` | All server functions share one URL, and the request span is named after the path | Add your own span inside the server function, named after the action. |
 | A queue job's span is not under the request that queued it | Jobs run later in a worker with their own `ctx` | Expected. Add an attribute (such as `order.id`) to both spans so you can find them together. |
 | Your tracing tool shows numbers as text | The OTLP exporter sends every attribute value as a string | Filter with string values, or compare after converting in your tool. |

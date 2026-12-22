@@ -188,7 +188,7 @@ later the terminal prints:
 receipt for order 1 sent to ada@example.com
 ```
 
-Open http://127.0.0.1:3000/_lyn/studio and choose **Jobs & Queue** to see pending, delayed and failed
+Open http://127.0.0.1:3000/_lyn/studio and choose **Database → Queue & Jobs** to see pending, delayed and failed
 jobs, progress, and a retry button for failed jobs.
 
 > **The worker runs your app.** `lyn queue:work` builds your app and runs its binary as a worker, so it has your

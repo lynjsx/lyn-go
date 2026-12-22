@@ -803,9 +803,9 @@ better error messages. Switching is a one-line change (see the use case above).
 
 ### How do I see emails while developing?
 
-Use `mail.NewLogMailer()`. It prints `To` and `Subject` to the terminal and records the message. Lyn
-Studio (`/_lyn/studio`, "Mail & Cache") lists the last 50 messages sent through any driver
-(`mail.SentHistory()`). To see the full HTML, run a local SMTP catcher such as Mailpit and point
+Use `mail.NewLogMailer()`. It prints `To` and `Subject` to the terminal and records the message. While
+`lyn serve` runs, `GET /_lyn/studio/api/runtime` (with the header `X-Lyn-Studio: 1`) lists the last 50
+messages sent through any driver (`mail.SentHistory()`). To see the full HTML, run a local SMTP catcher such as Mailpit and point
 `SMTPConfig` at it (`Host: "127.0.0.1"`, its SMTP port, no `Username`, `RequireTLS: false`).
 
 ### Can I use a `.lyng` component that has state or buttons?

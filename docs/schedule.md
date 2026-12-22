@@ -167,8 +167,12 @@ Within a minute (at the next `:00` seconds) the terminal prints:
 hello from the scheduler, the time is 10:42
 ```
 
-and again every minute after that. Studio (http://127.0.0.1:3000/_lyn/studio, **Jobs & Queue**) lists
-the registered tasks with their timetable, last run and last error.
+and again every minute after that. While `lyn serve` runs, Studio's API lists the registered tasks with their
+timetable, last run and last error, as `schedules`:
+
+```bash
+curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:3000/_lyn/studio/api/queues
+```
 
 > **The scheduler runs your app.** `lyn schedule:work`, `lyn schedule:run` and `lyn schedule:list` build your app and
 > run its binary, so they know your tasks. `schedule.Default.Start(ctx)` in `main.go`, as above, needs no second process.
@@ -610,7 +614,8 @@ once right after the gap; in a repeated hour it runs once, the first time. See
 [Semantics](#semantics). (Asia/Manila has no daylight saving.)
 
 **Where do I see the tasks and their last result?** `schedule.Default.Tasks()` returns them, with
-`Expr`, `Description`, `LastRun` and `LastError`. Studio's **Jobs & Queue** tab shows the same list.
+`Expr`, `Description`, `LastRun` and `LastError`. `GET /_lyn/studio/api/queues` (with the header
+`X-Lyn-Studio: 1`, while `lyn serve` runs) gives the same list.
 
 **Can I add or remove tasks while the app runs?** You can add tasks with `Call` at any time; they are
 picked up at the next minute. There is no method to remove a task. Use a flag checked inside the task

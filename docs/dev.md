@@ -43,7 +43,7 @@ Open `http://127.0.0.1:8080/hello/Ada`. The first line is your app itself, on a 
 
 The browser tab now shows `Hi, Ada!` without a reload. Change it back.
 
-**Step 3. Open Studio (and jump to Admin).** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Components (the component graph), Auth & Middleware, Database, Live Hub, Jobs & Queue, Profiler and Diagnostics, plus an `Admin ↗` button in the topbar that opens the built-in Application Admin Console at `/_lyn/admin` (see [admin.md](admin.md)). Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
+**Step 3. Open Studio (and jump to Admin).** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Components (the component graph), Auth & Middleware, Database (tables, SQL Runner, migrations, queue), UI & Generator, Profiler and Diagnostics, plus an `Admin ↗` button in the topbar that opens the built-in Application Admin Console at `/_lyn/admin` (see [admin.md](admin.md)). Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
 
 **Step 4. Cause an error and read it.** In `Greeting`, replace `return "Hello, " + name + "!"` with `return 42` and save. The terminal prints:
 
@@ -247,7 +247,7 @@ If you prefer a binary: `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/ove
 
 ### 5. Use Studio to see slow SQL
 
-Use this when a page feels slow and you suspect the database. The Studio profiler records every SQL query with its time, but only if the database is connected **before** `dev.NewStudio` runs. `main.go`:
+Use this when a page feels slow and you suspect the database. The Studio profiler shows the SQL queries of each request with their times. It knows which request a query belongs to by its context, so pass the request's: `lyn.PageContext()` in a page or component, `ctx` in a server function or endpoint. A query run with `context.Background()` isn't shown. `main.go`:
 
 ```go
 package main
@@ -263,7 +263,7 @@ import (
 )
 
 func main() {
-	// 1. Connect the database first...
+	// 1. Connect the database first, so that Studio's Database tab finds it...
 	conn, err := db.Connect("sqlite", "file:app.db")
 	if err != nil {
 		log.Fatal(err)
@@ -272,7 +272,7 @@ func main() {
 
 	app := lyn.FromConfig("lyn.json")
 	if app.Hot {
-		// 2. ...then create Studio, so its profiler can attach to the connection.
+		// 2. ...then create Studio.
 		dev.NewStudio(".", app)
 	}
 	app.MustRun()
@@ -285,7 +285,6 @@ func main() {
 package pages
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/lynjsx/lyn-go/lyn"
@@ -293,12 +292,12 @@ import (
 )
 
 func Teas() lyn.Node {
-	rows, _ := db.Default().QueryRows(context.Background(), "SELECT id, name FROM teas WHERE name LIKE ?", "%tea%")
+	rows, _ := db.Default().QueryRows(lyn.PageContext(), "SELECT id, name FROM teas WHERE name LIKE ?", "%tea%")
 	return <p>{fmt.Sprint(len(rows))} teas</p>
 }
 ```
 
-Run `lyn serve`, open `/teas`, then **Studio → Profiler → SQL Queries**. Each query shows its SQL, its time in milliseconds, and its arguments with the values hidden (`<string>`), so passwords and tokens never show up. Look for queries with a high time or queries that repeat once per row, then add an index or load less data. The profiler keeps the last 80 requests and 80 queries.
+Run `lyn serve`, open `/teas`, then **Studio → Profiler** and click the request. Each query it ran shows its SQL, its time in milliseconds, and its arguments with the values hidden (`<string>`), so passwords and tokens never show up. Look for queries with a high time or queries that repeat once per row, then add an index or load less data. The profiler keeps the last 80 requests, each with its first 200 queries.
 
 ### 6. Check what the dev server sees from the terminal
 
@@ -309,10 +308,10 @@ curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/profiler
 ```
 
 ```text
-{"queries":[],"requests":[{"id":"req-1","method":"GET","path":"/hello/Ada","status":200,"durationMs":0.965,"kind":"page",...}]}
+{"entries":[{"id":"req-1","method":"GET","uri":"/hello/Ada","path":"/hello/Ada","status":200,"durationMs":0.965,"kind":"page",...}]}
 ```
 
-`/_lyn/studio/api/overview` gives counts of pages, endpoints, RPCs and components; `/_lyn/studio/api/diagnostics` gives the current `lyn check` errors (`{"errors":null}` when there are none). The full list is in the [reference](#lyn-studio-endpoints-_lynstudio).
+`/_lyn/studio/api/overview` gives counts of pages, endpoints, RPCs and components; `/_lyn/studio/api/diagnostics` gives the current `lyn check` errors (`{"files":9,"problems":[]}` when there are none). The full list is in the [reference](#lyn-studio-endpoints-_lynstudio).
 
 ### 7. Debug in VS Code
 
@@ -556,10 +555,10 @@ A component's `id` is its package's import path and its name. `renders` has `{co
 - Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL.
 - Fix: use Studio on the machine that runs `lyn serve`. See the [access rules](#studio-access-rules).
 
-**The SQL Queries tab stays empty.**
-- Symptom: requests show up in the profiler, queries do not.
-- Cause: `dev.NewStudio` ran before the database was connected, so the profiler had nothing to attach to.
-- Fix: connect the database (`db.Connect`) before calling `dev.NewStudio`, as in [use case 5](#5-use-studio-to-see-slow-sql).
+**A request in the profiler has no SQL queries.**
+- Symptom: the page reads the database, but its request shows `No SQL queries executed.`
+- Cause: the queries ran with another context than the request's (for example `context.Background()`), so the profiler can't tell whose they are.
+- Fix: pass `lyn.PageContext()` in a page or component and `ctx` in a server function, as in [use case 5](#5-use-studio-to-see-slow-sql).
 
 **Delve says the location is not found.**
 - Symptom: `Command failed: location "ui/pages/hello.lyng:10" not found`.
@@ -719,14 +718,14 @@ Studio's page and its JSON API are the same in every Lyn port: the page is lyn-p
 - `GET routes`: pages, JSON endpoints and server functions (powers the RPC Playground). `GET services`: the `service.Register` peers.
 - `GET graph`: the component graph (components with props, what they render, layouts and the contexts they read or write; see [use case 8](#8-see-which-component-uses-which-the-component-graph)).
 - `GET middlewares`: global middlewares (`app.Use`), the built-in ones, and pages, endpoints and server functions with their directives (the Middleware Audit).
-- `GET impersonation`, `POST impersonation/start`, `POST impersonation/stop`: dev user impersonation for your own browser session.
+- `GET impersonation`, `POST impersonation/start`, `POST impersonation/stop`: dev user impersonation for your own browser session. Stopping when nobody is impersonated signs that browser out.
 - `GET db/tables`, `GET db/rows` (`table`, `page`, `perPage` up to 100), `POST db/query` (`{"sql", "allowWrite"}`): the database browser and SQL runner (see above).
 - `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (`studio.Migrator`, else lyn.json's `migrations` folder on the default database).
-- `GET queue`, `POST queue/work` (`{"maxJobs"}`), `POST queue/retry` and `POST queue/forget` (`{"id"}` or `{"all": true}`): jobs, failed jobs and live progress.
+- `GET queue`, `POST queue/work` (`{"maxJobs"}`), `POST queue/retry` and `POST queue/forget` (`{"id"}` or `{"all": true}`): jobs, failed jobs and live progress. A failed job has a number (`id`) made from its real id (`jobId`); both actions take either. Times are seconds since the epoch.
 - `GET cache`, `POST cache/forget` (`{"key"}`), `POST cache/flush`: what the default cache store holds (memory and database stores list their entries).
 - `GET profiler`, `POST profiler/clear`: the last 80 requests, each with its route, parameters (secrets hidden), response and SQL queries.
 - `GET ui/catalog`, `POST ui/add`, `POST ui/install`, `POST ui/export`: the UI kit; components go to lyn.json's `components` folder. `POST ui/crud` writes the page of `lyn make:crud`, never over a file that exists.
-- `GET ui/remote`, `GET ui/remote/preview`, `GET ui/remote/demo`, `POST ui/remote/install`: the components repository on GitHub (`lynjsx/go-components` unless a `repo` is given), pinned to a commit in `lyn-ui.lock.json`. The demo builds the component and its demo as a small app with the project's `go.mod` and runs it once, so it runs that repository's code on your machine, as installing it would.
+- `GET ui/remote`, `GET ui/remote/preview`, `GET ui/remote/demo`, `POST ui/remote/install`: the components repository on GitHub (`lynjsx/go-components` unless a `repo` is given), pinned to a commit in `lyn-ui.lock.json`. The demo builds the component and its demo as a small app with the project's `go.mod` and runs it once, so it runs that repository's code on your machine, as installing it would. The build and the demo get none of your app's environment variables or `.env` values, and the demo has 20 seconds to render its page.
 - `GET diagnostics`: live `lyn check` diagnostics (`files`, `problems`).
 - lyn-go also keeps `GET traces` / `POST traces/clear` (OTel traces), `GET live` / `POST live/notify` (realtime subscriptions), `GET runtime` (mail, cache, broadcast) and `GET queues` / `POST queues/retry` (queue stats with schedules and workflows), which the shared page doesn't use.
 
