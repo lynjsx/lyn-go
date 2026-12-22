@@ -1,14 +1,11 @@
 package dev
 
 import (
-	"crypto/subtle"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 
-	"github.com/lynjsx/lyn-go/src/broadcast"
+	"github.com/lynjsx/lyn-go/internal/localvisitor"
 )
 
 // Dev-proxy client attribution. `lyn serve` reverse-proxies to the app on 127.0.0.1, so the
@@ -16,14 +13,14 @@ import (
 // incoming request, sets HeaderDevClient to the real client IP and authenticates it with a
 // per-process secret handed to the child in EnvDevProxySecret.
 const (
-	HeaderDevClient   = "X-Lyn-Dev-Client"
-	HeaderDevSecret   = "X-Lyn-Dev-Secret"
-	EnvDevProxySecret = "LYN_DEV_PROXY_SECRET"
+	HeaderDevClient   = localvisitor.HeaderDevClient
+	HeaderDevSecret   = localvisitor.HeaderDevSecret
+	EnvDevProxySecret = localvisitor.EnvDevProxySecret
 	// EnvStudio forces Lyn Studio on ("1"/"true") or off ("0"/"false"); otherwise Studio is
 	// enabled only when the App runs in Hot or Debug mode.
 	EnvStudio = "LYN_STUDIO"
 	// EnvStudioHosts is a comma-separated list of extra Host names accepted by Studio.
-	EnvStudioHosts = "LYN_STUDIO_HOSTS"
+	EnvStudioHosts = localvisitor.EnvStudioHosts
 )
 
 // studioEnvSetting returns +1 (forced on), -1 (forced off) or 0 (unset/unknown).
@@ -37,15 +34,17 @@ func studioEnvSetting() int {
 	return 0
 }
 
-// isLoopbackName reports whether host (no port) is a loopback name or IP literal.
-func isLoopbackName(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")), ".")
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
-}
+// The rule for who is at this computer, which the lyn package follows too (internal/localvisitor).
+var (
+	isLoopbackName = localvisitor.IsLoopbackName
+	hostAllowed    = localvisitor.HostAllowed
+	originAllowed  = localvisitor.OriginAllowed
+	fetchSite      = localvisitor.FetchSite
+	isLocalClient  = localvisitor.IsLocal
+	notLocalReason = localvisitor.Reason
+	bareHost       = localvisitor.BareHost
+	visitor        = localvisitor.Visitor
+)
 
 // IsLoopbackListenHost reports whether a listen host such as "127.0.0.1", "localhost" or
 // "::1" only accepts local connections ("" and "0.0.0.0" do not).
@@ -53,107 +52,18 @@ func IsLoopbackListenHost(host string) bool {
 	return host != "" && isLoopbackName(host)
 }
 
-// hostAllowed implements the DNS-rebinding defence: the Host header must name a loopback
-// host (localhost, *.localhost, 127.0.0.0/8, ::1) or one of extra / $LYN_STUDIO_HOSTS.
-func hostAllowed(hostHeader string, extra []string) bool {
-	h, _ := broadcast.SplitHostPortLoose(hostHeader)
-	h = strings.TrimSuffix(h, ".")
-	if h == "" {
-		return false
-	}
-	if isLoopbackName(h) {
-		return true
-	}
-	all := append([]string(nil), extra...)
-	all = append(all, strings.Split(os.Getenv(EnvStudioHosts), ",")...)
-	for _, e := range all {
-		e = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e)), ".")
-		if e != "" && e == h {
-			return true
-		}
-	}
-	return false
-}
-
-// originAllowed requires any Origin header to be exactly the request's own (already
-// allow-listed) Host. "null" and malformed origins are refused.
-func originAllowed(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
-	}
-	return strings.EqualFold(u.Host, r.Host)
-}
-
-// devClientIP returns the effective client IP. When the request arrives from loopback and
-// carries the DevServer attribution headers with the correct per-process secret, the
-// forwarded client address is used. A client header with a missing or wrong secret yields nil.
-func devClientIP(r *http.Request) net.IP {
-	remote := broadcast.ClientIP(r)
-	ip := net.ParseIP(remote)
-	if strings.EqualFold(remote, "localhost") {
-		ip = net.IPv4(127, 0, 0, 1)
-	}
-	if ip == nil || !ip.IsLoopback() {
-		return ip
-	}
-	fwd := strings.TrimSpace(r.Header.Get(HeaderDevClient))
-	if fwd == "" {
-		return ip
-	}
-	secret := os.Getenv(EnvDevProxySecret)
-	got := r.Header.Get(HeaderDevSecret)
-	if secret == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(got)) != 1 {
-		return nil
-	}
-	return net.ParseIP(strings.Trim(fwd, "[]"))
-}
-
-// isLocalClient reports whether the real client is on this machine. Forwarding headers
-// added by any same-host reverse proxy are only ever used to deny: a non-loopback (or
-// unparseable) hop in X-Forwarded-For / X-Real-IP / Forwarded means the client is remote.
-func isLocalClient(r *http.Request) bool {
-	ip := devClientIP(r)
-	if ip == nil || !ip.IsLoopback() {
-		return false
-	}
-	var hops []string
-	for _, v := range r.Header.Values("X-Forwarded-For") {
-		hops = append(hops, strings.Split(v, ",")...)
-	}
-	hops = append(hops, r.Header.Values("X-Real-Ip")...)
-	for _, v := range r.Header.Values("Forwarded") {
-		for _, elem := range strings.Split(v, ",") {
-			for _, pair := range strings.Split(elem, ";") {
-				k, val, ok := strings.Cut(strings.TrimSpace(pair), "=")
-				if ok && strings.EqualFold(k, "for") {
-					hops = append(hops, val)
-				}
-			}
-		}
-	}
-	for _, h := range hops {
-		h = strings.Trim(strings.TrimSpace(h), `"`)
-		if host, _, err := net.SplitHostPort(h); err == nil {
-			h = host
-		}
-		hip := net.ParseIP(strings.Trim(h, "[]"))
-		if hip == nil || !hip.IsLoopback() {
-			return false
-		}
-	}
-	return true
+// ownSite reports whether r was made by a page of its own origin, by the developer (an address typed in), or by
+// something that isn't a browser.
+func ownSite(r *http.Request) bool {
+	site := fetchSite(r)
+	return site == "" || site == "same-origin" || site == "none"
 }
 
 // IsLocalDevRequest reports whether r may see developer-only output (Studio, detailed
 // panic and compile-error pages): a loopback client (through `lyn serve` too), a loopback
 // or allow-listed Host header (DNS-rebinding defence) and, if present, a same-host Origin.
 func IsLocalDevRequest(r *http.Request) bool {
-	return r != nil && hostAllowed(r.Host, nil) && originAllowed(r) && isLocalClient(r)
+	return localvisitor.IsDeveloper(r)
 }
 
 // stripCORSHeaders removes Access-Control-* response headers set by outer middleware.

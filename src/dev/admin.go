@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -265,7 +266,7 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !isLocalClient(r) {
 			writeAdminJSON(w, http.StatusForbidden, map[string]any{
 				"ok":    false,
-				"error": "Lyn Admin is restricted to localhost unless an Ability, Authenticate, or Guard is configured",
+				"error": "Lyn Admin is restricted to localhost unless an Ability, Authenticate, or Guard is configured" + notLocalReason(r),
 			})
 			return
 		}
@@ -337,10 +338,19 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // -----------------------------------------------------------------------------
 // Security Checks (Host, Origin, CSRF, Access Gate)
 
+// inDevelopment reports whether the app this console belongs to is being developed.
+func (a *Admin) inDevelopment() bool {
+	return !isProductionEnv() && (a.AllowLoopbackDev || (a.App != nil && (a.App.Hot || a.App.Debug)))
+}
+
 func (a *Admin) hostError(r *http.Request) string {
 	allowed := a.allowedHostNames()
+	// With an access rule of its own, or a password on a server, the app may be reached by any name. While it is
+	// developed, a password doesn't change what this check is for: another site's page reaching this machine
+	// through DNS rebinding.
+	ownRule := a.Guard != nil || a.Ability != "" || a.Authenticate != nil
 	hasExplicitAuth := a.configured()
-	if hasExplicitAuth && len(allowed) == 0 {
+	if len(allowed) == 0 && (ownRule || (hasExplicitAuth && !a.inDevelopment())) {
 		return ""
 	}
 	raw := strings.TrimSpace(r.Host)
@@ -355,6 +365,10 @@ func (a *Admin) hostError(r *http.Request) string {
 		}
 	}
 	if !hasExplicitAuth && isLoopbackName(name) {
+		return ""
+	}
+	// (a name that is an IP address can't be rebound: a phone on the same network, with the password)
+	if !ownRule && a.inDevelopment() && (isLoopbackName(name) || net.ParseIP(name) != nil) {
 		return ""
 	}
 	shown := name
@@ -386,13 +400,11 @@ func (a *Admin) requireAdminCall(r *http.Request) string {
 	if r.Header.Get(AdminHeader) != "1" {
 		return "Missing " + AdminHeader + " header"
 	}
-	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+	if !ownSite(r) {
 		return "Cross-site requests to Lyn Admin are not allowed"
 	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if origin == "null" || !originAllowed(r) {
-			return "Cross-origin requests to Lyn Admin are not allowed"
-		}
+	if !originAllowed(r) {
+		return "Cross-origin requests to Lyn Admin are not allowed"
 	}
 	return ""
 }
@@ -452,6 +464,19 @@ func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	if !ok || s.User == nil || a.Auth.Revoked(s.User.ID, s.At) {
 		return nil, true
 	}
+	if s.Source != adminFromLogin {
+		switch s.Via {
+		case signedInByPassword:
+		case signedInQuickly:
+			// No password backs it, so it is good only where the quick sign-in itself is: at this computer, and
+			// while nothing else says who may come in
+			if !a.isLocalDevQuickLoginAllowed(r) {
+				return nil, true
+			}
+		default: // from before sessions said how they began; a visitor of a tunnel may have made it
+			return nil, true
+		}
+	}
 	u = a.currentAdminUser(r.Context(), s)
 	if u == nil || (s.Source != adminFromLogin && passwordMark(u) != s.PasswordMark) {
 		return nil, true
@@ -459,11 +484,18 @@ func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	return u, false
 }
 
+// How an account of the provider or the users table signed in to the console.
+const (
+	signedInByPassword = "password"
+	signedInQuickly    = "quick"
+)
+
 // adminSession is what signing in to the console stores in the session.
 type adminSession struct {
 	User   *auth.User
 	At     time.Time
 	Source adminUserSource
+	Via    string // signedInByPassword or signedInQuickly
 	// PasswordMark is a digest of the account's password hash at sign-in, as currentAdminUser read it.
 	PasswordMark string
 }
@@ -621,7 +653,7 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 		if !isLocalClient(r) {
 			writeAdminJSON(w, http.StatusForbidden, map[string]any{
 				"ok":    false,
-				"error": "Lyn Admin is restricted to localhost in dev mode unless an Ability, Authenticate, or Guard is configured",
+				"error": "Lyn Admin is restricted to localhost in dev mode unless an Ability, Authenticate, or Guard is configured" + notLocalReason(r),
 			})
 			return true
 		}
@@ -790,7 +822,7 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.establishAdminSession(w, r, user, source)
+	a.establishAdminSession(w, r, user, source, signedInByPassword)
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "user": normalizeUserMap(user)})
 }
 
@@ -841,7 +873,7 @@ func (a *Admin) apiDevLogin(w http.ResponseWriter, r *http.Request) {
 			source = adminFromProvider
 		}
 	}
-	a.establishAdminSession(w, r, picked, source)
+	a.establishAdminSession(w, r, picked, source, signedInQuickly)
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "user": normalizeUserMap(picked)})
 }
 
@@ -862,7 +894,7 @@ func (a *Admin) apiLogout(w http.ResponseWriter, r *http.Request) {
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u *auth.User, source adminUserSource) {
+func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u *auth.User, source adminUserSource, via string) {
 	if a.Auth == nil || a.Auth.Sessions == nil {
 		return
 	}
@@ -876,7 +908,7 @@ func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u 
 		req2.Header.Del("Cookie")
 		req2.AddCookie(&http.Cookie{Name: a.Auth.Sessions.CookieName, Value: sid})
 		if sess := a.Auth.Sessions.Lookup(req2); sess != nil {
-			s := adminSession{User: u, At: time.Now(), Source: source}
+			s := adminSession{User: u, At: time.Now(), Source: source, Via: via}
 			if cur := a.currentAdminUser(r.Context(), s); cur != nil {
 				s.PasswordMark = passwordMark(cur)
 			}
@@ -900,11 +932,15 @@ func extractSetCookieVal(h http.Header, name string) string {
 	return found
 }
 
+// isLocalDevQuickLoginAllowed reports whether r may sign in without a password: only the developer, on the machine
+// the app runs on (isLocalClient: a tunnel or proxy on this machine connects from 127.0.0.1 too, for visitors from
+// anywhere), and only while nothing else says who may come in. The Host must be this machine's as well: a name that is
+// merely allowed may be the tunnel's own.
 func (a *Admin) isLocalDevQuickLoginAllowed(r *http.Request) bool {
-	if !a.AllowLoopbackDev || isProductionEnv() {
+	if !a.AllowLoopbackDev || a.configured() || isProductionEnv() {
 		return false
 	}
-	return isLocalClient(r)
+	return isLoopbackName(bareHost(r.Host)) && isLocalClient(r)
 }
 
 func (a *Admin) devAdminAccounts(r *http.Request) []*auth.User {

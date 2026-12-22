@@ -949,7 +949,7 @@ auth.CreateUserGroup(ctx, "Merchandising", "merchandising", "Catalog team", []in
             <li><strong>Fail-closed in production:</strong> When <code>APP_ENV=production</code>, <code>dev.NewAdmin()</code> returns an error unless <code>Ability</code>, <code>Authenticate</code>, <code>Guard</code>, or <code>LYN_ADMIN_PASSWORD*</code> is configured.</li>
             <li><strong>CSRF &amp; Origin isolation:</strong> Every <code>/_lyn/admin/api/*</code> call requires <code>X-Lyn-Admin: 1</code>, same-origin checks, and strips CORS headers. Security headers include <code>X-Frame-Options: DENY</code> and <code>Cache-Control: no-store</code>.</li>
             <li><strong>Built-in Login &amp; Rate Limiting:</strong> <code>/_lyn/admin/login</code> posts to <code>/_lyn/admin/api/login</code> (10 attempts / 60s per IP, constant-time password verification, session ID rotation).</li>
-            <li><strong>Localhost Dev Quick Admin Sign-In:</strong> On localhost outside production, admin-role accounts appear as one-click sign-in buttons on <code>/_lyn/admin/login</code> via <code>POST /_lyn/admin/api/dev-login</code>. Strictly disabled in production and for non-admin roles.</li>
+            <li><strong>Localhost Dev Quick Admin Sign-In:</strong> In development, at this computer and at a <code>localhost</code> address, admin-role accounts appear as one-click sign-in buttons on <code>/_lyn/admin/login</code> via <code>POST /_lyn/admin/api/dev-login</code>. Off in production, for non-admin roles, and once an <code>Ability</code>, <code>Authenticate</code>, <code>Guard</code> or <code>LYN_ADMIN_PASSWORD*</code> is set.</li>
           </ul>
           ${docCodeBlock(`// Production configuration example (main.go):
 // Option A: Auth provider + RBAC ability
