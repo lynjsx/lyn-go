@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // The Online Explorer of Lyn Studio: components shared in a GitHub repository (default lynjsx/go-components),
@@ -221,7 +222,7 @@ func ResolveCommit(ctx context.Context, repo, branch string) (string, error) {
 	}
 	if status != 200 || json.Unmarshal(body, &payload) != nil || !reCommitSHA.MatchString(payload.SHA) {
 		// Not falling back to the branch name: then nothing would say which code was installed
-		return "", fmt.Errorf("ui: could not resolve %s@%s to a commit (HTTP %d)", repo, branch, status)
+		return "", fmt.Errorf("ui: could not resolve %s@%s to a commit (%s)", repo, branch, refused(status))
 	}
 	sha := strings.ToLower(payload.SHA)
 	commitMu.Lock()
@@ -377,7 +378,7 @@ func listRemote(ctx context.Context, repo, branch string) (*RemoteListing, error
 		return finalizeListing(repo, branch, "github", nil, commit), nil
 	}
 	if status != 200 {
-		return nil, fmt.Errorf("ui: could not query GitHub repository %s (HTTP %d)", repo, status)
+		return nil, fmt.Errorf("ui: could not query GitHub repository %s (%s)", repo, refused(status))
 	}
 	var tree struct {
 		Tree []struct {
@@ -385,7 +386,10 @@ func listRemote(ctx context.Context, repo, branch string) (*RemoteListing, error
 			Type string `json:"type"`
 		} `json:"tree"`
 	}
-	_ = json.Unmarshal(body, &tree)
+	if err := json.Unmarshal(body, &tree); err != nil {
+		// (an empty listing would say that the repository has no components, and be kept for minutes)
+		return nil, fmt.Errorf("ui: GitHub's list of the files in %s is not JSON: %w", repo, err)
+	}
 	type group struct {
 		name, category               string
 		file, demo, docs, faq, image *string
@@ -463,8 +467,7 @@ func listRemote(ctx context.Context, repo, branch string) (*RemoteListing, error
 	for _, file := range standalone {
 		category := "General"
 		if dir := filepath.Dir(file); dir != "." && dir != "" {
-			base := filepath.Base(dir)
-			category = strings.ToUpper(base[:1]) + base[1:]
+			category = upperFirst(filepath.Base(dir))
 		}
 		items = append(items, RemoteEntry{
 			Name: componentBase(file), Version: "1.0.0", Description: "Component from " + repo + " (" + file + ")",
@@ -478,9 +481,22 @@ func listRemote(ctx context.Context, repo, branch string) (*RemoteListing, error
 func titleWords(s string) string {
 	words := strings.FieldsFunc(s, func(r rune) bool { return r == '-' || r == '_' })
 	for i, w := range words {
-		words[i] = strings.ToUpper(w[:1]) + w[1:]
+		words[i] = upperFirst(w)
 	}
 	return strings.Join(words, " ")
+}
+
+func upperFirst(s string) string {
+	_, n := utf8.DecodeRuneInString(s)
+	return strings.ToUpper(s[:n]) + s[n:]
+}
+
+// refused explains an answer of GitHub that isn't the thing asked for.
+func refused(status int) string {
+	if status == 403 || status == 429 {
+		return fmt.Sprintf("HTTP %d: GitHub answers a limited number of requests per hour; try again later", status)
+	}
+	return fmt.Sprintf("HTTP %d", status)
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -577,7 +593,7 @@ func PreviewRemote(ctx context.Context, file, repo, branch string) (*RemotePrevi
 		}
 	}
 	if status != 200 {
-		return nil, fmt.Errorf("ui: could not fetch %s from %s (HTTP %d)", file, repo, status)
+		return nil, fmt.Errorf("ui: could not fetch %s from %s (%s)", file, repo, refused(status))
 	}
 	sum := sha256.Sum256(body)
 	p := &RemotePreview{File: file, Source: string(body), Repo: repo, Branch: branch, Commit: commit, URL: u, SHA256: hex.EncodeToString(sum[:])}
@@ -598,6 +614,9 @@ func PreviewRemote(ctx context.Context, file, repo, branch string) (*RemotePrevi
 	}
 	return p, nil
 }
+
+// lockFileMu guards the lock file from the moment it is read until it is written.
+var lockFileMu sync.Mutex
 
 var rePackageLine = regexp.MustCompile(`(?m)^package\s+[A-Za-z_][A-Za-z0-9_]*`)
 
@@ -627,6 +646,8 @@ func InstallRemotePinned(ctx context.Context, file, destDir, repo, branch, commi
 		}
 	}
 	lockPath := filepath.Join(projectRoot(destDir), LockFile)
+	lockFileMu.Lock() // two installs at once must both end up in it
+	defer lockFileMu.Unlock()
 	lock, err := readLock(lockPath)
 	if err != nil {
 		return nil, err

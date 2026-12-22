@@ -252,13 +252,17 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		}
 		return WriteNewFile(file, []byte(content), force)
 	}
-	if err := write(res.Page, page, opt.Force); err != nil {
-		return nil, err
-	}
+	// The migration first: the page imports its package, so without it the app wouldn't build.
 	if res.Migration != "" {
 		if err := write(res.Migration, migration, false); err != nil {
 			return nil, err
 		}
+	}
+	if err := write(res.Page, page, opt.Force); err != nil {
+		if res.Migration != "" {
+			_ = os.Remove(res.Migration)
+		}
+		return nil, err
 	}
 	return res, nil
 }

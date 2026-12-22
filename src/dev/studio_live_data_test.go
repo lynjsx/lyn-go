@@ -8,7 +8,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -272,8 +276,9 @@ func TestStudioProfilerMasksSecretsWithoutKeys(t *testing.T) {
 	}
 }
 
-// A remote component's demo is somebody else's code: it is built and run without the app's environment, shows
-// its page also when the project is behind a symlink, and leaves only that page. A failing demo isn't kept.
+// A remote component's demo is somebody else's code: it is built and run without the app's environment, in a
+// temporary folder of its own, shows its page also when the project is behind a symlink, in a folder with a space in
+// its name and with a relative lyn-go, and leaves only that page. A failing demo isn't kept.
 func TestStudioRemoteDemoRunsApart(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a Go program")
@@ -283,11 +288,14 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mod := "module contractapp\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.0.0\n\nreplace github.com/lynjsx/lyn-go => " + repo + "\n"
+	if err := os.Symlink(repo, filepath.Join(s.RootDir, "lyn go")); err != nil {
+		t.Skip(err)
+	}
+	mod := "module contractapp\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.0.0\n\nreplace (\n\tgithub.com/lynjsx/lyn-go => \"./lyn go\" // next to the app\n)\n"
 	if err := os.WriteFile(filepath.Join(s.RootDir, "go.mod"), []byte(mod), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(t.TempDir(), "project")
+	link := filepath.Join(t.TempDir(), "my project")
 	if err := os.Symlink(s.RootDir, link); err != nil {
 		t.Skip(err)
 	}
@@ -295,12 +303,17 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 	t.Setenv("STRIPE_SECRET", "sk_live_from_env")
 	t.Setenv("GOOGLE_API_KEY", "google_from_env")
 	t.Setenv("APP_KEY", "app_key_from_env")
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp)
 
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	files := map[string]string{
-		"Badge.lyng": "package whatever\n\nimport (\n\t\"os\"\n\t\"strings\"\n\n\t\"github.com/lynjsx/lyn-go/lyn\"\n)\n\nfunc Badge(label string) lyn.Node {\n\treturn (<b title={strings.Join(os.Environ(), \" \")}>{label}</b>)\n}\n",
-		"Demo.lyng":  "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\treturn (<div><Badge label=\"shown by the demo\" /></div>)\n}\n",
-		"Panic.lyng": "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\tpanic(\"no demo today\")\n\treturn (<div></div>)\n}\n",
+		"Badge.lyng":  "package whatever\n\nimport (\n\t\"os\"\n\t\"strings\"\n\n\t\"github.com/lynjsx/lyn-go/lyn\"\n)\n\nfunc Badge(label string) lyn.Node {\n\treturn (<b title={strings.Join(os.Environ(), \" \")}>{label}</b>)\n}\n",
+		"Demo.lyng":   "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\tcount := lyn.State(0)\n\treturn (<div><Badge label=\"shown by the demo\" /><button onClick={() => count++}>{count}</button></div>)\n}\n",
+		"README.md":   "# Demo",
+		"Broken.lyng": "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\treturn (<div>\n}\n",
+		"Panic.lyng":  "package whatever\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n\nfunc Demo() lyn.Node {\n\tpanic(\"no demo today\")\n\treturn (<div></div>)\n}\n",
 	}
 	ui.RemoteFetcher = func(u string) (int, []byte, error) {
 		if u == "https://api.github.com/repos/acme/kit/commits/main" {
@@ -323,6 +336,16 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 	if code != 200 || !strings.Contains(page, "shown by the demo") {
 		t.Fatalf("demo = %d %.1500s", code, page)
 	}
+	// An origin of its own wherever it is opened, in no other site's frame, with all its scripts in it
+	if csp := w.Header().Get("Content-Security-Policy"); csp != "sandbox allow-scripts; frame-ancestors 'self'" || w.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Errorf("the demo's page isn't sandboxed: %v", w.Header())
+	}
+	if strings.Contains(page, ` src="`) || !strings.Contains(page, "<script data-lyn-runtime>") || !strings.Contains(page, "<script data-lyn-components>") {
+		t.Errorf("the demo's page loads the app's scripts: %.300s", page)
+	}
+	if m := regexp.MustCompile(`TMPDIR=(\S+)`).FindStringSubmatch(page); m == nil || !strings.Contains(m[1], "lyn-studio-demo-") {
+		t.Errorf("the demo has no temporary folder of its own: %v", m)
+	}
 	for _, secret := range []string{"sk_live_from_env", "google_from_env", "app_key_from_env", "HOME=", "PATH="} {
 		if strings.Contains(page, secret) {
 			t.Errorf("the demo got %s of the app's environment", secret)
@@ -332,9 +355,73 @@ func TestStudioRemoteDemoRunsApart(t *testing.T) {
 	if code != 502 || !strings.Contains(w.Body.String(), "didn't run") {
 		t.Errorf("a failing demo = %d %.300s", code, w.Body.String())
 	}
+	// Why it failed must show in Studio's frame too
+	if w.Header().Get("X-Frame-Options") != "SAMEORIGIN" || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || !strings.HasPrefix(w.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Errorf("a failing demo's headers: %v", w.Header())
+	}
+	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/Broken.lyng", "", frame)
+	if code != 502 || !strings.Contains(w.Body.String(), "doesn't build") || !strings.Contains(w.Body.String(), "demo.lyng") {
+		t.Errorf("a demo with a mistake = %d %.600s", code, w.Body.String())
+	}
+	code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/README.md", "", frame)
+	if code != 502 || !strings.Contains(w.Body.String(), "needs a component") {
+		t.Errorf("a demo in Markdown = %d %.300s", code, w.Body.String())
+	}
 	left, _ := os.ReadDir(filepath.Join(s.RootDir, ".lyn-cache", "studio-demos"))
 	if len(left) != 1 || !strings.HasSuffix(left[0].Name(), ".html") {
 		t.Errorf("left behind: %v", left)
+	}
+	if left, _ := os.ReadDir(temp); slices.ContainsFunc(left, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), "lyn-studio-demo-") }) {
+		t.Errorf("left behind in the temporary folder: %v", left)
+	}
+	// Shown again from the page that was kept, without building
+	t.Setenv("PATH", "")
+	if code, _, w = callStudio(t, s, "GET", "ui/remote/demo?repo=acme/kit&file=a/Badge.lyng&demo=a/Demo.lyng", "", frame); code != 200 || w.Body.String() != page {
+		t.Errorf("the second time = %d %.300s", code, w.Body.String())
+	}
+}
+
+// The demo app's go.mod: the project's, with local folders absolute and quoted where go.mod needs it.
+func TestDemoGoMod(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "my apps", "shop")
+	if err := os.MkdirAll(filepath.Join(root, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := &Studio{RootDir: filepath.Join(root, "web")}
+	if _, err := s.demoGoMod(); err == nil || !strings.Contains(err.Error(), "no go.mod") {
+		t.Errorf("without go.mod: %v", err)
+	}
+	write := func(text string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.demoGoMod()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	up := strconv.Quote(filepath.Join(filepath.Dir(root), "lyn-go"))
+	for in, want := range map[string]string{
+		"replace github.com/lynjsx/lyn-go => ../lyn-go":                 "replace github.com/lynjsx/lyn-go => " + up,
+		"replace github.com/lynjsx/lyn-go => ../lyn-go // here":         "replace github.com/lynjsx/lyn-go => " + up + " // here",
+		"replace github.com/lynjsx/lyn-go v1.0.0 => \"../lyn-go\"":      "replace github.com/lynjsx/lyn-go v1.0.0 => " + up,
+		"replace (\n\tgithub.com/lynjsx/lyn-go => ../lyn-go\n)":         "replace (\n\tgithub.com/lynjsx/lyn-go => " + up + "\n)",
+		"replace (\n\t// github.com/x => ../y\n)":                       "replace (\n\t// github.com/x => ../y\n)",
+		"replace github.com/lynjsx/lyn-go => /opt/lyn-go":               "replace github.com/lynjsx/lyn-go => /opt/lyn-go",
+		"replace github.com/lynjsx/lyn-go => github.com/me/fork v1.2.3": "replace github.com/lynjsx/lyn-go => github.com/me/fork v1.2.3",
+	} {
+		head := "\n\ngo 1.24\n\nrequire github.com/lynjsx/lyn-go v0.0.0\n\n"
+		if got := write("module shop" + head + in + "\n"); got != "module lynstudiodemo"+head+want+"\n" {
+			t.Errorf("%s\n became\n%s", in, got)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module shop\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.demoGoMod(); err == nil || !strings.Contains(err.Error(), "doesn't require") {
+		t.Errorf("a project without lyn-go: %v", err)
 	}
 }
 
@@ -360,7 +447,28 @@ func TestDemoChild(t *testing.T) {
 	switch os.Getenv("LYN_TEST_DEMO") {
 	case "sleep":
 		time.Sleep(time.Minute)
+	case "leave": // ends at once and leaves a process running
+		startSleeper()
+	case "parent":
+		startSleeper()
+		time.Sleep(time.Minute)
 	case "flood":
-		_, _ = os.Stdout.WriteString(strings.Repeat("x", demoMaxOutput+1))
+		for { // until its output is closed
+			if _, err := os.Stdout.WriteString(strings.Repeat("x", 1<<20)); err != nil {
+				os.Exit(3)
+			}
+		}
+	}
+}
+
+// startSleeper starts another copy of this test that sleeps, and writes its process id where the test looks.
+func startSleeper() {
+	cmd := exec.Command(os.Args[0], "-test.run=TestDemoChild")
+	cmd.Env = append(os.Environ(), "LYN_TEST_DEMO=sleep")
+	if err := cmd.Start(); err != nil {
+		os.Exit(4)
+	}
+	if err := os.WriteFile("pid.tmp", []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); err != nil || os.Rename("pid.tmp", "pid") != nil {
+		os.Exit(5)
 	}
 }
