@@ -43,6 +43,13 @@ type isoPage struct {
 // script of its own, else all in one). codeOf gives what goes before each component's browser code in debug mode.
 func isoApp(t *testing.T, hot, debug bool, codeOf func(name string) string) func(path string) isoPage {
 	t.Helper()
+	return isoAppFor(t, "", hot, debug, codeOf)
+}
+
+// isoAppFor is isoApp as seen by a visitor of a tunnel at this address ("" for the developer), who gets the code
+// without source maps.
+func isoAppFor(t *testing.T, visitor string, hot, debug bool, codeOf func(name string) string) func(path string) isoPage {
+	t.Helper()
 	cf, err := compiler.CompileSingleFile("demo.lyng", "demo", isoSource)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +65,11 @@ func isoApp(t *testing.T, hot, debug bool, codeOf func(name string) string) func
 	}
 	for _, name := range []string{"demo.A", "demo.B", "demo.C"} {
 		code := strings.ReplaceAll(js, `"demo.Counter"`, `"`+name+`"`)
-		a.Components.Register(name, code, codeOf(name)+code)
+		if visitor == "" {
+			a.Components.Register(name, code, codeOf(name)+code)
+		} else {
+			a.Components.Register(name, codeOf(name)+code, "throw new Error('the source map');\n"+code)
+		}
 	}
 	a.Routes.RegisterPage(lyn.PageRoute{Component: "home", Pattern: "/", Layouts: []string{"L"}, Render: func(*lyn.RenderContext, map[string]string) lyn.Node {
 		return lyn.Element("h1", nil, lyn.Text("Home"))
@@ -71,7 +82,12 @@ func isoApp(t *testing.T, hot, debug bool, codeOf func(name string) string) func
 	})
 	return func(path string) isoPage {
 		w := httptest.NewRecorder()
-		a.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		r := httptest.NewRequest("GET", path, nil)
+		r.RemoteAddr, r.Host = "127.0.0.1:5000", "localhost"
+		if visitor != "" {
+			r.Header.Set("X-Forwarded-For", visitor)
+		}
+		a.ServeHTTP(w, r)
 		p := isoPage{w.Code, map[string]string{}, w.Body.String()}
 		for k := range w.Header() {
 			p.Headers[k] = w.Header().Get(k)
@@ -150,14 +166,18 @@ b.start(__dirname + '/lyn.js');
 }
 
 func TestOneBrokenScriptAfterHotReloadLeavesTheOthers(t *testing.T) {
-	for _, how := range []string{"evalScript", "script elements"} {
+	for _, how := range []string{"evalScript", "script elements", "a visitor elsewhere"} {
 		t.Run(how, func(t *testing.T) {
-			before := isoApp(t, true, true, func(string) string { return "" })("/three")
+			visitor := ""
+			if how == "a visitor elsewhere" {
+				visitor = "203.0.113.9"
+			}
+			before := isoAppFor(t, visitor, true, true, func(string) string { return "" })("/three")
 			if !strings.Contains(before.Body, `<meta name="lyn-hmr"`) {
 				t.Fatal(before.Body)
 			}
 			// The sources change: B now throws, C has new code
-			after := isoApp(t, true, true, func(name string) string {
+			after := isoAppFor(t, visitor, true, true, func(name string) string {
 				switch name {
 				case "demo.B":
 					return "throw new Error('B is broken');\n"

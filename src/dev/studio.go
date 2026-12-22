@@ -205,7 +205,10 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !hostAllowed(r.Host, s.AllowedHosts) {
-		name, _ := broadcast.SplitHostPortLoose(r.Host)
+		name := bareHost(r.Host)
+		if name == "" { // no name at all
+			name = strings.ToValidUTF8(r.Host, "\uFFFD")
+		}
 		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Lyn Studio doesn't answer to the host name '" + name +
 			"': only to localhost, *.localhost, loopback addresses and the names you allow, so that a page on another site can't reach it through DNS rebinding. To open Studio at this name, add " +
 			EnvStudioHosts + "=" + name + " to the environment (or set Studio.AllowedHosts)."})

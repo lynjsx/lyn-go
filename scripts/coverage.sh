@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every test of the root module, counts which statements of lyn/, src/ and cmd/ they reach (also those that
+# Runs every test of the root module, counts which statements of lyn/, src/, internal/ and cmd/ they reach (also those that
 # another package's tests reach) and fails when that is under the minimum. CI runs it on every push.
 #
 #   scripts/coverage.sh [profile]      default: cover.out; look at it with `go tool cover -html=cover.out`
@@ -11,10 +11,10 @@ cd "$(dirname "$0")/.."
 
 MIN_ALL=97.2      # the whole library
 MIN_CONSOLES=97.2 # Lyn Studio, the Admin Console and what reads and writes a project's files
-CONSOLES='^(src/(dev|ui|scaffold)/|src/cli/(scaffold|crud)|src/db/project|src/cache/listing|lyn/(app|request_notes))'
+CONSOLES='^(internal/|src/(dev|ui|scaffold)/|src/cli/(scaffold|crud)|src/db/project|src/cache/listing|lyn/(app|request_notes))'
 
 profile=${1:-cover.out}
-go test -count=1 -covermode=atomic -coverpkg=./lyn/...,./src/...,./cmd/... -coverprofile="$profile" ./... |
+go test -count=1 -covermode=atomic -coverpkg=./lyn/...,./src/...,./internal/...,./cmd/... -coverprofile="$profile" ./... |
 	sed 's/	coverage: .*//' | grep -v 'no test files' || { echo "the tests failed" >&2; exit 1; }
 
 # A block is in the profile once per test binary; it counts when any of them reached it.

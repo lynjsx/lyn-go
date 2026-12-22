@@ -91,6 +91,16 @@ func TestQuickAdminSignInIsForTheDeveloperOnly(t *testing.T) {
 		quickLogin(t, a, "Host "+host, false, func(r *http.Request) { r.Host = host })
 	}
 
+	// The sign-in checks the visitor itself, not only the console before it
+	r := mkAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", nil, true)
+	if !a.isLocalDevQuickLoginAllowed(r) {
+		t.Error("the developer may not sign in quickly")
+	}
+	r.Header.Set("X-Client-IP", "203.0.113.9")
+	if a.isLocalDevQuickLoginAllowed(r) {
+		t.Error("a visitor elsewhere may sign in quickly")
+	}
+
 	// An allowed host name lets the console answer to it, not anybody in without a password
 	t.Setenv(EnvAdminHosts, "abc.trycloudflare.com")
 	quickLogin(t, a, "allowed tunnel", false, tunnel("abc.trycloudflare.com"))
@@ -154,6 +164,11 @@ func TestAdminPasswordKeepsTheHostCheckInDevelopment(t *testing.T) {
 	if code, m := login(tunnel("evil.example")); code != 403 || !strings.Contains(m["error"].(string), "evil.example") {
 		t.Errorf("password sign-in at a foreign Host = %d %v, want 403", code, m)
 	}
+	a.AllowLoopbackDev = false // the app is still being developed
+	if code, _ := login(tunnel("evil.example")); code != 403 {
+		t.Errorf("without AllowLoopbackDev: password sign-in at a foreign Host = %d, want 403", code)
+	}
+	a.AllowLoopbackDev = true
 	if code, m := login(func(*http.Request) {}); code != 200 || m["ok"] != true {
 		t.Errorf("password sign-in on localhost = %d %v", code, m)
 	}

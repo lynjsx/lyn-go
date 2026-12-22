@@ -305,7 +305,7 @@ func (c *ClientCompileContext) mark(offset int) string {
 func (c *ClientCompileContext) EmitRenderExpr(exprSrc string, baseOffset int) (string, error) {
 	node, err := ParseClientExpr(exprSrc, baseOffset)
 	if err != nil {
-		return "", NewError(c.Unit.File, c.Unit.Original, baseOffset, "expression error: "+err.Error())
+		return "", NewError(c.Unit.File, c.Unit.Original, syntaxErrOffset(err, baseOffset), "expression error: "+err.Error())
 	}
 	sub := c.cloneScope(ModeRender)
 	out, err := sub.emitNode(node, false)
@@ -382,7 +382,7 @@ func (c *ClientCompileContext) EmitHandler(exprSrc string, baseOffset int) (stri
 	}
 	node, err := ParseClientExpr(exprSrc, baseOffset)
 	if err != nil {
-		return "", NewError(c.Unit.File, c.Unit.Original, baseOffset, "event handler syntax error: "+err.Error())
+		return "", NewError(c.Unit.File, c.Unit.Original, syntaxErrOffset(err, baseOffset), "event handler syntax error: "+err.Error())
 	}
 	fn, ok := node.(*cFunc)
 	if !ok {
@@ -1368,7 +1368,7 @@ func (c *ClientCompileContext) emitBrowserAttrVal(a *JsxAttributeNode) (string, 
 			}
 			fnNode, err := ParseClientExpr(evSrc, a.ExprOffset)
 			if err != nil {
-				return "", NewError(c.Unit.File, c.Unit.Original, a.ExprOffset, "event handler syntax error: "+err.Error())
+				return "", NewError(c.Unit.File, c.Unit.Original, syntaxErrOffset(err, a.ExprOffset), "event handler syntax error: "+err.Error())
 			}
 			fn, ok := fnNode.(*cFunc)
 			if !ok {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -41,6 +42,22 @@ type Server struct {
 	analyzer          *Analyzer
 	documents         map[string]string
 	shutdownRequested bool
+
+	// The Go check (gocheck.go) runs off the request path while Serve runs: the Lyn diagnostics
+	// are published at once, and Go's are added when the check of the latest text finishes.
+	outMu      sync.Mutex
+	out        io.Writer // nil unless Serve is running
+	goChecks   map[string]*goCheckState
+	goCheckSem chan struct{}
+	// GoCheckDelay is how long the server waits after a change before the Go check (debounce).
+	GoCheckDelay time.Duration
+}
+
+type goCheckState struct {
+	gen     int
+	timer   *time.Timer
+	pending func()       // starts the timer once the Lyn diagnostics have been sent
+	last    []Diagnostic // the latest Go diagnostics, shown until the next check replaces them
 }
 
 // NewServer creates a new LSP Server using the optional Analyzer (or a default Analyzer).
@@ -52,8 +69,11 @@ func NewServer(analyzer ...*Analyzer) *Server {
 		a = NewAnalyzer()
 	}
 	return &Server{
-		analyzer:  a,
-		documents: make(map[string]string),
+		analyzer:     a,
+		documents:    make(map[string]string),
+		goChecks:     make(map[string]*goCheckState),
+		goCheckSem:   make(chan struct{}, 1),
+		GoCheckDelay: 300 * time.Millisecond,
 	}
 }
 
@@ -142,12 +162,16 @@ func (s *Server) Serve(in io.Reader, out io.Writer) int {
 	if !ok {
 		br = bufio.NewReader(in)
 	}
+	s.outMu.Lock()
+	s.out = out
+	s.outMu.Unlock()
+	defer s.stopGoChecks()
 	for {
 		msg, err := ReadMessage(br)
 		if err != nil {
 			var protoErr *rpcProtocolError
 			if errors.As(err, &protoErr) {
-				_ = WriteMessage(out, errorResponse(nil, protoErr.code, protoErr.msg))
+				s.send(errorResponse(nil, protoErr.code, protoErr.msg))
 				continue
 			}
 			return 0
@@ -162,9 +186,59 @@ func (s *Server) Serve(in io.Reader, out io.Writer) int {
 			return 1
 		}
 		for _, res := range s.safeHandleMessage(msg) {
-			_ = WriteMessage(out, res)
+			s.send(res)
+		}
+		s.startGoChecks()
+	}
+}
+
+// startGoChecks starts the Go checks scheduled by the message just answered (after its Lyn
+// diagnostics were sent, so the Go result is always the later one).
+func (s *Server) startGoChecks() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, st := range s.goChecks {
+		if st.pending != nil {
+			st.pending()
+			st.pending = nil
 		}
 	}
+}
+
+// send writes one message while Serve runs (from the loop or a finished Go check).
+func (s *Server) send(msg any) {
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	if s.out != nil {
+		_ = WriteMessage(s.out, msg)
+	}
+}
+
+// stopGoChecks cancels pending Go checks and drops the results of running ones.
+func (s *Server) stopGoChecks() {
+	s.outMu.Lock()
+	s.out = nil
+	s.outMu.Unlock()
+	s.mu.Lock()
+	for _, st := range s.goChecks {
+		st.gen++
+		if st.timer != nil {
+			st.timer.Stop()
+		}
+	}
+	s.mu.Unlock()
+	// let a check that is running finish (bounded: a first `go list` may still be building)
+	select {
+	case s.goCheckSem <- struct{}{}:
+		<-s.goCheckSem
+	case <-time.After(5 * time.Second):
+	}
+}
+
+func (s *Server) serving() bool {
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	return s.out != nil
 }
 
 // Document accessors release the lock via defer so a panic recovered per message can never
@@ -283,7 +357,7 @@ func (s *Server) handleDidOpen(params map[string]any) []map[string]any {
 		return []map[string]any{}
 	}
 	s.setDocument(uri, text)
-	return []map[string]any{s.publishDiagnostics(uri, text)}
+	return []map[string]any{s.diagnose(uri, text, 0)}
 }
 
 func (s *Server) handleDidChange(params map[string]any) []map[string]any {
@@ -299,7 +373,7 @@ func (s *Server) handleDidChange(params map[string]any) []map[string]any {
 		return []map[string]any{}
 	}
 	s.setDocument(uri, text)
-	return []map[string]any{s.publishDiagnostics(uri, text)}
+	return []map[string]any{s.diagnose(uri, text, s.GoCheckDelay)}
 }
 
 func (s *Server) handleDidSave(params map[string]any) []map[string]any {
@@ -313,7 +387,7 @@ func (s *Server) handleDidSave(params map[string]any) []map[string]any {
 		text = s.documentText(uri)
 	}
 	s.setDocument(uri, text)
-	return []map[string]any{s.publishDiagnostics(uri, text)}
+	return []map[string]any{s.diagnose(uri, text, 0)}
 }
 
 func (s *Server) handleDidClose(params map[string]any) []map[string]any {
@@ -323,6 +397,15 @@ func (s *Server) handleDidClose(params map[string]any) []map[string]any {
 		return []map[string]any{}
 	}
 	s.deleteDocument(uri)
+	s.mu.Lock()
+	if st := s.goChecks[uri]; st != nil {
+		st.gen++
+		if st.timer != nil {
+			st.timer.Stop()
+		}
+		delete(s.goChecks, uri)
+	}
+	s.mu.Unlock()
 	return []map[string]any{{
 		"jsonrpc": "2.0",
 		"method":  "textDocument/publishDiagnostics",
@@ -400,14 +483,72 @@ func (s *Server) documentText(uri string) string {
 	return ""
 }
 
-func (s *Server) publishDiagnostics(uri, text string) map[string]any {
+func publishDiagnosticsMsg(uri string, diags []Diagnostic) map[string]any {
 	return map[string]any{
 		"jsonrpc": "2.0",
 		"method":  "textDocument/publishDiagnostics",
 		"params": map[string]any{
 			"uri":         uri,
-			"diagnostics": s.analyzer.Diagnostics(uri, text),
+			"diagnostics": diags,
 		},
+	}
+}
+
+// diagnose returns the Lyn diagnostics for text at once and, while Serve runs and Lyn found no
+// error, schedules the Go check after delay. Until it reports, the last Go diagnostics stay shown.
+func (s *Server) diagnose(uri, text string, delay time.Duration) map[string]any {
+	diags, doc := s.analyzer.diagnostics(uri, text)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.goChecks[uri]
+	if st == nil {
+		st = &goCheckState{}
+		s.goChecks[uri] = st
+	}
+	st.gen++
+	st.pending = nil
+	if st.timer != nil {
+		st.timer.Stop()
+		st.timer = nil
+	}
+	if len(diags) > 0 {
+		st.last = nil
+		return publishDiagnosticsMsg(uri, diags)
+	}
+	if _, ok := goCheckable(doc); !ok || !s.serving() {
+		st.last = nil
+		return publishDiagnosticsMsg(uri, diags)
+	}
+	gen := st.gen
+	st.pending = func() { st.timer = time.AfterFunc(delay, func() { s.runGoCheck(uri, gen, doc, text) }) }
+	return publishDiagnosticsMsg(uri, append(diags, st.last...))
+}
+
+func (s *Server) goCheckCurrent(uri string, gen int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.goChecks[uri]
+	return st != nil && st.gen == gen
+}
+
+func (s *Server) runGoCheck(uri string, gen int, doc analyzedDoc, text string) {
+	s.goCheckSem <- struct{}{}
+	defer func() { <-s.goCheckSem }()
+	if !s.goCheckCurrent(uri, gen) {
+		return
+	}
+	goDiags := goDiagnostics(doc, text)
+	s.mu.Lock()
+	st := s.goChecks[uri]
+	if st == nil || st.gen != gen {
+		s.mu.Unlock()
+		return
+	}
+	shown := len(st.last) > 0 // the Lyn publish showed the previous Go diagnostics
+	st.last = goDiags
+	s.mu.Unlock()
+	if shown || len(goDiags) > 0 {
+		s.send(publishDiagnosticsMsg(uri, goDiags))
 	}
 }
 

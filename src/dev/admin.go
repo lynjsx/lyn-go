@@ -22,7 +22,6 @@ import (
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/auth"
-	"github.com/lynjsx/lyn-go/src/broadcast"
 	"github.com/lynjsx/lyn-go/src/db"
 )
 
@@ -363,8 +362,7 @@ func (a *Admin) hostError(r *http.Request) string {
 	if raw == "" {
 		return ""
 	}
-	name, _ := broadcast.SplitHostPortLoose(raw)
-	name = strings.TrimSuffix(strings.ToLower(strings.Trim(name, "[]")), ".")
+	name := bareHost(raw)
 	for _, okHost := range allowed {
 		if name == okHost {
 			return ""
@@ -379,7 +377,7 @@ func (a *Admin) hostError(r *http.Request) string {
 	}
 	shown := name
 	if shown == "" {
-		shown = raw
+		shown = strings.ToValidUTF8(raw, "\uFFFD")
 	}
 	return fmt.Sprintf("Lyn Admin does not answer to Host %q. Add %s=%s or pass AllowedHosts to dev.NewAdmin().", shown, EnvAdminHosts, shown)
 }
@@ -392,8 +390,7 @@ func (a *Admin) allowedHostNames() []string {
 	seen := make(map[string]bool)
 	var out []string
 	for _, h := range raw {
-		name, _ := broadcast.SplitHostPortLoose(strings.TrimSpace(h))
-		name = strings.TrimSuffix(strings.ToLower(strings.Trim(name, "[]")), ".")
+		name := bareHost(strings.TrimSpace(h))
 		if name != "" && !seen[name] {
 			seen[name] = true
 			out = append(out, name)

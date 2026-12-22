@@ -64,7 +64,7 @@ func BuildScripts(session *RenderSession, spa, hot, debug bool, nonce string) st
 			continue
 		}
 		code := script.JS
-		if debug && script.DebugJS != "" {
+		if debug && script.DebugJS != "" && !session.hideSource {
 			code = script.DebugJS
 		}
 		if code == "" {

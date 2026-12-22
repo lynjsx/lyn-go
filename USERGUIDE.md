@@ -1735,7 +1735,7 @@ dev.NewStudio(".", app) // Studio, Profiler & dev panic page; a no-op unless app
 app.MustRun()
 ```
 
-Studio only answers loopback clients whose `Host` is `localhost`, `*.localhost`, `127.0.0.0/8` or `[::1]` (add names with `LYN_STUDIO_HOSTS`), which blocks DNS-rebinding attacks. Its API requires the `X-Lyn-Studio: 1` header, ignores your app's CORS headers, impersonates per browser session only, and runs SQL in a read-only transaction. The detailed panic page is likewise only shown in Hot/Debug mode; production gets a plain 500.
+Studio only answers loopback clients whose `Host` is `localhost`, `*.localhost`, `127.0.0.0/8` or `[::1]` (add names with `LYN_STUDIO_HOSTS`), which blocks DNS-rebinding attacks. Visitors of a tunnel or proxy are refused when it names them in a header; `ssh -R`, `ngrok tcp` and nginx with only `proxy_pass` don't ([details](docs/dev.md#tunnels-and-proxies)). Its API requires the `X-Lyn-Studio: 1` header, ignores your app's CORS headers, impersonates per browser session only, and runs SQL in a read-only transaction. The detailed panic page is likewise only shown in Hot/Debug mode; production gets a plain 500.
 
 In local development, `dev.NewStudio(".", app)` also auto-mounts `/_lyn/admin` (if `app.Admin` is not already configured) and shows an `Admin ↗` button in Studio's topbar. For production deployments, mount `/_lyn/admin` explicitly with `dev.NewAdmin` or `dev.MustNewAdmin` (see [`docs/admin.md`](docs/admin.md)).
 

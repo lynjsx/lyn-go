@@ -3,6 +3,7 @@ package dev
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -42,8 +44,25 @@ var tunnelVisitors = map[string]map[string]string{
 	"in capitals":                               {"Forwarded": "Proto=https;For=203.0.113.9"},
 	"more than an address in quotes":            {"Forwarded": `for="127.0.0.1 203.0.113.9"`},
 	"more than an address":                      {"X-Forwarded-For": "127.0.0.1:80 203.0.113.9"},
+	"a second address in one hop":               {"Forwarded": "for=127.0.0.1 for=203.0.113.9"},
+	"text after the quotes":                     {"Forwarded": `for="127.0.0.1"x`},
+	"an address after the quotes":               {"Forwarded": `for="127.0.0.1" 203.0.113.9;proto=https`},
+	"X-Original-Forwarded-For":                  {"X-Original-Forwarded-For": "203.0.113.9"},
+	"a joined name":                             {"X_Envoy_Original_X_Real_IP": "203.0.113.9"},
+	"a name that starts with 127":               {"X-Forwarded-For": "127.evil.example"},
+	"a short address":                           {"X-Forwarded-For": "127.1"},
+	"an octal address":                          {"X-Real-IP": "0177.0.0.1"},
+	"a hexadecimal address":                     {"X-Real-IP": "0x7f.0.0.1"},
+	"an address with a zone":                    {"X-Forwarded-For": "::1%en0"},
+	"an empty address":                          {"X-Forwarded-For": "127.0.0.1,"},
 	"an address it hides":                       {"X-Forwarded-For": "unknown"},
 	"only the name":                             {"X-Forwarded-Host": "abc.example-tunnel.dev"},
+	"a name after a local address":              {"X-Forwarded-Host": "[::1].evil.example"},
+	"a name that is none":                       {"X-Forwarded-Host": "localhost:80@evil.example"},
+	"Forwarded with the name":                   {"Forwarded": "for=127.0.0.1;host=abc.example-tunnel.dev;proto=https"},
+	"Forwarded with only the name":              {"Forwarded": `Host="abc.example-tunnel.dev:443"`},
+	"Forwarded with the name in a second hop":   {"Forwarded": `for=127.0.0.1;host=localhost, host="evil.example"`},
+	"Forwarded with text after the name":        {"Forwarded": `host="localhost".evil.example`},
 	"another spelling":                          {"X_Forwarded_For": "203.0.113.9"},
 	"a third spelling":                          {"X.Forwarded.For": "203.0.113.9"},
 	"both, the visitor's own one local":         {"X_Forwarded_For": "127.0.0.1", "X-Forwarded-For": "203.0.113.9"},
@@ -51,15 +70,18 @@ var tunnelVisitors = map[string]map[string]string{
 }
 
 var localVisitors = map[string]map[string]string{
-	"localhost":     {"Host": "localhost:8080", "Origin": "http://localhost:8080", "Sec-Fetch-Site": "same-origin"},
-	"127.0.0.1":     {"Host": "127.0.0.1:8080"},
-	"[::1]":         {"Host": "[::1]:8080"},
-	"app.localhost": {"Host": "app.localhost"},
-	"a local proxy": {"X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": "localhost:8080", "X-Forwarded-Proto": "http"},
-	"another name":  {"Host": "127.0.0.1:8080", "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": "localhost:8080"},
-	"two proxies":   {"X-Forwarded-For": "127.0.0.1, ::1", "X-Forwarded-Host": `"app.localhost", localhost:8080`},
-	"an empty name": {"X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": ""},
-	"another":       {"Forwarded": `for="[::1]:4711";proto=http`, "X-Real-IP": "::ffff:127.0.0.1", "X-Client-IP": "[::1]"},
+	"localhost":                {"Host": "localhost:8080", "Origin": "http://localhost:8080", "Sec-Fetch-Site": "same-origin"},
+	"127.0.0.1":                {"Host": "127.0.0.1:8080"},
+	"[::1]":                    {"Host": "[::1]:8080"},
+	"app.localhost":            {"Host": "app.localhost"},
+	"a proxy behind another":   {"X-Original-Forwarded-For": "127.0.0.1", "X-Forwarded-For": "::1"},
+	"a local proxy":            {"X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": "localhost:8080", "X-Forwarded-Proto": "http"},
+	"another name":             {"Host": "127.0.0.1:8080", "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": "localhost:8080"},
+	"two proxies":              {"X-Forwarded-For": "127.0.0.1, ::1", "X-Forwarded-Host": `"app.localhost", localhost:8080`},
+	"an empty name":            {"X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": ""},
+	"Forwarded with the name":  {"Forwarded": `for=127.0.0.1;host="localhost:8080";by=127.0.0.1, for="[::1]"; host = [::1]:80`},
+	"spaces around an address": {"Forwarded": `proto=http; for = "127.0.0.1" ; by=x , For=[::1]`},
+	"another":                  {"Forwarded": `for="[::1]:4711";proto=http`, "X-Real-IP": "::ffff:127.0.0.1", "X-Client-IP": "[::1]"},
 }
 
 func sendAs(headers map[string]string) func(*http.Request) {
@@ -120,6 +142,7 @@ func TestWhoIsAtThisComputer(t *testing.T) {
 	for name, headers := range map[string]http.Header{
 		"another spelling": {"X_forwarded_for": {"198.51.100.1"}, "X-Forwarded-For": {"203.0.113.9"}, "X.forwarded.for": {"198.51.100.2"}},
 		"a line before":    {"X-Forwarded-For": {"198.51.100.1", "203.0.113.9"}},
+		"other headers":    {"X-Forwarded-For": {"203.0.113.9"}, "X-Real-Ip": {"198.51.100.1"}, "A-Forwarded-For": {"198.51.100.2"}},
 		"Forwarded before": {"Forwarded": {"for=198.51.100.1", "for=203.0.113.9"}},
 	} {
 		r := from("127.0.0.1:1", nil)
@@ -162,8 +185,10 @@ func TestStudioAndTheOpenConsoleStayAtThisComputer(t *testing.T) {
 	app.SetHot(true)
 	console := parityAdmin(t, AdminOptions{Auth: auth.NewManager(nil), AllowLoopbackDev: lyn.BoolPtr(true)}, app)
 	studio := func(headers map[string]string) (int, string) {
-		code, _, w := callStudio(t, s, "GET", "overview", "", sendAs(headers))
-		return code, w.Body.String()
+		r := apiReq("/_lyn/studio/api/overview")
+		sendAs(headers)(r)
+		w := serve(s, r)
+		return w.Code, w.Body.String()
 	}
 	admin := func(headers map[string]string) (int, string) {
 		r := mkAdminReq(http.MethodGet, "/_lyn/admin/api/schema", nil, true)
@@ -280,8 +305,18 @@ func TestQuickSignInSessionsStayHere(t *testing.T) {
 	}
 }
 
-// rawRequest sends header lines as they are and returns the status line's code.
-func rawRequest(t *testing.T, addr string, lines ...string) int {
+// devToolRequests are one of each kind: a page, a read, what only the developer may do.
+var devToolRequests = map[string]string{
+	"Studio's page":   "GET /_lyn/studio/ HTTP/1.1",
+	"Studio":          "GET /_lyn/studio/api/overview HTTP/1.1\r\nX-Lyn-Studio: 1",
+	"a frame":         "GET /_lyn/studio/api/ui/remote/demo?file=a.lyng&demo=b.lyng HTTP/1.1",
+	"the login page":  "GET /_lyn/admin/login HTTP/1.1",
+	"the console":     "GET /_lyn/admin/api/schema HTTP/1.1\r\nX-Lyn-Admin: 1",
+	"a quick sign-in": "POST /_lyn/admin/api/dev-login HTTP/1.1\r\nX-Lyn-Admin: 1\r\nContent-Type: application/json\r\nContent-Length: 10",
+}
+
+// rawAnswer sends a request's lines as they are and returns the answer's status and body.
+func rawAnswer(t *testing.T, addr, start string, lines ...string) (int, string) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
@@ -289,18 +324,24 @@ func rawRequest(t *testing.T, addr string, lines ...string) int {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	head := []string{"GET /_lyn/studio/api/overview HTTP/1.1", "X-Lyn-Studio: 1"}
-	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "Host:") }) {
-		head = append(head, "Host: localhost:8080")
+	body := ""
+	if strings.HasPrefix(start, "POST") {
+		body = `{"id":"1"}`
 	}
-	_, _ = io.WriteString(conn, strings.Join(append(head, lines...), "\r\n")+"\r\n\r\n")
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "Connection:") }) {
+		lines = append(slices.Clone(lines), "Connection: close")
+	}
+	_, _ = io.WriteString(conn, start+"\r\n"+strings.Join(lines, "\r\n")+"\r\n\r\n"+body)
 	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
-		return 0
+		t.Fatalf("%s %q: no answer: %v", start, lines, err)
 	}
 	defer res.Body.Close()
-	return res.StatusCode
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
 }
+
+var reInlineMap = regexp.MustCompile(`sourceMappingURL=data:application/json;charset=utf-8;base64,([A-Za-z0-9+/=]+)`)
 
 // Through the real `lyn serve`, open to the network, with what a client can write on the wire.
 func TestLynServeTellsTheAppWhoVisits(t *testing.T) {
@@ -309,18 +350,43 @@ func TestLynServeTellsTheAppWhoVisits(t *testing.T) {
 
 import (
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/dev"
 )
 
 func main() {
+	auth.Default.Provider = auth.NewMemoryUserProvider(&auth.User{ID: "1", Name: "Ada", Role: "admin"})
 	app := lyn.FromConfig("lyn.json")
-	dev.NewStudio(".", app)
+	dev.NewStudio(".", app) // and the Admin Console, which nothing protects
 	app.MustRun()
 }
 `
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainGo), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	page := func(version string) {
+		src := `package pages
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+const secret = "only-on-the-server"
+
+func Save(n int) int { return n + len(secret) }
+
+func Index() lyn.Node {
+	n := lyn.State(0)
+	return (<button onClick={() => n = Save(n)}>` + version + ` {n}</button>)
+}
+`
+		if err := os.WriteFile(filepath.Join(dir, "ui", "pages", "index.lyng"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page("V1")
+	for _, k := range []string{"LYN_ADMIN_PASSWORD", "LYN_ADMIN_PASSWORD_HASH", EnvAdminHosts, EnvStudioHosts} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("APP_ENV", "development")
 	ln, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
@@ -339,43 +405,97 @@ func main() {
 	if !waitHTTP(t, "http://"+local+"/_lyn/studio/api/overview", map[string]string{"X-Lyn-Studio": "1"}, func(c int, _ string) bool { return c == 200 }, 60*time.Second) {
 		t.Fatal("the developer can't reach Studio")
 	}
-	for name, headers := range tunnelVisitors {
-		var lines, names []string
-		for _, h := range slices.Sorted(maps.Keys(headers)) {
-			lines = append(lines, h+": "+headers[h])
-			if h != "Host" {
-				names = append(names, h)
+	tools := map[string]string{ // the app answers these two, `lyn serve` itself the third
+		"Studio":          devToolRequests["Studio"],
+		"a quick sign-in": devToolRequests["a quick sign-in"],
+		"hot reload":      "GET /_lyn/hmr HTTP/1.1",
+	}
+	const localhost = "Host: localhost:8080"
+	for tool, start := range tools {
+		for name, headers := range tunnelVisitors {
+			var lines, names []string
+			for _, h := range slices.Sorted(maps.Keys(headers)) {
+				lines = append(lines, h+": "+headers[h])
+				if h != "Host" {
+					names = append(names, h)
+				}
+			}
+			if headers["Host"] == "" {
+				lines = append(lines, localhost)
+			}
+			if code, _ := rawAnswer(t, local, start, lines...); code != 403 {
+				t.Errorf("%s, %s: %d", tool, name, code)
+			}
+			// A visitor may ask in Connection that the tunnel's headers be dropped on the way to the app
+			if code, _ := rawAnswer(t, local, start, append(lines, "Connection: close, "+strings.Join(names, ", "))...); code != 403 {
+				t.Errorf("%s, %s, named in Connection: %d", tool, name, code)
 			}
 		}
-		if code := rawRequest(t, local, append(lines, "Connection: close")...); code != 403 {
-			t.Errorf("%s: %d", name, code)
+		// The same header twice, in either order
+		for _, pair := range [][2]string{{"X-Forwarded-For: 127.0.0.1", "X-Forwarded-For: 203.0.113.9"}, {"X-Real-IP: ::1", "X-Real-IP: 203.0.113.9"},
+			{"Sec-Fetch-Site: same-origin", "Sec-Fetch-Site: cross-site"}, {"Origin: http://localhost:8080", "Origin: https://abc.example-tunnel.dev"}} {
+			for _, lines := range [][]string{{localhost, pair[0], pair[1]}, {localhost, pair[1], pair[0]}} {
+				if code, _ := rawAnswer(t, local, start, lines...); code != 403 {
+					t.Errorf("%s with %q: %d", tool, lines, code)
+				}
+			}
 		}
-		// A visitor may ask in Connection that the tunnel's headers be dropped on the way to the app
-		if code := rawRequest(t, local, append(lines, "Connection: close, "+strings.Join(names, ", "))...); code != 403 {
-			t.Errorf("%s, named in Connection: %d", name, code)
+		if code, _ := rawAnswer(t, local, start, localhost, "X-Forwarded-For: 203.0.113.9", "Connection: close, X-Forwarded-For, X-Lyn-Dev-Client, X-Lyn-Dev-Secret", "X-Lyn-Dev-Client: 127.0.0.1"); code != 403 {
+			t.Errorf("%s with the proxy's own headers named in Connection: %d", tool, code)
 		}
-	}
-	// The same header twice, in either order
-	for _, pair := range [][2]string{{"X-Forwarded-For: 127.0.0.1", "X-Forwarded-For: 203.0.113.9"}, {"X-Real-IP: ::1", "X-Real-IP: 203.0.113.9"},
-		{"Sec-Fetch-Site: same-origin", "Sec-Fetch-Site: cross-site"}, {"Origin: http://localhost:8080", "Origin: https://abc.example-tunnel.dev"}} {
-		for _, lines := range [][]string{{pair[0], pair[1], "Connection: close"}, {pair[1], pair[0], "Connection: close"}} {
-			if code := rawRequest(t, local, lines...); code != 403 {
-				t.Errorf("%q: %d", lines, code)
+		for name, headers := range localVisitors {
+			var lines []string
+			if headers["Host"] == "" {
+				lines = append(lines, localhost)
+			}
+			for h, v := range headers {
+				lines = append(lines, h+": "+v)
+			}
+			if code, body := rawAnswer(t, local, start, lines...); code != 200 {
+				t.Errorf("%s, %s: %d %.200s", tool, name, code, body)
 			}
 		}
 	}
-	if code := rawRequest(t, local, "X-Forwarded-For: 203.0.113.9", "Connection: close, X-Forwarded-For, X-Lyn-Dev-Client, X-Lyn-Dev-Secret", "X-Lyn-Dev-Client: 127.0.0.1"); code != 403 {
-		t.Errorf("the proxy's own headers named in Connection: %d", code)
-	}
-	for name, headers := range localVisitors {
-		var lines []string
-		for h, v := range headers {
-			lines = append(lines, h+": "+strings.ReplaceAll(v, ":8080", fmt.Sprintf(":%d", port)))
+
+	// Pages: everyone may see them, only the developer gets the source maps with the .lyng files
+	checkSource := func(who string, want bool, addr, path string, lines ...string) {
+		t.Helper()
+		_, body := rawAnswer(t, addr, "GET "+path+" HTTP/1.1", lines...)
+		for _, m := range reInlineMap.FindAllStringSubmatch(body, -1) {
+			b, _ := base64.StdEncoding.DecodeString(m[1])
+			body += string(b)
 		}
-		if code := rawRequest(t, local, append(lines, "Connection: close")...); code != 200 {
-			t.Errorf("%s: %d", name, code)
+		if got := strings.Contains(body, "only-on-the-server") || strings.Contains(body, ".lyng"); got != want {
+			t.Errorf("%s, %s: the source is there: %v, want %v: %.3000s", who, path, got, want, body)
+		}
+		if path == "/" && (!strings.Contains(body, "data-pe-comp=") || !strings.Contains(body, "pages.Save")) {
+			t.Errorf("%s: the page doesn't work: %.3000s", who, body)
 		}
 	}
+	elsewhere := func() {
+		t.Helper()
+		for name, lines := range map[string][]string{
+			"a tunnel's visitor":    {localhost, "CF-Connecting-IP: 203.0.113.9"},
+			"one who hides it":      {localhost, "X-Forwarded-For: 203.0.113.9", "Connection: close, X-Forwarded-For, X-Lyn-Dev-Client, X-Lyn-Dev-Secret"},
+			"one at the own name":   {"Host: abc.example-tunnel.dev", "X-Forwarded-For: 203.0.113.9"},
+			"one who follows links": {localhost, "Forwarded: for=203.0.113.9", "X-Lyn-Navigate: 1"},
+		} {
+			checkSource(name, false, local, "/", lines...)
+			for _, path := range []string{"/missing", "/index.lyng", "/ui/pages/index.lyng", "/.lyn-cache/overlay.json", "/main.go", "/_lyn/lyn.js", "/_lyn/map/pages.Index",
+				"/_lyn/src/ui/pages/index.lyng", "/_lyn/studio/api/graph", "/_lyn/studio/api/routes", "/_lyn/hmr", "/_lyn/live", "/_lyn/rpc"} {
+				checkSource(name, false, local, path, lines...)
+			}
+		}
+	}
+	elsewhere()
+	checkSource("the developer", true, local, "/", localhost)
+	page("V2")
+	if !waitHTTP(t, "http://"+local+"/", nil, func(_ int, b string) bool { return strings.Contains(b, "V2") }, 60*time.Second) {
+		t.Fatal("the edit isn't served")
+	}
+	checkSource("the developer, after an edit", true, local, "/", localhost)
+	elsewhere()
+	checkSource("the developer, after others", true, local, "/", localhost)
 
 	// From the network, whatever the headers claim
 	addrs, _ := net.InterfaceAddrs()
@@ -390,13 +510,16 @@ func main() {
 		} else {
 			c.Close()
 		}
-		for _, lines := range [][]string{
-			{"X-A: b"}, {"X-Forwarded-For: 127.0.0.1"}, {"X_Forwarded_For: 127.0.0.1"}, {"X-Lyn-Dev-Client: 127.0.0.1"},
-			{"X-Lyn-Dev-Client: 127.0.0.1", "Connection: close, X-Lyn-Dev-Client, X-Forwarded-For"},
-			{"Host: " + lan},
-		} {
-			if code := rawRequest(t, lan, lines...); code != 403 {
-				t.Errorf("from the network with %q: %d", lines, code)
+		for tool, start := range tools {
+			for _, lines := range [][]string{
+				{localhost}, {localhost, "X-Forwarded-For: 127.0.0.1"}, {localhost, "X_Forwarded_For: 127.0.0.1"}, {localhost, "X-Lyn-Dev-Client: 127.0.0.1"},
+				{localhost, "X-Lyn-Dev-Client: 127.0.0.1", "Connection: close, X-Lyn-Dev-Client, X-Forwarded-For"},
+				{"Host: " + lan},
+			} {
+				checkSource("the network", false, lan, "/", lines...)
+				if code, _ := rawAnswer(t, lan, start, lines...); code != 403 {
+					t.Errorf("%s from the network with %q: %d", tool, lines, code)
+				}
 			}
 		}
 		break
@@ -413,13 +536,14 @@ func TestLynServePassesTheRequestAsItCame(t *testing.T) {
 	r := httptest.NewRequest("GET", "http://shop.localhost/a%2Fb?x=1;y=2&z=%zz", nil)
 	r.RemoteAddr = "127.0.0.1:5000"
 	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Header.Set("Forwarded", "for=127.0.0.1")
 	r.Header.Add("X-Forwarded-For", "127.0.0.1")
 	r.Header.Add("X-Forwarded-For", "127.0.0.2")
 	proxy.ServeHTTP(httptest.NewRecorder(), r)
 	if got == nil || got.Host != "shop.localhost" || got.RequestURI != "/a%2Fb?x=1;y=2&z=%zz" {
 		t.Fatalf("%+v", got)
 	}
-	if got.Header.Get("X-Forwarded-Proto") != "https" || got.Header.Get("X-Forwarded-For") != "127.0.0.1, 127.0.0.2, 127.0.0.1" || len(got.Header.Values("X-Forwarded-For")) != 1 {
+	if got.Header.Get("X-Forwarded-Proto") != "https" || got.Header.Get("Forwarded") != "for=127.0.0.1" || got.Header.Get("X-Forwarded-For") != "127.0.0.1, 127.0.0.2, 127.0.0.1" || len(got.Header.Values("X-Forwarded-For")) != 1 {
 		t.Errorf("%v", got.Header)
 	}
 	if client := got.Header.Get(HeaderDevClient); client != "127.0.0.1" {
@@ -500,44 +624,12 @@ func devTools(t *testing.T) (http.Handler, string) {
 	return mux, srv.Listener.Addr().String()
 }
 
-// devToolRequests are one of each kind: a page, a read, what only the developer may do.
-var devToolRequests = map[string]string{
-	"Studio's page":   "GET /_lyn/studio/ HTTP/1.1",
-	"Studio":          "GET /_lyn/studio/api/overview HTTP/1.1\r\nX-Lyn-Studio: 1",
-	"a frame":         "GET /_lyn/studio/api/ui/remote/demo?file=a.lyng&demo=b.lyng HTTP/1.1",
-	"the login page":  "GET /_lyn/admin/login HTTP/1.1",
-	"the console":     "GET /_lyn/admin/api/schema HTTP/1.1\r\nX-Lyn-Admin: 1",
-	"a quick sign-in": "POST /_lyn/admin/api/dev-login HTTP/1.1\r\nX-Lyn-Admin: 1\r\nContent-Type: application/json\r\nContent-Length: 10",
-}
-
-func rawAnswer(t *testing.T, addr, start string, lines ...string) (int, string) {
-	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	body := ""
-	if strings.HasPrefix(start, "POST") {
-		body = `{"id":"1"}`
-	}
-	_, _ = io.WriteString(conn, start+"\r\n"+strings.Join(append(lines, "Connection: close"), "\r\n")+"\r\n\r\n"+body)
-	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		t.Fatalf("%s %q: no answer: %v", start, lines, err)
-	}
-	defer res.Body.Close()
-	b, _ := io.ReadAll(res.Body)
-	return res.StatusCode, string(b)
-}
-
 // Which names and origins may be asked, and from where a browser says it comes.
 func TestNamesOriginsAndSites(t *testing.T) {
 	t.Setenv(EnvStudioHosts, " , MyApp.test. ,other.test")
 	for host, want := range map[string]bool{"localhost": true, "LOCALHOST.:8080": true, "[::1]:80": true, "::1": true, "a.b.localhost": true, "myapp.test:8080": true,
 		"MYAPP.TEST.": true, "extra.test": true, "other.test": true, "": false, ":8080": false, ".": false, "evil.test": false, "myapp.test.evil.test": false,
-		"notlocalhost": false, "localhost.evil.test": false, "192.168.1.20": false, "0.0.0.0": false} {
+		"notlocalhost": false, "127.evil.example": false, "127.0.0.1.evil.example": false, "127.1": false, "0177.0.0.1": false, "0x7f.0.0.1": false, "2130706433": false, "[::1%lo0]:80": false, "[::1].evil.example": false, "[::1].evil.example:80": false, "localhost:80@evil.example": false, "localhost:80:evil.example": false, "localhost@evil.example": false, "[::1": false, "localhost/evil.example": false, "localhost.evil.test": false, "192.168.1.20": false, "0.0.0.0": false} {
 		if got := hostAllowed(host, []string{"Extra.test"}); got != want {
 			t.Errorf("Host %q: %v", host, got)
 		}
@@ -595,8 +687,7 @@ func TestEveryHeaderOfANameCounts(t *testing.T) {
 			{"Origin: http://localhost:8080", "Origin: https://abc.example-tunnel.dev"},
 			{"Origin: http://localhost:8080", "Origin: null"},
 		} {
-			page := strings.HasSuffix(name, "page")
-			if strings.HasPrefix(pair[0], "Origin") && page || strings.HasPrefix(pair[0], "Sec-") && name == "the login page" {
+			if strings.HasPrefix(pair[0], "Origin") && strings.HasSuffix(name, "page") || strings.HasPrefix(pair[0], "Sec-") && name == "the login page" {
 				continue // a page that shows nothing of its own may be linked to
 			}
 			for _, lines := range [][]string{{pair[0], pair[1]}, {pair[1], pair[0]}} {
@@ -607,6 +698,38 @@ func TestEveryHeaderOfANameCounts(t *testing.T) {
 				if code, body := rawAnswer(t, addr, start, ask...); code != 403 && !(code == 400 && strings.HasPrefix(pair[0], "Host")) {
 					t.Errorf("%s with %q: %d %.200s", name, lines, code, body)
 				}
+			}
+		}
+	}
+}
+
+// auth.SetTrustedProxies is about whose limits a visitor counts for. It lets nobody say that they are the developer:
+// that starts from the address that connected.
+func TestTrustedProxiesDontMakeAVisitorLocal(t *testing.T) {
+	handler, _ := devTools(t)
+	if err := auth.SetTrustedProxies("192.168.0.0/16", "127.0.0.0/8", "::1"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = auth.SetTrustedProxies() })
+	for peer, forwarded := range map[string]string{"192.168.1.20:5000": "127.0.0.1", "[2001:db8::7]:5000": "::1", "127.0.0.1:5000": "203.0.113.9, 127.0.0.1", "[::1]:5000": "192.168.1.20"} {
+		for name, start := range devToolRequests {
+			words := strings.Fields(start)
+			r := httptest.NewRequest(words[0], words[1], strings.NewReader(`{"id":"1"}`))
+			r.RemoteAddr, r.Host = peer, "localhost:8080"
+			r.Header.Set("X-Lyn-Studio", "1")
+			r.Header.Set(AdminHeader, "1")
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+			r.Header.Set("X-Forwarded-For", forwarded)
+			if peer == "192.168.1.20:5000" && auth.ClientIP(r) != "127.0.0.1" {
+				t.Fatalf("the trusted proxy isn't trusted: %s", auth.ClientIP(r))
+			}
+			if isLocalClient(r) || IsLocalDevRequest(r) {
+				t.Errorf("%s with X-Forwarded-For: %s is local", peer, forwarded)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != 403 {
+				t.Errorf("%s from %s with X-Forwarded-For: %s: %d %.200s", name, peer, forwarded, w.Code, w.Body.String())
 			}
 		}
 	}
@@ -651,38 +774,6 @@ func TestHeadersThatAreNotText(t *testing.T) {
 				if w.Code != 403 || !json.Valid(w.Body.Bytes()) && name != "a frame" {
 					t.Errorf("%s with %s %q, not over net/http: %d %.200s", name, header, bad, w.Code, w.Body.String())
 				}
-			}
-		}
-	}
-}
-
-// auth.SetTrustedProxies is about whose limits a visitor counts for. It lets nobody say that they are the developer:
-// that starts from the address that connected.
-func TestTrustedProxiesDontMakeAVisitorLocal(t *testing.T) {
-	handler, _ := devTools(t)
-	if err := auth.SetTrustedProxies("192.168.0.0/16", "127.0.0.0/8", "::1"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = auth.SetTrustedProxies() })
-	for peer, forwarded := range map[string]string{"192.168.1.20:5000": "127.0.0.1", "[2001:db8::7]:5000": "::1", "127.0.0.1:5000": "203.0.113.9, 127.0.0.1", "[::1]:5000": "192.168.1.20"} {
-		for name, start := range devToolRequests {
-			words := strings.Fields(start)
-			r := httptest.NewRequest(words[0], words[1], strings.NewReader(`{"id":"1"}`))
-			r.RemoteAddr, r.Host = peer, "localhost:8080"
-			r.Header.Set("X-Lyn-Studio", "1")
-			r.Header.Set(AdminHeader, "1")
-			r.Header.Set("Sec-Fetch-Site", "same-origin")
-			r.Header.Set("X-Forwarded-For", forwarded)
-			if peer == "192.168.1.20:5000" && auth.ClientIP(r) != "127.0.0.1" {
-				t.Fatalf("the trusted proxy isn't trusted: %s", auth.ClientIP(r))
-			}
-			if isLocalClient(r) || IsLocalDevRequest(r) {
-				t.Errorf("%s with X-Forwarded-For: %s is local", peer, forwarded)
-			}
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r)
-			if w.Code != 403 {
-				t.Errorf("%s from %s with X-Forwarded-For: %s: %d %.200s", name, peer, forwarded, w.Code, w.Body.String())
 			}
 		}
 	}

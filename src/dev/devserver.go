@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/localvisitor"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/service"
@@ -440,7 +441,7 @@ func newDevProxy(target *url.URL, secret string) *httputil.ReverseProxy {
 		// visitor named in Connection: those are dropped on the way to the next server, and would take the tunnel's
 		// X-Forwarded-For with them.
 		for name, values := range pr.In.Header {
-			if reForwarding.MatchString(headerName(name)) {
+			if localvisitor.TellsVisitor(name) {
 				pr.Out.Header[name] = slices.Clone(values)
 			}
 		}

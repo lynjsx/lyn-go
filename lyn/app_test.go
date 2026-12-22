@@ -279,7 +279,9 @@ func TestAppMiddlewareAndDispatchRoutes(t *testing.T) {
 		{"/_lyn/studio/requests", "studio:/_lyn/studio/requests", false},
 	} {
 		rec = httptest.NewRecorder()
-		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		r.RemoteAddr, r.Host = "127.0.0.1:5000", "localhost" // hot reload is for the developer
+		app.ServeHTTP(rec, r)
 		if rec.Code != http.StatusOK || rec.Body.String() != tc.wantBody {
 			t.Errorf("%s: got %d %q, want 200 %q", tc.path, rec.Code, rec.Body.String(), tc.wantBody)
 		}
