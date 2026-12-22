@@ -244,3 +244,35 @@ func TestAdminAccountColumnsAndLargeIDs(t *testing.T) {
 		t.Errorf("dev-login with the number 1000000 = %d %v", w.Code, m)
 	}
 }
+
+// The sign-in page's data is JavaScript whatever an account is called: bytes that aren't UTF-8 (a latin1 table), the
+// end of a script, the page's own placeholders.
+func TestSignInPageSurvivesEveryAccountName(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv(EnvDevProxySecret, "")
+	names := []string{"Ren\xe9 \xff\xfe", "</script><script>alert(1)</script>", `"; alert(1); "`, "__ADMIN_TITLE__ __BASE_JSON__", "a\x00b\nc\u2028d", "日本語 😀", ""}
+	for i, name := range names {
+		a := quickLoginAdmin(t, AdminOptions{Title: "Shop"})
+		a.Auth.Provider = auth.NewMemoryUserProvider(&auth.User{ID: "1", Name: name, Email: name + "@example.com", Role: "admin"})
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, mkAdminReq(http.MethodGet, "/_lyn/admin/login", nil, false))
+		_, rest, ok := strings.Cut(w.Body.String(), "const LOGIN = ")
+		line, _, _ := strings.Cut(rest, ";\n")
+		var data struct {
+			DevAccounts []struct{ Name, Email *string } `json:"devAccounts"`
+		}
+		if err := json.Unmarshal([]byte(line), &data); !ok || err != nil || len(data.DevAccounts) != 1 {
+			t.Fatalf("name %d: %v %q", i, err, line)
+		}
+		want := strings.ToValidUTF8(name, "\uFFFD\uFFFD")
+		if i == 0 {
+			want = "Ren\uFFFD \uFFFD\uFFFD"
+		}
+		if got := data.DevAccounts[0].Name; (got == nil) != (want == "") || (got != nil && *got != want) {
+			t.Errorf("name %d reads %q, want %q", i, *got, want)
+		}
+		if strings.ContainsAny(line, "<>&'\u2028") {
+			t.Errorf("name %d is not escaped: %s", i, line)
+		}
+	}
+}
