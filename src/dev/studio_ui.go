@@ -137,9 +137,9 @@ func (s *Studio) apiUiRemoteInstall(r *http.Request) (any, error) {
 	}
 	repo, branch := defaultCoords(req.Repo, req.Branch)
 	// Install the commit the user looked at, not whatever the branch points to by now
-	commit, _ := req.Commit.(string)
-	if !reCommit.MatchString(commit) {
-		commit = ""
+	commit, isText := req.Commit.(string)
+	if (req.Commit != nil && !isText) || (commit != "" && !reCommit.MatchString(commit)) {
+		return nil, errStatus(http.StatusUnprocessableEntity, `"commit" must be a full commit id (40 or 64 hexadecimal digits)`)
 	}
 	dir, pkg := s.componentsTarget()
 	inst, err := ui.InstallRemotePinned(r.Context(), file, dir, repo, branch, commit, req.Force)

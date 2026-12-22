@@ -675,8 +675,12 @@ func (s *Studio) apiServices() map[string]any {
 		if replicas == 0 {
 			replicas = len(urls)
 		}
+		shown := make([]string, len(urls)) // (never null), without the password a URL may carry
+		for i, u := range urls {
+			shown[i] = config.MaskCredentials(u)
+		}
 		services = append(services, map[string]any{
-			"name": sv.Name, "url": sv.URL, "urls": urls, "replicas": replicas, "prefixes": prefixes,
+			"name": sv.Name, "url": config.MaskCredentials(sv.URL), "urls": shown, "replicas": replicas, "prefixes": prefixes,
 			"timeoutSeconds": timeout.Seconds(), "retries": sv.Retries, "signed": sv.Signed,
 		})
 	}
@@ -1308,12 +1312,6 @@ func (s *Studio) apiQueueWork(r *http.Request) (any, error) {
 			if ok, _ := queue.Default.ProcessNext(ctx, q); ok {
 				processed++
 				ran = true
-			} else if q == "default" {
-				// jobs dispatched without OnQueue have an empty queue name
-				if ok, _ := queue.Default.ProcessNext(ctx, ""); ok {
-					processed++
-					ran = true
-				}
 			}
 		}
 		if !ran {

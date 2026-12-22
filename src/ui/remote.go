@@ -83,7 +83,7 @@ type RemotePreview struct {
 
 // RemoteInstall says what InstallRemotePinned wrote.
 type RemoteInstall struct {
-	Path         string `json:"path"`
+	Path         string `json:"-"` // as on this machine: the lock file has it relative to the project, as its key
 	Repo         string `json:"repo"`
 	Branch       string `json:"branch"`
 	Commit       string `json:"commit"`
@@ -159,6 +159,9 @@ func fetchGitHub(ctx context.Context, u string) (int, []byte, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	status, body := 503, []byte(nil)
 	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			time.Sleep(time.Duration(150*(attempt-1)) * time.Millisecond)
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return 0, nil, err
@@ -167,10 +170,9 @@ func fetchGitHub(ctx context.Context, u string) (int, []byte, error) {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		resp, err := client.Do(req)
 		if err != nil {
-			if attempt == 3 {
+			if attempt == 3 || ctx.Err() != nil {
 				return 0, nil, fmt.Errorf("ui: failed to fetch %s: %w", u, err)
 			}
-			time.Sleep(time.Duration(150*attempt) * time.Millisecond)
 			continue
 		}
 		body, err = io.ReadAll(io.LimitReader(resp.Body, remoteMaxBytes+1))
@@ -185,7 +187,6 @@ func fetchGitHub(ctx context.Context, u string) (int, []byte, error) {
 		if status < 502 || status > 504 {
 			return status, body, nil
 		}
-		time.Sleep(time.Duration(150*attempt) * time.Millisecond)
 	}
 	return status, body, nil
 }

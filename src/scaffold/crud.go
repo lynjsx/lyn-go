@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
@@ -350,7 +351,8 @@ func ModelName(table string) string {
 	}
 	var b strings.Builder
 	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '-' || r == ' ' }) {
-		b.WriteString(strings.ToUpper(part[:1]) + part[1:])
+		_, n := utf8.DecodeRuneInString(part)
+		b.WriteString(strings.ToUpper(part[:n]) + part[n:])
 	}
 	return b.String()
 }
