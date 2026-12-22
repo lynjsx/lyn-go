@@ -553,7 +553,7 @@ A component's `id` is its package's import path and its name. `renders` has `{co
 **Studio does not open from another machine.**
 - Symptom: you open `http://192.168.1.20:8080/_lyn/studio` from a phone or a colleague's laptop and it is refused; error pages show only a generic message.
 - Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL.
-- Fix: use Studio on the machine that runs `lyn serve`. See the [access rules](#studio-access-rules).
+- Fix: use Studio on the machine that runs `lyn serve`, or bring the port to yours with `ssh -L 8080:127.0.0.1:8080 <machine>`. When the answer names a header (`X-Forwarded-For: ...`), the request came through a proxy or tunnel: open Studio at `localhost`, on the port `lyn serve` shows. See the [access rules](#studio-access-rules).
 
 **A request in the profiler has no SQL queries.**
 - Symptom: the page reads the database, but its request shows `No SQL queries executed.`
@@ -700,8 +700,26 @@ Every Studio request must pass, in order:
 
 1. **Host allow-list** (DNS-rebinding defence): `localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]` (any port), plus `studio.AllowedHosts` / `LYN_STUDIO_HOSTS` (comma-separated).
 2. **Origin**: if present it must equal the request's own host (`null` is refused).
-3. **Loopback client**: `RemoteAddr` must be loopback. Behind `lyn serve` the dev proxy strips client-supplied `X-Lyn-Dev-Client` / `X-Lyn-Dev-Secret`, sets the real client IP and authenticates it with a per-process secret passed to the app as `LYN_DEV_PROXY_SECRET`. Any non-loopback hop in `X-Forwarded-For` / `X-Real-IP` / `Forwarded` / `CF-Connecting-IP` and the like (any same-host proxy) also denies access. `studio.Guard` can replace this check only (explicit opt-out); rules 1, 2 and 4 still apply.
+3. **Loopback client**: `RemoteAddr` must be loopback. Behind `lyn serve` the dev proxy strips client-supplied `X-Lyn-Dev-Client` / `X-Lyn-Dev-Secret`, sets the real client IP and authenticates it with a per-process secret passed to the app as `LYN_DEV_PROXY_SECRET`. Any hop in `X-Forwarded-For` / `X-Real-IP` / `Forwarded` / `CF-Connecting-IP` and the like that isn't exactly a loopback address also denies access, and so does an `X-Forwarded-Host` that names another host than the one asked for: see [Tunnels and proxies](#tunnels-and-proxies). `studio.Guard` can replace this check only (explicit opt-out); rules 1, 2 and 4 still apply.
 4. **API calls** (`/_lyn/studio/api/*`, GETs included) need `X-Lyn-Studio: 1`, and `Sec-Fetch-Site`, when sent, must be `same-origin` or `none`. Actions that change something answer only `POST` (`405` with `Allow: POST` otherwise). The one page Studio shows in its own iframe (`ui/remote/demo`) instead needs `Sec-Fetch-Site: same-origin` (also refused when the header is missing).
+
+##### Tunnels and proxies
+
+ngrok, cloudflared and reverse proxies on your computer connect to the dev server from `127.0.0.1` for visitors anywhere. Most say who they connect for in a header, and Studio answers `403` unless that is this computer too, even at a name in `LYN_STUDIO_HOSTS`. `lyn serve` passes those headers on to your app.
+
+**What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you. Never put these in front of a development server that others can reach:
+
+- Raw TCP forwards: `ssh -R`, `ngrok tcp`, a port forwarded in a router.
+- A proxy that isn't set to pass the address on. nginx's plain `proxy_pass` is one.
+
+A proxy on your own computer needs these lines, with the name you browse to in `LYN_STUDIO_HOSTS` (Apache passes the address on by itself; add `ProxyPreserveHost On`):
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+To use Studio on a remote machine, bring its port to your own computer (`ssh -L 8080:127.0.0.1:8080 ...`) and open `http://localhost:8080/_lyn/studio`.
 
 Studio responses never carry `Access-Control-*` headers, even if app-wide CORS middleware set them. `lyn serve --host <non-loopback>` logs a warning; remote clients still cannot reach Studio or see compile-error details (they get a generic `503`).
 

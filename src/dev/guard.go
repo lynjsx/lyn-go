@@ -125,7 +125,7 @@ var reForwarding = regexp.MustCompile(`^(?:forwarded.*|via|x-forwarded.*|x-origi
 // HeaderDevClient) doesn't count, what the request already had does.
 func forwardingHeader(r *http.Request) string {
 	for name, values := range r.Header {
-		key := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+		key := headerName(name)
 		if !reForwarding.MatchString(key) {
 			continue
 		}
@@ -144,42 +144,15 @@ func fromDevProxy(r *http.Request) bool {
 		subtle.ConstantTimeCompare([]byte(secret), []byte(r.Header.Get(HeaderDevSecret))) == 1
 }
 
-// isLocalClient reports whether the real client is on this machine. Forwarding headers
-// added by any same-host reverse proxy are only ever used to deny: a non-loopback (or
-// unparseable) hop in X-Forwarded-For / X-Real-IP / Forwarded means the client is remote.
+// isLocalClient reports whether the visitor is at this computer: the connection comes from it, and no header says that
+// it was made for someone elsewhere (see visitor.go).
 func isLocalClient(r *http.Request) bool {
 	ip := devClientIP(r)
 	if ip == nil || !ip.IsLoopback() {
 		return false
 	}
-	var hops []string
-	for _, v := range r.Header.Values("X-Forwarded-For") {
-		hops = append(hops, strings.Split(v, ",")...)
-	}
-	for _, name := range []string{"X-Real-Ip", "Cf-Connecting-Ip", "True-Client-Ip", "Fly-Client-Ip", "X-Client-Ip"} {
-		hops = append(hops, r.Header.Values(name)...)
-	}
-	for _, v := range r.Header.Values("Forwarded") {
-		for _, elem := range strings.Split(v, ",") {
-			for _, pair := range strings.Split(elem, ";") {
-				k, val, ok := strings.Cut(strings.TrimSpace(pair), "=")
-				if ok && strings.EqualFold(k, "for") {
-					hops = append(hops, val)
-				}
-			}
-		}
-	}
-	for _, h := range hops {
-		h = strings.Trim(strings.TrimSpace(h), `"`)
-		if host, _, err := net.SplitHostPort(h); err == nil {
-			h = host
-		}
-		hip := net.ParseIP(strings.Trim(h, "[]"))
-		if hip == nil || !hip.IsLoopback() {
-			return false
-		}
-	}
-	return true
+	header, _ := remoteHeader(r)
+	return header == ""
 }
 
 // IsLocalDevRequest reports whether r may see developer-only output (Studio, detailed

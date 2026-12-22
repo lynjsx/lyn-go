@@ -272,7 +272,7 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !isLocalClient(r) {
 			writeAdminJSON(w, http.StatusForbidden, map[string]any{
 				"ok":    false,
-				"error": "Lyn Admin is restricted to localhost unless an Ability, Authenticate, or Guard is configured",
+				"error": "Lyn Admin is restricted to localhost unless an Ability, Authenticate, or Guard is configured" + notLocalReason(r),
 			})
 			return
 		}
@@ -472,6 +472,19 @@ func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	if !ok || s.User == nil || a.Auth.Revoked(s.User.ID, s.At) {
 		return nil, true
 	}
+	if s.Source != adminFromLogin {
+		switch s.Via {
+		case signedInByPassword:
+		case signedInQuickly:
+			// No password backs it, so it is good only where the quick sign-in itself is: at this computer, and
+			// while nothing else says who may come in
+			if !a.isLocalDevQuickLoginAllowed(r) {
+				return nil, true
+			}
+		default: // from before sessions said how they began; a visitor of a tunnel may have made it
+			return nil, true
+		}
+	}
 	u = a.currentAdminUser(r.Context(), s)
 	if u == nil || (s.Source != adminFromLogin && passwordMark(u) != s.PasswordMark) {
 		return nil, true
@@ -479,11 +492,18 @@ func (a *Admin) adminSessionUser(r *http.Request) (u *auth.User, ended bool) {
 	return u, false
 }
 
+// How an account of the provider or the users table signed in to the console.
+const (
+	signedInByPassword = "password"
+	signedInQuickly    = "quick"
+)
+
 // adminSession is what signing in to the console stores in the session.
 type adminSession struct {
 	User   *auth.User
 	At     time.Time
 	Source adminUserSource
+	Via    string // signedInByPassword or signedInQuickly
 	// PasswordMark is a digest of the account's password hash at sign-in, as currentAdminUser read it.
 	PasswordMark string
 }
@@ -649,7 +669,7 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 		if !isLocalClient(r) {
 			writeAdminJSON(w, http.StatusForbidden, map[string]any{
 				"ok":    false,
-				"error": "Lyn Admin is restricted to localhost in dev mode unless an Ability, Authenticate, or Guard is configured",
+				"error": "Lyn Admin is restricted to localhost in dev mode unless an Ability, Authenticate, or Guard is configured" + notLocalReason(r),
 			})
 			return true
 		}
@@ -822,7 +842,7 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.establishAdminSession(w, r, user, source)
+	a.establishAdminSession(w, r, user, source, signedInByPassword)
 	if a.accounts != nil {
 		// (the address's count stays: signing in to an account of your own must not buy more guesses at another)
 		a.accounts.signedIn(account, address)
@@ -874,7 +894,7 @@ func (a *Admin) apiDevLogin(w http.ResponseWriter, r *http.Request) {
 			source = adminFromProvider
 		}
 	}
-	a.establishAdminSession(w, r, picked, source)
+	a.establishAdminSession(w, r, picked, source, signedInQuickly)
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "user": normalizeUserMap(picked)})
 }
 
@@ -895,7 +915,7 @@ func (a *Admin) apiLogout(w http.ResponseWriter, r *http.Request) {
 	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u *auth.User, source adminUserSource) {
+func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u *auth.User, source adminUserSource, via string) {
 	if a.Auth == nil || a.Auth.Sessions == nil {
 		return
 	}
@@ -909,7 +929,7 @@ func (a *Admin) establishAdminSession(w http.ResponseWriter, r *http.Request, u 
 		req2.Header.Del("Cookie")
 		req2.AddCookie(&http.Cookie{Name: a.Auth.Sessions.CookieName, Value: sid})
 		if sess := a.Auth.Sessions.Lookup(req2); sess != nil {
-			s := adminSession{User: u, At: time.Now(), Source: source}
+			s := adminSession{User: u, At: time.Now(), Source: source, Via: via}
 			if cur := a.currentAdminUser(r.Context(), s); cur != nil {
 				s.PasswordMark = passwordMark(cur)
 			}

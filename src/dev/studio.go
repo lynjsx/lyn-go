@@ -215,7 +215,7 @@ func (s *Studio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if !isLocalClient(r) {
-		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Lyn Studio is restricted to localhost unless an explicit guard is configured"})
+		writeStudioJSON(w, http.StatusForbidden, map[string]any{"error": "Lyn Studio is restricted to localhost unless an explicit guard is configured" + notLocalReason(r)})
 		return
 	}
 
