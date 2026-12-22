@@ -1,8 +1,11 @@
 package config_test
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lynjsx/lyn-go/src/config"
@@ -285,6 +288,9 @@ func TestMaskMiddleAndPartlyMaskedEnv(t *testing.T) {
 		t.Fatalf("LoadedEnv = %q, %v", v, ok)
 	}
 	t.Setenv("LYN_PM_PROCESS_ONLY", "from-process")
+	if got := config.SecretValues(); !slices.Contains(got, secret) || !slices.IsSortedFunc(got, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }) {
+		t.Fatalf("SecretValues = %q", got)
+	}
 	if _, ok := config.LoadedEnv("LYN_PM_PROCESS_ONLY"); ok {
 		t.Fatal("LoadedEnv must not read the process environment")
 	}

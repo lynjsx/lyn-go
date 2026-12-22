@@ -302,6 +302,26 @@ func LoadedEnv(key string) (string, bool) {
 	return v, ok
 }
 
+// SecretValues lists the values loaded from .env files whose name says that they are secret (same key rule as
+// MaskedEnv), longest first, for taking them out of texts.
+func SecretValues() []string {
+	envMu.RLock()
+	defer envMu.RUnlock()
+	var out []string
+	for k, v := range loadedEnv {
+		if v != "" && secretMask.MatchString(k) {
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
 // MaskCredentials hides the password part of URL userinfo ("postgres://app:••••••••@db/x") and
 // of "user:password@host" DSNs, leaving the rest of the value readable.
 func MaskCredentials(v string) string {
