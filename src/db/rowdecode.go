@@ -55,10 +55,14 @@ func fitColumn(v any, t reflect.Type) any {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if b, ok := v.([]byte); ok && !(t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8) {
+	bytes := t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 && t != reflect.TypeFor[json.RawMessage]()
+	if b, ok := v.([]byte); ok && !bytes {
 		v = string(b)
 	}
 	s, isText := v.(string)
+	if bytes && isText {
+		return []byte(s) // the bytes themselves, as Save writes them (QueryRows returns them as a string)
+	}
 	switch t.Kind() {
 	case reflect.Bool:
 		switch strings.ToLower(fmt.Sprint(v)) {
@@ -86,8 +90,7 @@ func fitColumn(v any, t reflect.Type) any {
 			}
 			break
 		}
-		if t.Kind() != reflect.Interface && !(t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 && t != reflect.TypeFor[json.RawMessage]()) &&
-			json.Valid([]byte(s)) {
+		if t.Kind() != reflect.Interface && json.Valid([]byte(s)) {
 			return json.RawMessage(s)
 		}
 	}

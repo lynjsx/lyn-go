@@ -83,3 +83,33 @@ func TestDatabaseEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestDatabasePruneExpired(t *testing.T) {
+	ctx := context.Background()
+	conn, stub := openCacheStubConn(t, "db_prune")
+	d := cache.NewDatabaseStore(conn)
+	now := time.Now().Unix()
+	stub.mu.Lock()
+	for key, at := range map[string]int64{"forever": 0, "later": now + 60, "old": now - 60, "older": 1} {
+		stub.rows[key] = cacheStubRow{key: key, value: "eA==", expiresAt: at}
+	}
+	stub.mu.Unlock()
+	if n, err := d.PruneExpired(ctx); err != nil || n != 2 {
+		t.Errorf("pruned %d %v", n, err)
+	}
+	if n, err := d.PruneExpired(ctx); err != nil || n != 0 {
+		t.Errorf("pruned again %d %v", n, err)
+	}
+	stub.mu.Lock()
+	_, forever := stub.rows["forever"]
+	_, later := stub.rows["later"]
+	left := len(stub.rows)
+	stub.execErr = errors.New("read-only database")
+	stub.mu.Unlock()
+	if !forever || !later || left != 2 {
+		t.Errorf("%d rows left", left)
+	}
+	if n, err := d.PruneExpired(ctx); n != 0 || err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Errorf("%d %v", n, err)
+	}
+}
