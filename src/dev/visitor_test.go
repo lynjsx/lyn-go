@@ -383,3 +383,45 @@ func TestLynServePassesTheRequestAsItCame(t *testing.T) {
 		t.Errorf("a tunnel's visitor is %q", client)
 	}
 }
+
+// WebSockets go through `lyn serve` as before, and their visitor is known too.
+func TestLynServePassesWebSocketsOn(t *testing.T) {
+	seen := make(chan string, 1)
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get("Upgrade") + " " + r.Header.Get(HeaderDevClient)
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_ = rw.Flush()
+		line, _ := rw.ReadString('\n')
+		_, _ = rw.WriteString("got " + line)
+		_ = rw.Flush()
+	}))
+	defer app.Close()
+	target, _ := http.NewRequest("GET", app.URL, nil)
+	front := httptest.NewServer(newDevProxy(target.URL, "sekret"))
+	defer front.Close()
+	conn, err := net.Dial("tcp", front.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, X-Real-IP\r\nUpgrade: websocket\r\nX-Real-IP: 203.0.113.9\r\n\r\n")
+	in := bufio.NewReader(conn)
+	res, err := http.ReadResponse(in, nil)
+	if err != nil || res.StatusCode != 101 {
+		t.Fatalf("%v %v", res, err)
+	}
+	_, _ = io.WriteString(conn, "hello\n")
+	if line, err := in.ReadString('\n'); line != "got hello\n" {
+		t.Errorf("%q %v", line, err)
+	}
+	if got := <-seen; got != "websocket 203.0.113.9" {
+		t.Errorf("the app saw %q", got)
+	}
+}
