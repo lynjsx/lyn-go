@@ -452,13 +452,21 @@ func decodeObject(body []byte, v any) error {
 	if body[0] != '{' {
 		return errStatus(http.StatusBadRequest, "Send a JSON object")
 	}
-	var wrong *json.UnmarshalTypeError
-	if err := json.Unmarshal(body, v); errors.As(err, &wrong) && wrong.Field != "" {
-		return errStatus(http.StatusUnprocessableEntity, fmt.Sprintf("%q must be %s, not %s", wrong.Field, jsonKind(wrong.Type), wrong.Value))
-	} else if err != nil {
-		return errStatus(http.StatusBadRequest, "Send a JSON object")
+	err := json.Unmarshal(body, v)
+	if err == nil {
+		return nil
 	}
-	return nil
+	var wrong *json.UnmarshalTypeError
+	if errors.As(err, &wrong) {
+		field := wrong.Field
+		if wrong.Type == reflect.TypeFor[jsonID]() {
+			field = "id" // its name in every request: not every Go version fills it in for a type that reads itself
+		}
+		if field != "" {
+			return errStatus(http.StatusUnprocessableEntity, fmt.Sprintf("%q must be %s, not %s", field, jsonKind(wrong.Type), wrong.Value))
+		}
+	}
+	return errStatus(http.StatusBadRequest, "Send a JSON object")
 }
 
 // jsonKind is what a field of a Go type is in JSON.
@@ -1415,7 +1423,7 @@ type jsonID string
 
 func (id *jsonID) UnmarshalJSON(raw []byte) error {
 	if kind := map[byte]string{'{': "object", '[': "array", 't': "bool", 'f': "bool"}[raw[0]]; kind != "" {
-		return &json.UnmarshalTypeError{Value: kind, Type: reflect.TypeFor[jsonID](), Field: "id"} // (its name in every request)
+		return &json.UnmarshalTypeError{Value: kind, Type: reflect.TypeFor[jsonID]()}
 	}
 	*id = jsonID(idText(raw))
 	return nil
