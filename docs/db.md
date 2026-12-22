@@ -1092,7 +1092,8 @@ func (c *Connection) Transaction(ctx context.Context, fn func(ctx context.Contex
 func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions, fn func(ctx context.Context) error) error
 func (c *Connection) CreateTable(ctx context.Context, name string, build func(t *TableBlueprint)) error
 func (c *Connection) DropTableIfExists(ctx context.Context, name string) error
-func (c *Connection) QuoteIdent(ident string) (string, error)
+func (c *Connection) QuoteIdent(ident string) (string, error) // a plain identifier (table, or table.column), quoted; an error for anything else
+func (c *Connection) QuoteName(name string) string            // the exact name of a table or column the database gave you, whatever characters it has
 func (c *Connection) InTransaction(ctx context.Context) bool
 func (c *Connection) AfterCommit(ctx context.Context, fn func(ctx context.Context)) // after the outermost COMMIT; dropped on rollback
 func (c *Connection) OnQuery(fn func(QueryLogEntry))                      // single legacy slot
@@ -1221,6 +1222,7 @@ func (r *Repo[T]) Edit(ctx context.Context, id any) (*Tracked[T], error) // HTTP
   `attrs`, and `Guarded` also applies on top of `Fillable`.
 - Rows are decoded into `T` through its `json` tags, which must match the column names. Booleans stored as `0`/`1`,
   decimals and times a driver returns as text, and JSON columns fit `bool`, number, `time.Time` and struct fields.
+  A `[]byte` field gets the bytes of a binary column (`BLOB`, `BYTEA`) as they are.
 - `Create` returns the driver's `LastInsertId`. PostgreSQL drivers don't support it, so there the
   returned id is `0`; read the row back by another unique column.
 

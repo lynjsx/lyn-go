@@ -151,7 +151,7 @@ lyn check                                          # Lyn compile errors only
 lyn compile . && go vet -overlay=.lyn-cache/overlay.json ./...   # adds Go type errors
 ```
 
-`lyn check` and the editor diagnostics from `lyn lsp` report Lyn compile errors only. Go type errors appear in `go build`, `go vet`, `lyn test` and `lyn serve`.
+`lyn check` and the editor diagnostics from `lyn lsp` report Lyn compile errors only. A folder that doesn't exist is an error in `lyn check`, `compile`, `build` and `serve`. Go type errors appear in `go build`, `go vet`, `lyn test` and `lyn serve`.
 
 ### 3. Step through a server function with Delve
 
