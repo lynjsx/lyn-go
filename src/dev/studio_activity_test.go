@@ -588,6 +588,22 @@ func TestTracesAreArranged(t *testing.T) {
 	}
 }
 
+// Traces may begin at the same moment: the last to come is first then, however often one asks.
+func TestTracesOfTheSameMoment(t *testing.T) {
+	var all []*keptTrace
+	for i, second := range []int64{5, 9, 9, 9, 7, 5} {
+		all = append(all, &keptTrace{id: fmt.Sprint(i), start: time.Unix(second, 0)})
+	}
+	newestFirst(all)
+	order := ""
+	for _, tr := range all {
+		order += tr.id
+	}
+	if order != "321450" {
+		t.Errorf("order %s", order)
+	}
+}
+
 // Studio's own requests, and the queries they make, aren't traces of the app.
 func TestStudioIsNotTraced(t *testing.T) {
 	s := contractStudio(t)

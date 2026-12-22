@@ -552,7 +552,7 @@ secrets or rights (`password`, `token`, `role`, `is_admin`) are left out; field 
 A table you already have needs an `id` column of whole numbers or text. When the ids are text and the column has no
 default, the page gives a new row a UUID.
 
-[Lyn Studio](dev.md) has the same as a form: **Database → New CRUD Page**.
+[Lyn Studio](dev.md) has the same as a form: **UI & Generator → CRUD Generator**.
 
 Each migration runs in its own transaction. SQLite and PostgreSQL can roll back `CREATE TABLE`;
 MySQL commits DDL statements immediately, so a half-failed MySQL migration needs a manual fix.
@@ -1010,12 +1010,12 @@ also use `conn.DB`, the plain `*sql.DB`, with any library that accepts one.
 connection per request: `*sql.DB` is already a pool and is safe to share between goroutines.
 
 **How do I use two databases?** Give the second one a name: `db.Connect("pgx", dsn, "analytics")`,
-then `db.Get("analytics").Table("events")`.
+then `db.Get("analytics").Table("events")`. Lyn Studio's **Database** tab can show either.
 
 **How do I see the SQL that ran?** Under `lyn serve`, open [Lyn Studio](glossary.md#studio)
-(`/_lyn/studio`): the profiler shows each query and its time. In code, `conn.QueryLog()` returns the
+(`/_lyn/studio`): the profiler shows the queries of each request and their times. In code, `conn.QueryLog()` returns the
 last 200 statements. Bound values are shown as `"<string>"` unless you set `conn.LogBindings = true`
-(local debugging only). To run migrations from Studio, set `studio.Migrator = migrator` on the value
+(local debugging only; Studio still hides those of columns such as `password`). To run migrations from Studio, set `studio.Migrator = migrator` on the value
 returned by `dev.NewStudio(".", app)`.
 
 **Should I use SQLite in production?** SQLite works well for one server with moderate write
@@ -1081,6 +1081,7 @@ func Register(driver, dsn string, name ...string) // lazy: opens on first Get/De
 func IsConnected(name ...string) bool             // checks without triggering lazy open
 func RegisterDB(driver string, sqlDB *sql.DB, name ...string) *Connection
 func Default() *Connection        // nil when nothing is registered
+func Connections() []ConnectionInfo // Name and Driver of every registered connection, the default one first; opens none
 func Get(name string) *Connection // nil when not registered, or when a lazy sql.Open fails
 
 // Global zero-allocation atomic read/write hooks (used by src/live)
@@ -1105,6 +1106,7 @@ func (c *Connection) QueryLog() []QueryLogEntry
 func (c *Connection) ClearQueryLog()
 func (c *Connection) Tables(ctx context.Context) ([]string, error)
 func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, error) // none when there is no such table
+func (c *Connection) ReadTable(ctx context.Context, table string, read func() error) (ok bool, err error) // runs read; ok is false, without an error, when there is no such table
 func (c *Connection) TimeValue(t time.Time) string // a time as this database's timestamp columns want it, in UTC
 func (c *Connection) Seed(ctx context.Context, seeders ...Seeder) error
 func RedactArgs(args []any) []any

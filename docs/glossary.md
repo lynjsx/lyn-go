@@ -272,7 +272,7 @@ See [validate.md](validate.md).
 
 ### Studio
 
-Lyn's built-in development dashboard at `/_lyn/studio` (only under `lyn serve`, and only from your own machine). It has an RPC playground, a database browser, a request and SQL profiler, traces, queue progress and live diagnostics.
+Lyn's built-in development dashboard at `/_lyn/studio` (only under `lyn serve`, and only from your own machine). It has an RPC playground, a database browser, a request and SQL profiler, live events, scheduled tasks, sent mail, workflow runs, traces, queue progress and live diagnostics.
 
 See [dev.md](dev.md).
 

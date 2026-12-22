@@ -48,6 +48,8 @@ var sampleImports = map[string]string{
 	"context": "context", "http": "net/http", "strings": "strings",
 	"lyn": "github.com/lynjsx/lyn-go/lyn", "dev": "github.com/lynjsx/lyn-go/src/dev", "auth": "github.com/lynjsx/lyn-go/src/auth",
 	"db": "github.com/lynjsx/lyn-go/src/db", "validate": "github.com/lynjsx/lyn-go/src/validate", "cache": "github.com/lynjsx/lyn-go/src/cache",
+	"live": "github.com/lynjsx/lyn-go/src/live", "schedule": "github.com/lynjsx/lyn-go/src/schedule", "mail": "github.com/lynjsx/lyn-go/src/mail",
+	"workflow": "github.com/lynjsx/lyn-go/src/workflow", "trace": "github.com/lynjsx/lyn-go/src/trace",
 	"config": "github.com/lynjsx/lyn-go/src/config", "queue": "github.com/lynjsx/lyn-go/src/queue", "service": "github.com/lynjsx/lyn-go/src/service",
 }
 
@@ -103,12 +105,20 @@ func (readersAccounts) VerifyAdmin(context.Context, string, string) (*auth.User,
 	}
 	text := adminText()
 	name := `Ops "x" & Co` // a group's name comes from the app: the page fills the snippet in like this
+	const inBoot = "ctx := context.Background()\n"
 	quoted := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 	blocks = append(blocks,
 		docSample{"text.emptyCode", text["emptyCode"]},
 		docSample{"text.groupSnippet", strings.NewReplacer("{name}", name, "{nameJson}", quoted(name), "{iconJson}", `"users"`, "{order}", "3",
 			"{descriptionJson}", quoted("What it's for"), "{nextOrder}", "20", "{slug}", "ops-x-co", "{slugIdent}", "ops_x_co").Replace(text["groupSnippet"])},
 		docSample{"studioText.servicesEmpty", between(t, studioText()["servicesEmpty"], "<code>", "</code>")},
+		docSample{"studioText.liveEmpty", between(t, studioText()["liveEmpty"], "<code>", "</code>")},
+		docSample{"studioText.liveEventsEmpty", inBoot + "_, _ = " + between(t, studioText()["liveEventsEmpty"], "<code>", "</code>")},
+		docSample{"studioText.schedulesEmpty", "cleanUp := func(context.Context) error { return nil }\n" + between(t, studioText()["schedulesEmpty"], "<code>", "</code>")},
+		docSample{"studioText.schedulesNote", inBoot + between(t, studioText()["schedulesNote"], "server itself after <code>", "</code>")},
+		docSample{"studioText.mailEmpty", inBoot + "_ = " + strings.Replace(between(t, studioText()["mailEmpty"], "<code>", "</code>"), "AddTo(...)", `AddTo("ann@example.com")`, 1)},
+		docSample{"studioText.workflowsEmpty", inBoot + "input := 1\n_, _ = " + between(t, studioText()["workflowsEmpty"], "<code>", "</code>")},
+		docSample{"studioText.tracesEmpty", strings.ReplaceAll(between(t, studioText()["tracesEmpty"], "Turn tracing on with <code>", "</code>."), "</code> and <code>", "\n")},
 		docSample{"studioText.dbNotConnected", "_, _ = " + between(t, studioText()["dbNotConnected"], "<code>", "</code>")},
 	)
 	for i, mw := range builtinMiddlewares() {
@@ -217,8 +227,11 @@ func (readersAccounts) VerifyAdmin(context.Context, string, string) (*auth.User,
 	}
 	declared := map[string]map[string]bool{}
 	for _, s := range inline {
-		for _, m := range regexp.MustCompile(`(?:^|[^\w."/])(lyn|dev|db|auth|validate|cache|config|queue|service)\.([A-Z]\w*)`).FindAllStringSubmatch(s.code, -1) {
+		for _, m := range regexp.MustCompile(`(?:^|[^\w."/])(lyn|dev|db|auth|validate|cache|config|queue|service|live|schedule|mail|workflow|trace)\.([A-Z]\w*)`).FindAllStringSubmatch(s.code, -1) {
 			pkg, id := m[1], m[2]
+			if pkg == "mail" && strings.Contains(s.code, `"net/mail"`) {
+				continue
+			}
 			if declared[pkg] == nil {
 				declared[pkg] = exportedNames(t, filepath.Join(repo, strings.TrimPrefix(sampleImports[pkg], "github.com/lynjsx/lyn-go/")))
 			}

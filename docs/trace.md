@@ -151,14 +151,9 @@ func Search() lyn.Node {
 }
 ```
 
-Run `lyn serve`, open `/search`, click **Search**, then ask Studio's API for the spans (with your app's port):
+Run `lyn serve`, open `/search`, click **Search**, then open **Activity → Traces** in Studio (`/_lyn/studio`).
 
-```bash
-curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/traces
-```
-
-You see a `POST /_lyn/rpc` server span and, with the same trace ID, its
-`products.search` child.
+You see a `POST /_lyn/rpc` trace; **Open** shows its server span and the `products.search` child in it, with their times.
 
 ## Use cases
 
@@ -308,17 +303,11 @@ func RecentOrders(ctx context.Context, customerID string) ([]map[string]any, err
 }
 ```
 
-Wrap each data-access function in its own span like this. Why not rely on the automatic `db.query`
-spans from `trace.InstrumentAll`? Today they have two limits:
+The automatic `db.query` spans of `trace.InstrumentAll` show each SQL statement with its duration inside this
+one, because the query got the same `ctx`. A query that is run with `context.Background()` becomes a trace of its own.
+Your own span adds what the SQL text doesn't say: what the queries are for, and how many rows came.
 
-- They start a **new trace** for every query instead of joining the request's trace, because the
-  database hook does not receive the request `ctx`.
-- Their duration shows as about **0 ms**: the hook runs after the query ends and uses that moment as the
-  start time.
-
-So use `db.query` spans to see *which* SQL ran, and your own spans to see *how long* it took inside a
-request. In development, Studio's **Profiler** tab also lists every query with its real duration (it
-uses its own database hook). For many tiny queries in a loop, see
+In development, Studio's **Profiler** tab also lists the queries of each request. For many tiny queries in a loop, see
 [N+1 query](glossary.md#n1-query) and [db.md](db.md).
 
 ### Send traces to Jaeger, Grafana Tempo or Honeycomb
@@ -563,13 +552,13 @@ Run with `lyn test ./...`. The span buffer is global, so don't mark tracing test
 | Child steps show as siblings, not nested | You kept the old `ctx` after `ctx, span := trace.Start(...)` | Use the `ctx` that `Start` returns for the steps inside the span. |
 | A span never appears | `span.End()` was not called on some return path | Write `defer span.End()` right after `Start`. |
 | No `db.query` spans at all | `trace.InstrumentAll()` ran before the database was registered | Call `db.Register`/`db.Connect` first, then `InstrumentAll`. |
-| `db.query` spans show 0 ms and are not under the request | A current limit of the automatic database hook | Wrap data-access functions in your own spans (see [the use case](#find-the-database-query-that-makes-a-page-slow)). |
+| `db.query` spans are not under the request | The query was run with another context, such as `context.Background()` | Pass the request's `ctx` to the query (see [the use case](#find-the-database-query-that-makes-a-page-slow)). |
 | Nothing arrives in Jaeger or Tempo | The endpoint lacks `/v1/traces`, or points at the gRPC port (4317) | Use the OTLP/HTTP URL, for example `http://127.0.0.1:4318/v1/traces`. Check `trace.ExportErrors()`. |
 | The last spans before a deploy are missing | The process exited before the queue was sent | Call `trace.Shutdown(ctx)` on graceful shutdown, after `srv.Shutdown`. |
 | Emails, tokens or card numbers in your tracing tool | You put them in span attributes or span names | Record IDs and counts, not personal data or secrets. Your tracing vendor stores whatever you send. |
 | User data visible in SQL text on `db.query` spans | You built SQL by joining strings with values | Use `?` placeholders or the query builder. Bound arguments are never recorded; literals in the SQL text are. |
 | Cache keys with emails show up in spans | `InstrumentAll` records `cache.key` | Build cache keys from IDs (`user:42`), not emails or tokens. |
-| Studio shows only some spans | The in-memory buffer keeps the last 1,000 spans | `POST /_lyn/studio/api/traces/clear` (with the header `X-Lyn-Studio: 1`), then repeat the action; or send spans to a collector. |
+| Studio shows only some spans | The in-memory buffer keeps the last 1,000 spans | Press **Clear** in Studio's **Activity → Traces**, then repeat the action; or send spans to a collector. |
 | Every RPC shows as `POST /_lyn/rpc` | All server functions share one URL, and the request span is named after the path | Add your own span inside the server function, named after the action. |
 | A queue job's span is not under the request that queued it | Jobs run later in a worker with their own `ctx` | Expected. Add an attribute (such as `order.id`) to both spans so you can find them together. |
 | Your tracing tool shows numbers as text | The OTLP exporter sends every attribute value as a string | Filter with string values, or compare after converting in your tool. |
@@ -623,6 +612,8 @@ func Middleware() lyn.Middleware
 func HTTPClient(base *http.Client) *http.Client
 func RecentSpans() []SpanData
 func ClearRecent()
+func Kept() (spans []SpanData, full bool)                // the same buffer, oldest first; full: older spans were dropped
+func Quiet(ctx context.Context, quiet bool) context.Context // spans under ctx aren't kept in that buffer (exporters get them)
 
 func Attr(k string, v any) KV
 func Start(ctx context.Context, name string, attrs ...KV) (context.Context, *Span)
@@ -692,7 +683,7 @@ type OTLPExporter struct {
   | `cache.<op>` | internal | `cache.key`, `cache.hit` | the `ctx` passed to the cache call |
   | `queue.job.<name>` | consumer | `queue.name`, `job.id` | the worker's `ctx` (a new trace) |
   | `workflow.<workflow>.<step>` | internal | `workflow.run_id`, `workflow.replayed` | the workflow's `ctx` |
-  | `db.query` | client | `db.statement` (SQL text only) | none: always a new trace, duration about 0 ms |
+  | `db.query` | client | `db.statement` (SQL text only) | the `ctx` passed to the query |
 
   Calling `InstrumentAll` again replaces the hooks instead of adding a second set.
 - The OTLP exporter posts JSON (`Content-Type: application/json`) with `service.name` as a resource

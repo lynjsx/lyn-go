@@ -529,13 +529,14 @@ func keptTraces() []*keptTrace {
 		// Spans of it may have been dropped: it began before the oldest kept one ended
 		t.partial = t.partial || full && t.start.Before(spans[0].EndTime)
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		if !all[i].start.Equal(all[j].start) {
-			return all[i].start.After(all[j].start)
-		}
-		return all[i].id < all[j].id
-	})
+	newestFirst(all)
 	return all
+}
+
+// newestFirst sorts traces in the order they came by their start; of those of the same moment the last to come is first.
+func newestFirst(all []*keptTrace) {
+	slices.Reverse(all)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].start.After(all[j].start) })
 }
 
 // arrange puts each span's parent before it, children by start. A span whose parent isn't there, or is reached only

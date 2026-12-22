@@ -739,6 +739,7 @@ report, _ := auth.InspectUser(ctx, "2") // Groups, Roles, and effective Permissi
 
 - **Wildcards & OR expressions**: `*` matches everything; `catalog.*` and `billing:*` match prefixes; `a|b` allows either key.
 - **`Manager.Can` delegation**: `auth.Default.Can(u, ability)` checks explicit `DefineGate` rules, `u.Role`, and `u.Abilities` first, then delegates to `auth.DefaultPermissions.Allowed(ability, u)`. Both `//lyn:auth <ability>` and `//lyn:permission <key>` therefore work seamlessly with RBAC Roles and User Groups.
+- **Ids that don't exist**: `CreateUserGroup`, `UpdateUserGroup`, `SetUserRoles` and the like return an error such as `Role #9 not found.` and change nothing. Each change is one transaction, also when two administrators work at once.
 - **Testing overrides**: use `auth.GrantPermissions([]string{"catalog.*"})` / `auth.ClearPermissionGrants()`, or `auth.SetPermissionResolver(fn)` for custom permission sources.
 
 See [admin.md](admin.md) for the full `/_lyn/admin` Access Control UI and discovery guide.

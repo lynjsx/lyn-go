@@ -810,6 +810,9 @@ func (m *MercureTransport) TopicFor(channel string) string
 // Read tracking, origin & connection limits (Manager methods)
 func (m *Manager) TrackReadsContext(ctx context.Context, fn func(ctx context.Context)) ([]string, int64)
 func (m *Manager) LatestCursor(ctx context.Context) int64
+func (m *Manager) Overview(ctx context.Context, events int, others map[string]int) (Overview, error)
+func (m *Manager) HasChannel(name string) bool              // a registered channel or pattern matches name
+func CheckChannel(name string) error                         // the rule Publish has for names
 func (m *Manager) HubConnectionFor(channels []string, ttl time.Duration) *HubConnection
 func (m *Manager) SetAllowedOrigins(origins ...string)      // extra browser origins; "*" disables the check
 func (m *Manager) SetConnectionLimits(total, perIP int)     // SSE caps (0 = default 10000 / 100, <0 = unlimited)
@@ -828,7 +831,8 @@ Details:
 - **`Watch(table, mapper...)`**: without a mapper, a write publishes `{"table":..., "action":"insert"|"update"|"upsert"|"delete", "id":...}` to `"<table>"`, and to `"<table>:<id>"` when a matching row pattern is registered. With a mapper, only the channels it returns get the event.
 - **`NewMemoryTransport()`** keeps the last 2000 events in memory (one process only). Every built-in transport returns at most 200 events per poll; the browser fetches the rest on its next poll.
 - **`SetRetention(d)`**: default 1 hour; 0 turns automatic pruning off.
-- **`Stats()`** returns `transport`, `channels`, `watchedTables`, `subscribers`, `published`, `cursor`, `hubUrl` and `retentionSeconds` (shown in Lyn Studio).
+- **`Stats()`** returns `transport`, `channels`, `watchedTables`, `subscribers`, `published`, `cursor`, `hubUrl` and `retentionSeconds` (`retentionSeconds` and the others as numbers or text, for your own monitoring).
+- **`Overview(ctx, events, others)`** is what Lyn Studio's **Activity → Live Hub** shows: the channels, with the streams this process has open, and the newest events. `Send` there publishes a test event. A transport of your own shows its events when it has `RecentEvents` (the optional interface `EventLister`), which must only read.
 
 ### HTTP Protocol (`GET /_lyn/live`)
 

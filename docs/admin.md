@@ -78,7 +78,7 @@ func AdminListProducts(search string) map[string]any {
 | `columns` | `columns=sku,name,price` | Preferred table column order or CSV import template columns |
 | `confirm` | `confirm="Clear all carts?"` | Inline confirmation bar before execution |
 | `danger` | `danger=true` | Red button and danger card highlight |
-| `autoLoad` | `autoLoad=true` | Override automatic loading on tab open |
+| `autoLoad` | `autoLoad=false` | Whether the card loads when its tab opens. Only for the types that read (`stats`, `table`, `chart`, `log`, `detail`): the others change something, so they always wait for a click |
 | `submitLabel` | `submitLabel="Save Product"` | Custom submit button text |
 | `hidden` | `hidden=true` | Exclude a convention-matched route/RPC from `/_lyn/admin` |
 | `fields` | `fields={"role":{"options":["admin","member"]}}` | JSON map of per-parameter form overrides |
@@ -194,6 +194,7 @@ func BillingCard() lyn.Node { ... }
 
 - **Wildcards**: `*` matches everything; `catalog.*` matches `catalog.view`, `catalog.manage`, etc.; `billing:*` matches `billing:export`.
 - **OR expressions**: `catalog.export|catalog.admin` allows either permission.
+- **Roles and groups that aren't there**: creating or changing a role, a group or a user's roles with an id that doesn't exist is an error (`Role #9 not found.`) and changes nothing: an unknown id kept for later would be granted when a role gets it. In the console that is a `422`, or a `404` for the role or group being changed.
 - **Database & In-Memory Fallback**: When a SQL connection is configured (`db.SetDefault(conn)` or `auth.DefaultPermissions.SetDB(conn)`), Lyn auto-creates and persists to 7 tables:
   - `lyn_permission_objects`
   - `lyn_roles`
@@ -222,6 +223,7 @@ Manage Roles, User Groups, discovered/custom Permission Objects, and live effect
 - **No auth configured** (no `Ability`, `Guard`, `Authenticate` or `LYN_ADMIN_PASSWORD*`): The console then only answers visitors at the same computer, whatever `Host` they send, and only administrators can sign in: accounts with the role `admin`, `super`, `superadmin`, `super_admin` or `owner`, or the permission `*`.
 - **Built-in Login (`/_lyn/admin/login`)**: Rate-limited (`10 attempts / 60s` per IP or IPv6 /64, and `30 attempts / 10 min` per account from any address), constant-time password verification, and session ID rotation.
 - **Sessions follow the account**: The console re-reads the signed-in account on every request. A deleted account, a lost role or ability, a changed password and `RevokeUserTokens` take effect at once. Sessions from v0.10.0 and earlier don't say how they were made, so these accounts sign in once more. Logins through `LYN_ADMIN_PASSWORD` or `Authenticate` have no account to re-read and last until the session ends.
+- **Plain addresses**: `Prefix` and `StudioURL` of `dev.AdminOptions` are paths on this server (`/_lyn/admin`, `/tools/admin`), or `NewAdmin` returns an error. `StudioURL` may also be a whole `http(s)://` address.
 - **Function guards**: `//lyn:auth`, `//lyn:ratelimit` and `//lyn:middleware` on an admin function also apply when it is called from the console, even if `app.Enforcer` is not set.
 - **Managing access**: The Access Control tab and its API need an administrator (as above) or the `admin.rbac` permission. With `admin.rbac` somebody can only create, change, assign or remove roles and groups whose permissions they hold themselves. Others get `403` there. A console behind a `Guard` function with no signed-in account has full access.
 - **Request size**: Sign-in and Access Control requests are limited to 1 MiB, function calls (imports included) to 32 MiB.

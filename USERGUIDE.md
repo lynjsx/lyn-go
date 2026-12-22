@@ -117,7 +117,7 @@ Every Lyn port uses this layout and these `lyn.json` keys: see [docs/project-str
 `./dev` runs `lyn serve` with the Lyn version your app uses (on Windows: `.\dev`). If port 8080 is taken, run `./dev --port=8090`. Other `lyn` commands work too, such as `./dev check`.
 
 Open **http://127.0.0.1:8080** in your browser.
-Open **http://127.0.0.1:8080/_lyn/studio** for the built-in developer console (routes, RPC playground, profiler, DB browser, traces).
+Open **http://127.0.0.1:8080/_lyn/studio** for the built-in developer console (routes, RPC playground, profiler, DB browser, live events, schedules, sent mail, workflows, traces).
 Open **http://127.0.0.1:8080/_lyn/admin** for the built-in Application Admin Console (typed endpoint/RPC panels, CSV import/export, built-in 9-guide Docs dock, and Granular RBAC Access Control).
 
 ### Step 4: Check, compile, and build a single binary

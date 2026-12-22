@@ -191,3 +191,12 @@ Nothing has to change. To use the standard layout:
 3. Add the keys you want: `name`, `pages`, `components`, `public`, `bootstrap`, `database`, `migrations`,
    `port`.
 4. `"navigation": "ssr"` may become `"mpa"`; both work.
+
+A few things that were let through before are errors now:
+
+- `dev.NewAdmin` refuses a `Prefix` or `StudioURL` that isn't a plain address, such as a `StudioURL` of `//other.example`.
+- `auth.CreateUserGroup`, `UpdateUserGroup`, `SetUserRoles` and the like refuse roles, groups and ids that don't exist.
+- `autoLoad` no longer starts an admin card that changes something (`form`, `action`, `import`, `custom`).
+- A script that called Studio's old JSON actions: `live/notify` is now `live/send`, `traces` lists traces instead of spans
+  (`traces/trace?id=` has a trace's spans), and `live` has the channels and events
+  (see [dev.md](dev.md#lyn-studio-endpoints-_lynstudio))

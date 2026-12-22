@@ -803,10 +803,10 @@ better error messages. Switching is a one-line change (see the use case above).
 
 ### How do I see emails while developing?
 
-Use `mail.NewLogMailer()`. It prints `To` and `Subject` to the terminal and records the message. While
-`lyn serve` runs, `GET /_lyn/studio/api/runtime` (with the header `X-Lyn-Studio: 1`) lists the last 50
-messages sent through any driver (`mail.SentHistory()`). To see the full HTML, run a local SMTP catcher such as Mailpit and point
-`SMTPConfig` at it (`Host: "127.0.0.1"`, its SMTP port, no `Username`, `RequireTLS: false`).
+Use `mail.NewLogMailer()`: it prints `To` and `Subject` to the terminal and sends nothing. While `lyn serve` runs,
+**Activity → Sent Mail** in [Lyn Studio](dev.md#lyn-studio-endpoints-_lynstudio) shows each message with its HTML, text, headers and
+attachments' names, whatever the driver, also when sending failed and when a queue worker sent it. Studio keeps the last 50 for
+24 hours in `.lyn-cache/studio/`, on your computer only. They may hold sign-in links: **Clear Mail** deletes them.
 
 ### Can I use a `.lyng` component that has state or buttons?
 
@@ -889,7 +889,7 @@ const DefaultSMTPTimeout = 30 * time.Second
 ```go
 func Use(m Mailer)
 func Default() Mailer        // a MemoryMailer until Use is called
-func SentHistory() []Message // last 50 sent messages, newest first (Lyn Studio Mail Inspector; empty in production)
+func SentHistory() []Message // last 50 sent messages, newest first, of this process (empty in production)
 func BuildMIME(from string, msg Message) []byte              // best effort: strips line breaks, drops invalid headers
 func EncodeMIME(from string, msg Message) ([]byte, error)   // validates first (used by SMTPMailer)
 func ValidateMessage(from string, msg Message) error        // used by SMTPMailer and HTTPAPIMailer
@@ -963,5 +963,5 @@ The HTTP API drivers fail with `mail: missing API key for <provider>` when the k
   doesn't, set them through `Headers`.
 - The constructors give HTTP API mailers a client with a 10s timeout; with `Client` set to `nil` a 30s
   client is used.
-- `SentHistory()` keeps the last 50 messages, bodies included, in memory for Lyn Studio. In production nothing
-  is recorded, and `MemoryMailer` keeps only its last 50 messages.
+- `SentHistory()` keeps the last 50 messages, bodies included, in memory. Lyn Studio's own list is in
+  files (`.lyn-cache/studio/`, see [the FAQ](#how-do-i-see-emails-while-developing)). In production nothing is recorded in either, and `MemoryMailer` keeps only its last 50 messages.
