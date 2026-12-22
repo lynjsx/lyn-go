@@ -98,3 +98,46 @@ func TestReadProjectConfigOldNavigationName(t *testing.T) {
 		t.Fatal("one line, once")
 	}
 }
+
+// "pages": false means no pages folder; one key with a wrong value doesn't take the others away.
+func TestReadProjectConfigUnusualValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lyn.json")
+	_ = os.WriteFile(path, []byte(`{"name": "Api", "pages": false, "navigation": "mpa"}`), 0o644)
+	cfg, err := ReadProjectConfig(path)
+	if err != nil || !cfg.NoPages || cfg.Pages != "" || cfg.Name != "Api" {
+		t.Fatalf("pages false: %+v %v", cfg, err)
+	}
+	for _, body := range []string{
+		`{"port": "x", "name": "Api", "navigation": "mpa", "pages": "ui/screens"}`,
+		`{"pages": 5, "name": "Api", "navigation": "mpa"}`,
+	} {
+		_ = os.WriteFile(path, []byte(body), 0o644)
+		if cfg, err := ReadProjectConfig(path); err == nil || cfg.Name != "Api" {
+			t.Errorf("%s: %+v %v, want an error and the other keys", body, cfg, err)
+		}
+		if app := FromConfig(path); app.SPA || app.Config.Name != "Api" {
+			t.Errorf("%s: the app doesn't use the other keys: %+v", body, app.Config)
+		}
+	}
+	_ = os.WriteFile(path, []byte(`{"name": "Api",}`), 0o644)
+	if cfg, err := ReadProjectConfig(path); err == nil || cfg.Name != "" {
+		t.Errorf("broken JSON: %+v %v", cfg, err)
+	}
+}
+
+// lyn serve prints the notices itself: the app it starts, again on every change, doesn't repeat them.
+func TestConfigNoticesAreOffInTheDevServersApp(t *testing.T) {
+	var buf bytes.Buffer
+	old := ConfigNoticeOutput
+	ConfigNoticeOutput = &buf
+	configNoticeMu.Lock()
+	configNoticeSeen = map[string]bool{}
+	configNoticeMu.Unlock()
+	t.Cleanup(func() { ConfigNoticeOutput = old })
+	t.Setenv(envConfigNotices, "off")
+	path := filepath.Join(t.TempDir(), "lyn.json")
+	_ = os.WriteFile(path, []byte(`{"navigation": "ssr"}`), 0o644)
+	if cfg, err := ReadProjectConfig(path); err != nil || !cfg.IsMPA() || buf.Len() != 0 {
+		t.Fatalf("notice %q, %+v %v", buf.String(), cfg, err)
+	}
+}

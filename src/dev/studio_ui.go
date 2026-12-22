@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,8 +13,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -262,6 +266,29 @@ func camelName(s string) string {
 	return b.String()
 }
 
+// crudModel is the model and the table that the CRUD form's name stands for. The name is a table when the
+// database has one of that name (the form's list offers them) or when it is written as one ("store_products");
+// else it is a model ("Product", "product"), whose table is its plural.
+func (s *Studio) crudModel(ctx context.Context, name string) (model, table string) {
+	if conn := s.activeDB(); conn != nil {
+		if tables, err := conn.Tables(ctx); err == nil {
+			for _, t := range tables {
+				if t == name {
+					return scaffold.ModelName(t), t
+				}
+			}
+		}
+	}
+	model = name
+	if scaffold.CheckModel(name) != nil {
+		model = camelName(name)
+		if m := scaffold.ModelName(name); scaffold.CheckModel(m) == nil && scaffold.TableName(m) == name {
+			return m, name
+		}
+	}
+	return model, scaffold.TableName(model)
+}
+
 func (s *Studio) apiUiCrud(r *http.Request) (any, error) {
 	var req struct {
 		Model   string `json:"model"`
@@ -273,38 +300,37 @@ func (s *Studio) apiUiCrud(r *http.Request) (any, error) {
 	if err := readJSON(r, &req, 64<<10); err != nil {
 		return nil, err
 	}
-	model := strings.TrimSpace(req.Model)
-	if model == "" {
+	name := strings.TrimSpace(req.Model)
+	if name == "" {
 		return nil, errStatus(http.StatusBadRequest, "Model or table name is required")
 	}
-	if scaffold.CheckModel(model) != nil {
-		model = camelName(model) // a table name, e.g. blog_posts
-	}
+	model, table := s.crudModel(r.Context(), name)
 	if err := scaffold.CheckModel(model); err != nil {
 		return nil, errStatus(http.StatusUnprocessableEntity, err.Error())
 	}
-	opt := scaffold.CrudOptions{Public: !req.Auth, Force: req.Force}
+	opt := scaffold.CrudOptions{Table: table, Public: !req.Auth, Force: req.Force}
 	var err error
 	if opt.Fields, err = scaffold.ParseCrudFields(req.Fields); err != nil {
 		return nil, errStatus(http.StatusUnprocessableEntity, err.Error())
 	}
-	if len(opt.Fields) == 0 {
-		conn := s.activeDB()
-		if conn == nil {
-			return nil, errStatus(http.StatusUnprocessableEntity, "no database is connected: name the fields of a new table")
-		}
-		if opt.Columns, err = conn.Columns(r.Context(), scaffold.TableName(model)); err != nil {
+	if conn := s.activeDB(); conn != nil {
+		if opt.Columns, err = conn.Columns(r.Context(), table); err != nil && len(opt.Fields) == 0 {
 			return nil, errStatus(http.StatusUnprocessableEntity, err.Error())
 		}
+	} else if len(opt.Fields) == 0 {
+		return nil, errStatus(http.StatusUnprocessableEntity, "no database is connected: name the fields of a new table")
 	}
 	res, err := scaffold.Crud(s.RootDir, model, opt)
 	if err != nil {
 		return nil, errStatus(http.StatusUnprocessableEntity, err.Error())
 	}
+	mode := "Paginated table" // lyn-go's generator writes one kind of page: a searchable list with numbered pages
+	if req.Virtual {
+		mode += " (lyn-go has no VirtualList mode)"
+	}
 	out := map[string]any{
-		"ok": true, "path": s.relPath(res.Page), "component": model, "table": res.Table, "route": res.Route,
-		// lyn-go's generator writes one kind of page: a searchable list with numbered pages
-		"mode": "Paginated table", "leftOut": res.LeftOut,
+		"ok": true, "path": s.relPath(res.Page), "component": res.Component, "table": res.Table, "route": res.Route,
+		"mode": mode, "leftOut": res.LeftOut,
 	}
 	if res.Migration != "" {
 		out["migration"] = s.relPath(res.Migration)
@@ -313,11 +339,84 @@ func (s *Studio) apiUiCrud(r *http.Request) (any, error) {
 }
 
 // The demo of a remote component: Go can't run a .lyng file inside a running binary, so Studio writes a tiny
-// app (the component, its demo and a page that shows the demo) next to the project's cache, builds it with the
+// app (the component, its demo and a page that shows the demo) in the project's cache, builds it with the
 // project's go.mod, renders its page once and keeps the HTML. Like the other Lyn ports, this runs the remote
 // component's code on the developer's machine: the frame guard makes sure only Studio's own page asks for it.
+// The demo is a process of its own that gets none of the app's environment (.env's secrets are in there).
 
-const demoTimeout = 3 * time.Minute
+const (
+	demoBuildTimeout = 3 * time.Minute  // the first build compiles lyn-go
+	demoRunTimeout   = 20 * time.Second // the page renders once
+	demoMaxOutput    = 4 << 20
+	demoMaxError     = 2000
+)
+
+// demoMu lets one demo build at a time.
+var demoMu sync.Mutex
+
+// goEnvNames are the environment variables the go command reads: where it keeps things, how it reaches the
+// module proxy and which compilers it uses. No remote code runs during the build.
+var goEnvNames = strings.Fields(`PATH HOME USER LOGNAME TMPDIR TMP TEMP LANG LC_ALL
+	GOPATH GOROOT GOBIN GOCACHE GOMODCACHE GOTMPDIR GOENV GOFLAGS GOTOOLCHAIN GOPROXY GOPRIVATE GONOPROXY GONOSUMDB
+	GOSUMDB GOINSECURE GOVCS GOAUTH GOEXPERIMENT GOTELEMETRY GOARM GOARM64 GOAMD64
+	CGO_ENABLED CC CXX AR CGO_CFLAGS CGO_CPPFLAGS CGO_CXXFLAGS CGO_LDFLAGS PKG_CONFIG PKG_CONFIG_PATH
+	XDG_CACHE_HOME XDG_CONFIG_HOME SSH_AUTH_SOCK SSL_CERT_FILE SSL_CERT_DIR NETRC
+	HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
+	SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT USERPROFILE USERNAME HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA
+	PROGRAMDATA PROGRAMFILES`)
+
+// demoEnvNames are the ones the demo itself gets.
+var demoEnvNames = strings.Fields("TMPDIR TMP TEMP LANG LC_ALL TZ SYSTEMROOT WINDIR")
+
+// pickEnv is this process's environment reduced to names, with extra added.
+func pickEnv(names []string, extra ...string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(names, name) || (runtime.GOOS == "windows" && slices.Contains(names, strings.ToUpper(name))) {
+			env = append(env, kv)
+		}
+	}
+	return append(env, extra...)
+}
+
+// cappedBuffer keeps the first max bytes written to it and counts them all.
+type cappedBuffer struct {
+	kept   bytes.Buffer // not embedded: its ReadFrom would take everything
+	max, n int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.n += len(p)
+	if room := b.max - b.kept.Len(); room > 0 {
+		b.kept.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
+// runDemoStep runs one command of a demo in dir and returns its output. It ends within timeout even when the
+// command left children behind that hold its output open.
+func runDemoStep(ctx context.Context, timeout time.Duration, dir string, env []string, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	stdout, stderr := &cappedBuffer{max: demoMaxOutput}, &cappedBuffer{max: demoMaxError}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	// PWD: the go command matches the overlay's paths with the folder's name as it is written here
+	cmd.Env = append(env, "PWD="+dir)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = 2 * time.Second
+	err := cmd.Run()
+	switch {
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("it took longer than %s", timeout)
+	case err != nil:
+		return "", fmt.Errorf("%w\n%s", err, strings.TrimSpace(stderr.kept.String()))
+	case stdout.n > demoMaxOutput:
+		return "", fmt.Errorf("its page is larger than %d MB", demoMaxOutput>>20)
+	}
+	return stdout.kept.String(), nil
+}
 
 func (s *Studio) apiUiRemoteDemo(w http.ResponseWriter, r *http.Request) {
 	text := func(status int, msg string) {
@@ -357,24 +456,36 @@ func (s *Studio) renderRemoteDemo(ctx context.Context, repo, branch, file, demo 
 	if comp.Kind == "markdown" || dem.Kind == "markdown" {
 		return "", errors.New("a demo needs a component and a .lyng demo")
 	}
-	sum := sha256.Sum256([]byte(repo + "@" + comp.Commit + ":" + file + ":" + demo + "\x00" + comp.Source + "\x00" + dem.Source))
-	key := hex.EncodeToString(sum[:8])
-	dir := filepath.Join(s.cacheDir(), "studio-demos", key)
-	cached := filepath.Join(dir, "demo.html")
-	if b, err := os.ReadFile(cached); err == nil {
-		return string(b), nil
-	}
 	gomod, err := s.demoGoMod()
 	if err != nil {
 		return "", err
 	}
-	_ = os.RemoveAll(dir)
+	sum := sha256.Sum256([]byte(strings.Join([]string{lyn.Version, gomod, repo, comp.Commit, file, demo, comp.Source, dem.Source}, "\x00")))
+	demos := filepath.Join(s.cacheDir(), "studio-demos")
+	cached := filepath.Join(demos, hex.EncodeToString(sum[:8])+".html")
+	demoMu.Lock()
+	defer demoMu.Unlock()
+	if b, err := os.ReadFile(cached); err == nil {
+		return string(b), nil
+	}
+	if err := os.MkdirAll(demos, 0o755); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(demos, "build-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", err
+	}
 	files := map[string]string{
 		"go.mod":   gomod,
 		"lyn.json": `{"sources": {"ui": ""}, "pages": "ui/pages", "components": "ui/components", "navigation": "mpa"}` + "\n",
 		"main.go": `package main
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"os"
 
@@ -385,6 +496,10 @@ func main() {
 	app := lyn.FromConfig("lyn.json")
 	rec := httptest.NewRecorder()
 	app.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 200 {
+		fmt.Fprintf(os.Stderr, "the demo's page answers %d: %s", rec.Code, rec.Body)
+		os.Exit(1)
+	}
 	_, _ = os.Stdout.Write(rec.Body.Bytes())
 }
 `,
@@ -419,26 +534,24 @@ func Index() lyn.Node {
 	if err != nil {
 		return "", err
 	}
-	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), demoTimeout)
-	defer cancel()
-	args := []string{"run"}
+	ctx = context.WithoutCancel(ctx) // a demo that took a minute to build is worth keeping
+	bin := filepath.Join(dir, "lyn-studio-demo")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	args := []string{"build", "-o", bin}
 	if res.OverlayPath != "" {
 		args = append(args, "-overlay="+res.OverlayPath)
 	}
-	cmd := exec.CommandContext(runCtx, "go", append(args, ".")...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "APP_ENV=local", "LYN_STUDIO=0")
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 2000 {
-			msg = msg[:2000]
-		}
-		return "", fmt.Errorf("the demo didn't run: %v\n%s", err, msg)
+	// GOWORK=off: the demo is a module of its own, which a go.work above the project doesn't list
+	if _, err := runDemoStep(ctx, demoBuildTimeout, dir, pickEnv(goEnvNames, "GOWORK=off"), "go", append(args, ".")...); err != nil {
+		return "", fmt.Errorf("the demo doesn't build: %w", err)
 	}
-	page := strings.Replace(string(out), "<body>", `<body style="margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif">`, 1)
+	out, err := runDemoStep(ctx, demoRunTimeout, dir, pickEnv(demoEnvNames, "APP_ENV=local", "LYN_STUDIO=0"), bin)
+	if err != nil {
+		return "", fmt.Errorf("the demo didn't run: %w", err)
+	}
+	page := strings.Replace(out, "<body>", `<body style="margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif">`, 1)
 	_ = os.WriteFile(cached, []byte(page), 0o644)
 	return page, nil
 }

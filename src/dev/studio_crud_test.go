@@ -64,7 +64,7 @@ func TestStudioWritesACrudPage(t *testing.T) {
 
 	code, got := send("POST", task, true)
 	if code != 200 || got["ok"] != true || got["path"] != "ui/pages/tasks/index.lyng" || got["route"] != "/tasks" ||
-		got["component"] != "Task" || got["table"] != "tasks" || got["mode"] == nil {
+		got["component"] != "crudapp/ui/pages/tasks.Index" || got["table"] != "tasks" || got["mode"] == nil {
 		t.Fatalf("%d %v", code, got)
 	}
 	page, err := os.ReadFile(filepath.Join(dir, "ui", "pages", "tasks", "index.lyng"))

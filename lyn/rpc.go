@@ -328,6 +328,7 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		}
 		results := make([]map[string]any, len(env.Batch))
 		for i, item := range env.Batch {
+			noteRPC(r.Context(), item.Fn, item.Args, true)
 			res, rpcErr := s.invoke(w, r, enforcer, item.Fn, item.Args)
 			if rpcErr != nil {
 				entry := map[string]any{
@@ -354,7 +355,7 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		writeRPCError(w, http.StatusBadRequest, "Missing 'fn' field", nil)
 		return
 	}
-	noteRPC(r.Context(), env.Fn, env.Args)
+	noteRPC(r.Context(), env.Fn, env.Args, false)
 	res, rpcErr := s.invoke(w, r, enforcer, env.Fn, env.Args)
 	if rpcErr != nil {
 		writeRPCError(w, rpcErr.Status, rpcErr.Message, rpcErr.Data)

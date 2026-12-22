@@ -203,6 +203,44 @@ func TestAdminDocsAreGoAndKeepTheirStructure(t *testing.T) {
 }
 
 // The pages are the shared files with only their placeholders filled in.
+// What the Docs tab says about the environment admin and the Host check is what the port does.
+func TestAdminDocsSecurityAdviceWorks(t *testing.T) {
+	doc := string(adminDocsJSON)
+	if strings.Contains(doc, "$2a$") || !strings.Contains(doc, "LYN_ADMIN_PASSWORD_HASH=&#x27;pbkdf2$sha256$") {
+		t.Error("docs show a hash format auth.VerifyPassword doesn't read")
+	}
+	hash, err := auth.HashPassword("right-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(hash, "pbkdf2$sha256$") {
+		t.Errorf("auth.HashPassword gives %q, not the format in the docs", hash)
+	}
+	for h, want := range map[string]int{
+		hash: http.StatusOK,
+		"$2a$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW": http.StatusUnauthorized,
+	} {
+		a := parityAdmin(t, AdminOptions{}, nil)
+		t.Setenv("LYN_ADMIN_USER", "boss")
+		t.Setenv("LYN_ADMIN_PASSWORD_HASH", h)
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, mkAdminReq(http.MethodPost, "/_lyn/admin/api/login", map[string]any{"email": "boss", "password": "right-password"}, true))
+		if w.Code != want {
+			t.Errorf("sign-in with %.14s... = %d, want %d: %s", h, w.Code, want, w.Body.String())
+		}
+	}
+
+	a := parityAdmin(t, AdminOptions{}, nil)
+	r := mkAdminReq(http.MethodGet, "/_lyn/admin/api/schema", nil, true)
+	r.Host = "admin.example.com"
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	const says = "does not answer to Host"
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), says) || !strings.Contains(doc, says) {
+		t.Errorf("foreign Host = %d %s; the docs must quote it", w.Code, w.Body.String())
+	}
+}
+
 func TestAdminPagesAreTheSharedFiles(t *testing.T) {
 	app := lyn.NewApp()
 	app.Config.Name = `Tea <&> "Shop"`

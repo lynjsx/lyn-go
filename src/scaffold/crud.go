@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/format"
 	"go/token"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/db"
 )
@@ -36,6 +38,7 @@ var (
 	crudAliases = map[string]string{"int": "integer", "bool": "boolean", "number": "float", "decimal": "float"}
 
 	reCrudModel  = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	reCrudTable  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$`)
 	reCrudName   = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 	reCrudEnum   = regexp.MustCompile(`^enum\((.*)\)$`)
 	reCrudOption = regexp.MustCompile(`^[\p{L}\p{N} _.-]+$`)
@@ -111,9 +114,12 @@ func ParseCrudFields(spec string) ([]CrudField, error) {
 
 // CrudOptions says what make:crud writes.
 type CrudOptions struct {
-	// Fields of a new table, for which a migration is written too.
+	// Table is the table's name when it isn't the plural of the model's.
+	Table string
+	// Fields of a new table, for which a migration is written too. With Columns: the columns of the existing
+	// table to show, instead of all of them.
 	Fields []CrudField
-	// Columns of an existing table, read from the database. Used when Fields is empty.
+	// Columns of an existing table, read from the database.
 	Columns []db.ColumnInfo
 	// Ability the page and its functions ask for (//lyn:auth <ability>); empty: any signed-in user.
 	Ability string
@@ -127,6 +133,7 @@ type CrudResult struct {
 	Page      string   // the .lyng file
 	Migration string   // the migration, when Fields were given
 	Route     string   // "/blog-posts"
+	Component string   // "my-app/ui/pages/blogposts.Index"
 	Table     string   // "blog_posts"
 	LeftOut   []string // columns that look like secrets or rights
 }
@@ -156,12 +163,19 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		return nil, errors.New("an ability and public exclude each other")
 	}
 	c := &crudPage{model: model, table: TableName(model), opt: opt, fields: opt.Fields}
+	if opt.Table != "" {
+		if !reCrudTable.MatchString(opt.Table) {
+			return nil, fmt.Errorf("table name %q must be letters, digits and _, e.g. blog_posts", opt.Table)
+		}
+		c.table = opt.Table
+	}
 	c.noun = strings.ReplaceAll(snakeCase(model), "_", " ")
 	c.title = strings.ReplaceAll(c.table, "_", " ")
 	c.title = strings.ToUpper(c.title[:1]) + c.title[1:]
 	c.created, c.updated = true, true
-	res := &CrudResult{Table: c.table, Route: "/" + strings.ReplaceAll(c.table, "_", "-")}
-	if len(c.fields) == 0 {
+	res := &CrudResult{Table: c.table, Route: "/" + strings.ToLower(strings.ReplaceAll(c.table, "_", "-"))}
+	newTable := len(opt.Fields) > 0 && len(opt.Columns) == 0
+	if !newTable {
 		if err := c.fromColumns(res); err != nil {
 			return nil, err
 		}
@@ -171,11 +185,15 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 	if err != nil {
 		return nil, err
 	}
-	pkg := strings.ReplaceAll(c.table, "_", "")
+	pagesDir, migrationsDir, err := folders(absDir)
+	if err != nil {
+		return nil, err
+	}
+	pkg := strings.ToLower(strings.ReplaceAll(c.table, "_", ""))
 	if token.IsKeyword(pkg) {
 		pkg += "page"
 	}
-	res.Page, err = ConfinedPath(absDir, "ui", "pages", pkg, "index.lyng")
+	res.Page, err = ConfinedPath(absDir, filepath.FromSlash(pagesDir), pkg, "index.lyng")
 	if err != nil {
 		return nil, err
 	}
@@ -195,10 +213,12 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		login = login || p.Pattern == "/login"
 	}
 
+	res.Component = path.Join(project.ModulePath, pagesDir, pkg) + ".Index"
+
 	migrations := ""
 	var migration string
-	if len(opt.Fields) > 0 {
-		dir, err := ConfinedPath(absDir, filepath.FromSlash(db.MigrationsDir))
+	if newTable {
+		dir, err := ConfinedPath(absDir, filepath.FromSlash(migrationsDir))
 		if err != nil {
 			return nil, err
 		}
@@ -208,7 +228,7 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		name := time.Now().UTC().Format("20060102_150405") + "_create_" + c.table
 		res.Migration = filepath.Join(dir, name+".go")
 		migration = c.migration(name)
-		migrations = project.ModulePath + "/" + db.MigrationsDir
+		migrations = path.Join(project.ModulePath, migrationsDir)
 	}
 	page := c.page(pkg, res.Route, login, migrations)
 
@@ -243,6 +263,49 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 	return res, nil
 }
 
+// folders returns the pages and the migrations folder of the project, relative to it and with slashes: lyn.json's,
+// else the standard ones. (db.MigrationsDir is an absolute path in an app that called db.UseProject.)
+func folders(absDir string) (pages, migrations string, err error) {
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(absDir, "lyn.json"))
+	pages, migrations = cfg.Pages, cfg.Migrations
+	if pages == "" {
+		pages = "ui/pages"
+		if _, hasUI := cfg.Sources["ui"]; !hasUI && len(cfg.Sources) > 0 {
+			sources := slices.Sorted(maps.Keys(cfg.Sources))
+			pages = path.Join(filepath.ToSlash(sources[0]), "pages")
+		}
+	}
+	if migrations == "" {
+		migrations = db.MigrationsDir
+	}
+	if pages, err = inProject(absDir, pages); err != nil {
+		return "", "", err
+	}
+	migrations, err = inProject(absDir, migrations)
+	return pages, migrations, err
+}
+
+// inProject is dir relative to the project, or an error when it is outside: Go can't import a package there.
+func inProject(absDir, dir string) (string, error) {
+	dir = filepath.FromSlash(dir)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(absDir, dir)
+	}
+	rel, err := filepath.Rel(absDir, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// one of the two may be written through a symlink (/tmp and /private/tmp on macOS)
+		realRoot, e1 := filepath.EvalSymlinks(absDir)
+		realDir, e2 := filepath.EvalSymlinks(dir)
+		if e1 == nil && e2 == nil {
+			rel, err = filepath.Rel(realRoot, realDir)
+		}
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("the folder %s is outside the project", dir)
+		}
+	}
+	return filepath.ToSlash(rel), nil
+}
+
 func sameFile(file, dir, want string) bool {
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(dir, file)
@@ -265,6 +328,27 @@ func TableName(model string) string {
 		return s + "es"
 	}
 	return s + "s"
+}
+
+// ModelName is the model a table holds: "BlogPost" for "blog_posts", "Category" for "categories".
+func ModelName(table string) string {
+	s := table
+	lower := strings.ToLower(s)
+	switch {
+	case strings.HasSuffix(lower, "ies") && len(s) > 4:
+		s = s[:len(s)-3] + "y"
+	case strings.HasSuffix(lower, "uses") && len(s) > 4 && !strings.HasSuffix(lower, "ouses") && !strings.HasSuffix(lower, "auses"):
+		s = s[:len(s)-2] // statuses, not houses
+	case strings.HasSuffix(lower, "sses"), strings.HasSuffix(lower, "xes"), strings.HasSuffix(lower, "ches"), strings.HasSuffix(lower, "shes"):
+		s = s[:len(s)-2]
+	case strings.HasSuffix(lower, "s") && len(s) > 1 && !strings.HasSuffix(lower, "ss") && !strings.HasSuffix(lower, "us") && !strings.HasSuffix(lower, "is"):
+		s = s[:len(s)-1]
+	}
+	var b strings.Builder
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '-' || r == ' ' }) {
+		b.WriteString(strings.ToUpper(part[:1]) + part[1:])
+	}
+	return b.String()
 }
 
 func (f CrudField) goName() string {
@@ -292,9 +376,11 @@ type crudPage struct {
 }
 
 func (c *crudPage) fromColumns(res *CrudResult) error {
-	c.created, c.updated = false, false
+	c.created, c.updated, c.fields = false, false, nil
 	hasID := false
+	names := map[string]bool{}
 	for _, col := range c.opt.Columns {
+		names[col.Name] = true
 		name := strings.ToLower(col.Name)
 		switch name {
 		case "id":
@@ -317,6 +403,14 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 		f := CrudField{Name: name, Type: crudType(name, col.Type)}
 		f.Required = col.Required && f.Type != "boolean"
 		c.fields = append(c.fields, f)
+	}
+	if len(c.opt.Fields) > 0 {
+		c.fields, res.LeftOut = c.opt.Fields, nil
+		for _, f := range c.fields {
+			if !names[f.Name] {
+				return fmt.Errorf("table %s has no column %s", c.table, f.Name)
+			}
+		}
 	}
 	switch {
 	case len(c.opt.Columns) == 0:

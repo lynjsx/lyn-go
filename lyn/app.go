@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"runtime"
 	runtimedebug "runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -38,6 +39,31 @@ type ProjectConfig struct {
 	Migrations string     `json:"migrations,omitempty"` // defaults to "database/migrations"
 	Port       int        `json:"port,omitempty"`       // the port `lyn serve` listens on (default 8080)
 	BasePath   string     `json:"basePath,omitempty"`   // see App.Mount
+
+	// NoPages is "pages": false: no folder's components are pages by their name (//lyn:route still works)
+	NoPages bool `json:"-"`
+}
+
+// UnmarshalJSON reads lyn.json's object. "pages" is a folder, or false for none.
+func (c *ProjectConfig) UnmarshalJSON(b []byte) error {
+	type plain ProjectConfig
+	v := struct {
+		*plain
+		Pages any `json:"pages"`
+	}{plain: (*plain)(c)}
+	err := json.Unmarshal(b, &v)
+	switch pages := v.Pages.(type) {
+	case nil:
+	case string:
+		c.Pages = pages
+	case bool:
+		c.NoPages = !pages
+	default:
+		if err == nil {
+			err = &json.UnmarshalTypeError{Value: fmt.Sprintf("%T", pages), Type: reflect.TypeOf(""), Struct: "lyn.json", Field: "pages"}
+		}
+	}
+	return err
 }
 
 // SourceDirs is lyn.json's "sources": the folders whose .lyng files belong to the project. Go takes each file's
@@ -65,7 +91,8 @@ func (s *SourceDirs) UnmarshalJSON(b []byte) error {
 }
 
 // ReadProjectConfig reads the lyn.json at path. A missing file gives the zero ProjectConfig and no error.
-// Old spellings still work and print one notice each per process naming the new one.
+// Old spellings still work and print one notice each per process naming the new one. A key with a value of the
+// wrong type ("port": "x") is an error, and the config returned with it has the other keys.
 func ReadProjectConfig(path string) (ProjectConfig, error) {
 	var cfg ProjectConfig
 	data, err := os.ReadFile(path)
@@ -75,14 +102,18 @@ func ReadProjectConfig(path string) (ProjectConfig, error) {
 		}
 		return cfg, err
 	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return ProjectConfig{}, fmt.Errorf("%s: %w", path, err)
+	if err = json.Unmarshal(data, &cfg); err != nil {
+		var wrongType *json.UnmarshalTypeError
+		if !errors.As(err, &wrongType) {
+			return ProjectConfig{}, fmt.Errorf("%s: %w", path, err)
+		}
+		err = fmt.Errorf("%s: %w", path, err)
 	}
 	if cfg.Navigation == "ssr" {
 		// "ssr" was Lyn-Go's name for what every Lyn port now calls "mpa"
 		configNotice(`lyn.json: "navigation": "ssr" is now "mpa" (both work)`)
 	}
-	return cfg, nil
+	return cfg, err
 }
 
 // IsMPA reports whether lyn.json asks for whole-page navigation ("mpa", or its old name "ssr").
@@ -95,8 +126,15 @@ var (
 	ConfigNoticeOutput io.Writer = os.Stderr
 )
 
+// envConfigNotices is set for the app process `lyn serve` starts: `lyn serve` has read lyn.json and printed
+// its notices already, and starts the app again on every change.
+const envConfigNotices = "LYN_CONFIG_NOTICES"
+
 // configNotice prints msg once per process.
 func configNotice(msg string) {
+	if os.Getenv(envConfigNotices) == "off" {
+		return
+	}
 	configNoticeMu.Lock()
 	defer configNoticeMu.Unlock()
 	if configNoticeSeen[msg] {
@@ -154,10 +192,12 @@ type RequestRecord struct {
 	Pattern         string            `json:"pattern,omitempty"` // the matched page or endpoint pattern
 	Handler         string            `json:"handler,omitempty"` // its component or function (an RPC: the function)
 	RouteParams     map[string]string `json:"routeParams,omitempty"`
-	RPCArgs         json.RawMessage   `json:"rpcArgs,omitempty"`
+	RPC             []RPCNote         `json:"rpc,omitempty"`      // the server functions it called (several in a batch)
+	RPCBatch        bool              `json:"rpcBatch,omitempty"` // they came as {"batch": [...]}
+	Body            string            `json:"-"`                  // a JSON or form body of an endpoint or page, as the handler read it
 	ResponseHeaders http.Header       `json:"responseHeaders,omitempty"`
 	ResponseSize    int64             `json:"responseSize"`
-	ResponsePreview string            `json:"responsePreview,omitempty"` // the start of a JSON or text answer
+	ResponsePreview string            `json:"responsePreview,omitempty"` // a JSON or text answer (its start, when it is long)
 	Queries         []QueryNote       `json:"queries,omitempty"`
 	QueryCount      int               `json:"queryCount"`
 	TotalSQLMs      float64           `json:"totalSqlMs"`
@@ -166,8 +206,9 @@ type RequestRecord struct {
 	Request *http.Request `json:"-"`
 }
 
-// responsePreviewBytes is how much of a JSON or text answer the profiler keeps.
-const responsePreviewBytes = 4096
+// ProfiledBodyBytes is how much of a JSON or text body RequestRecord keeps. A profiler can only find the
+// secrets in whole JSON: a Body or ResponsePreview of this length may have been cut.
+const ProfiledBodyBytes = 64 << 10
 
 // ProfilerHook records HTTP requests when Lyn Studio / dev profiling is enabled.
 type ProfilerHook func(rec RequestRecord)
@@ -252,15 +293,15 @@ func FromConfig(path string) *App {
 	if err == nil {
 		app.BaseDir = filepath.Dir(abs)
 	}
-	if cfg, err := ReadProjectConfig(path); err == nil {
-		app.Config = cfg
-		if cfg.IsMPA() {
-			app.SPA = false
-		} else if cfg.Navigation == "spa" {
-			app.SPA = true
-		}
-	} else {
+	cfg, err := ReadProjectConfig(path)
+	if err != nil {
 		log.Printf("lyn: %v", err)
+	}
+	app.Config = cfg
+	if cfg.IsMPA() {
+		app.SPA = false
+	} else if cfg.Navigation == "spa" {
+		app.SPA = true
 	}
 	if app.Config.PublicDir == "" {
 		app.Config.PublicDir = "public"
@@ -350,7 +391,7 @@ func (sr *statusRecorder) Write(b []byte) (int, error) {
 	n, err := sr.ResponseWriter.Write(b)
 	if sr.profiled {
 		sr.size += int64(n)
-		if room := responsePreviewBytes - len(sr.preview); room > 0 && previewable(sr.Header().Get("Content-Type")) {
+		if room := ProfiledBodyBytes - len(sr.preview); room > 0 && previewable(sr.Header().Get("Content-Type")) {
 			if room > n {
 				room = n
 			}
@@ -390,6 +431,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	sr := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	var notes *requestNotes
+	var body *bodyNote
 	var pattern, handler string
 	var routeParams map[string]string
 	if a.OnRequest != nil {
@@ -397,16 +439,26 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 		var ctx context.Context
 		ctx, notes = withRequestNotes(r.Context())
 		r = r.WithContext(ctx)
+		if r.Body != nil && r.Body != http.NoBody && notableBody(r.Header.Get("Content-Type")) {
+			body = &bodyNote{ReadCloser: r.Body}
+			r.Body = body
+		}
 	}
 	r = r.WithContext(WithHTTP(r.Context(), sr, r))
 	kind := "page"
 	debug := a.debugOutput()
 	applySecurityHeaders(sr.Header(), a.SecurityHeaders)
 	record := func(status int, errText string) RequestRecord {
-		queries, count, totalMs, fn, args := notes.snapshot()
+		queries, count, totalMs, calls, batch := notes.snapshot()
 		h := handler
-		if fn != "" {
-			h = fn
+		if len(calls) > 0 {
+			var names []string
+			for _, c := range calls {
+				if !slices.Contains(names, c.Fn) {
+					names = append(names, c.Fn)
+				}
+			}
+			h = strings.Join(names, ", ")
 		}
 		uri := r.URL.Path
 		if r.URL.RawQuery != "" {
@@ -426,7 +478,9 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 			Pattern:         pattern,
 			Handler:         h,
 			RouteParams:     routeParams,
-			RPCArgs:         args,
+			RPC:             calls,
+			RPCBatch:        batch,
+			Body:            body.String(),
 			ResponseHeaders: sr.Header().Clone(),
 			ResponseSize:    sr.size,
 			ResponsePreview: string(sr.preview),

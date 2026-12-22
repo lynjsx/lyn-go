@@ -50,7 +50,7 @@ func studioText() map[string]string {
 		"envEmpty":           "No .env variables loaded via config.LoadEnv()",
 		"cacheEmpty":         "Nothing is cached. Keep a slow result with <code>cache.Remember(ctx, key, ttl, fn)</code>.",
 		"servicesEmpty":      `No remote microservices registered. Call <code>service.Register(service.Config{Name: "billing", URL: "http://.../_lyn/rpc", Prefixes: []string{"billing."}})</code> in app/boot.go.`,
-		"rpcPlaceholder":     "Server function name (e.g. pages.SaveName)",
+		"rpcPlaceholder":     "Server function name (e.g. my-app/ui/pages.SaveName)",
 		"middlewareEmpty":    "No global middlewares registered via <code>app.Use(...)</code>.",
 		"accountsEmpty":      "No accounts discovered. Connect a DB with a <code>users</code> table or set <code>auth.Default.Provider</code> to an <code>auth.UserProvider</code>.",
 		"dbNotConnected":     `No database connected. Call <code>db.Connect("sqlite", "database/app.sqlite")</code> in app/boot.go, or set <code>"database"</code> in lyn.json and link a SQLite driver.`,

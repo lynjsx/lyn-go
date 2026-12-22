@@ -2,6 +2,8 @@ package dev
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +94,20 @@ func NewStudio(rootDir string, app *lyn.App) *Studio {
 		return s
 	}
 	prof.UserOf = s.requestUser
+	prof.ParamsOf = func(fn string) ([]string, bool) {
+		if s.App == nil || s.App.Server == nil {
+			return nil, false
+		}
+		meta, ok := s.App.Server.Get(fn)
+		if !ok {
+			return nil, false
+		}
+		names := make([]string, len(meta.Params))
+		for i, param := range meta.Params {
+			names[i] = param.Name
+		}
+		return names, true
+	}
 	if app != nil {
 		app.OnRequest = prof.RecordRequest
 		app.OnPanic = PanicHook(rootDir)
@@ -558,15 +574,8 @@ func paramList(params []lyn.ParamMeta) []map[string]any {
 	return out
 }
 
-// shortFQN turns "github.com/x/app/ui/pages.SaveName" into "pages.SaveName", as server functions are named.
-func shortFQN(fqn string) string {
-	if i := strings.LastIndex(fqn, "/"); i >= 0 {
-		return fqn[i+1:]
-	}
-	return fqn
-}
-
-// fnSites finds the line each server function is declared on and the files that call it.
+// fnSites finds the line each server function is declared on and the files that call it, by its full name
+// ("my-app/ui/pages.SaveName"), which is also its name on /_lyn/rpc.
 func (s *Studio) fnSites() (lines map[string]int, callers map[string][]string) {
 	lines, callers = map[string]int{}, map[string][]string{}
 	res, _ := s.project()
@@ -575,13 +584,12 @@ func (s *Studio) fnSites() (lines map[string]int, callers map[string][]string) {
 	}
 	for _, fn := range res.RPCFuncs {
 		if fn.Unit != nil && fn.FuncDecl != nil && fn.Unit.Fset != nil {
-			lines[shortFQN(fn.FQN)] = fn.Unit.Fset.Position(fn.FuncDecl.Pos()).Line
+			lines[fn.FQN] = fn.Unit.Fset.Position(fn.FuncDecl.Pos()).Line
 		}
 	}
 	for _, cf := range res.Compiled {
 		for fqn := range cf.ServerCalls {
-			k := shortFQN(fqn)
-			callers[k] = append(callers[k], s.relPath(cf.SourceFile))
+			callers[fqn] = append(callers[fqn], s.relPath(cf.SourceFile))
 		}
 	}
 	for k := range callers {
@@ -710,25 +718,37 @@ func (s *Studio) requestUser(r *http.Request) (map[string]any, bool) {
 	if s.Auth == nil {
 		return nil, false
 	}
-	return userMap(s.Auth.User(r)), s.sessionImpersonation(r) != nil
+	return userMap(s.Auth.User(r)), s.isImpersonating(r)
 }
 
-// sessionImpersonation returns the user impersonated for r's own session (falling back to
-// the legacy process-global override, which Studio no longer sets).
-func (s *Studio) sessionImpersonation(r *http.Request) *auth.User {
+// isImpersonating reports whether r's own session impersonates somebody (or the legacy process-global
+// override, which Studio no longer sets, is on).
+func (s *Studio) isImpersonating(r *http.Request) bool {
 	if s.Auth == nil {
+		return false
+	}
+	return s.sessionValue(r, "impersonated_user_id") != "" || s.Auth.ImpersonatedUser() != nil
+}
+
+func (s *Studio) sessionValue(r *http.Request, key string) string {
+	if s.Auth == nil || s.Auth.Sessions == nil {
+		return ""
+	}
+	sess := s.Auth.Sessions.Lookup(r)
+	if sess == nil {
+		return ""
+	}
+	v, _ := sess.GetValue(key)
+	str, _ := v.(string)
+	return str
+}
+
+// impersonatorID is the id of the account r's session signed in as when it is impersonating another one, or nil.
+func (s *Studio) impersonatorID(r *http.Request) any {
+	if !s.isImpersonating(r) {
 		return nil
 	}
-	if s.Auth.Sessions != nil {
-		if sess := s.Auth.Sessions.Lookup(r); sess != nil {
-			if v, ok := sess.GetValue("impersonated_user"); ok {
-				if u, ok := v.(*auth.User); ok && u != nil {
-					return u
-				}
-			}
-		}
-	}
-	return s.Auth.ImpersonatedUser()
+	return nullIfEmpty(s.sessionValue(r, "auth_user_id"))
 }
 
 // accounts lists up to limit users to impersonate: the auth provider's, else the database's users table.
@@ -762,7 +782,7 @@ func (s *Studio) apiImpersonation(r *http.Request) map[string]any {
 		accounts = append(accounts, userMap(u))
 	}
 	return map[string]any{
-		"currentUser": current, "isImpersonating": s.sessionImpersonation(r) != nil, "impersonatorId": nil,
+		"currentUser": current, "isImpersonating": s.isImpersonating(r), "impersonatorId": s.impersonatorID(r),
 		"accounts": accounts,
 	}
 }
@@ -803,12 +823,15 @@ func (s *Studio) apiImpersonateStart(w http.ResponseWriter, r *http.Request) (an
 	}
 	// Per-session impersonation: only the developer's own browser session is affected.
 	s.Auth.ImpersonateSession(w, r, target)
-	return map[string]any{"ok": true, "currentUser": userMap(target), "isImpersonating": true, "impersonatorId": nil}, nil
+	return map[string]any{"ok": true, "currentUser": userMap(target), "isImpersonating": true, "impersonatorId": s.impersonatorID(r)}, nil
 }
 
 func (s *Studio) apiImpersonateStop(w http.ResponseWriter, r *http.Request) (any, error) {
 	var current map[string]any
 	if s.Auth != nil {
+		if !s.isImpersonating(r) && s.Auth.Sessions != nil {
+			s.Auth.Logout(w, r) // the button is "Stop Impersonating / Sign Out": nothing to stop, so sign out
+		}
 		s.Auth.StopImpersonatingSession(w, r)
 		s.Auth.StopImpersonating() // clear any legacy process-global override too
 		current = userMap(s.Auth.User(r))
@@ -1092,11 +1115,34 @@ func (s *Studio) queueStats(ctx context.Context) map[string]any {
 	return map[string]any{"pending": st.Pending, "delayed": st.Delayed, "reserved": st.Reserved, "failed": st.Failed, "queues": queues}
 }
 
-func timeOrNil(t time.Time) any {
+// unixOrNil is a time as the queue tab reads it: seconds since the epoch.
+func unixOrNil(t time.Time) any {
 	if t.IsZero() {
 		return nil
 	}
-	return t.UTC().Format(time.RFC3339)
+	return t.Unix()
+}
+
+// failedJobNumber is the id of a failed job in Studio. lyn-go's job ids are strings ("job_1f..."), and Studio's
+// page sends the id back as a number, so a failed job gets one made from its id; queue/retry and queue/forget
+// take either.
+func failedJobNumber(id string) int64 {
+	sum := sha256.Sum256([]byte(id))
+	return int64(binary.BigEndian.Uint64(sum[:8]) >> 11) // 53 bits: exact as a JavaScript number
+}
+
+// failedJobID is the queue's id of the failed job that a request names by number or by id.
+func failedJobID(ctx context.Context, drv queue.Driver, id string) string {
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+		if failed, err := drv.Failed(ctx); err == nil {
+			for _, f := range failed {
+				if failedJobNumber(f.ID) == n {
+					return f.ID
+				}
+			}
+		}
+	}
+	return id
 }
 
 func payloadOf(raw json.RawMessage) any {
@@ -1125,21 +1171,22 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 		jobs = append(jobs, map[string]any{
 			"id": env.ID, "queue": queueName(env.Queue), "name": env.Name, "payload": payloadOf(env.Payload),
 			"attempts": env.Attempts, "maxAttempts": env.MaxTries, "priority": env.Priority,
-			"availableAt": timeOrNil(env.AvailableAt), "reservedAt": timeOrNil(env.ReservedAt),
+			"availableAt": unixOrNil(env.AvailableAt), "reservedAt": unixOrNil(env.ReservedAt),
 			"reservedBy": nullIfEmpty(env.ReservedBy), "uniqueKey": nullIfEmpty(env.UniqueKey), "lastError": nil,
-			"createdAt": timeOrNil(env.CreatedAt),
+			"createdAt": unixOrNil(env.CreatedAt),
 		})
 	}
 	failedOut := []map[string]any{}
 	for i := len(failed) - 1; i >= 0 && len(failedOut) < 50; i-- {
 		f := failed[i]
 		failedOut = append(failedOut, map[string]any{
-			"id": f.ID, "queue": queueName(f.Queue), "name": f.Name, "payload": payloadOf(f.Payload),
+			"id": failedJobNumber(f.ID), "jobId": f.ID, "queue": queueName(f.Queue), "name": f.Name,
+			"payload":         string(f.Payload), // the page shows it as it is stored
 			"exception_class": "error", "error_message": f.Error, "attempts": f.Attempts,
-			"failed_at": timeOrNil(f.FailedAt),
+			"failed_at": unixOrNil(f.FailedAt),
 		})
 	}
-	names := map[string][2]string{}
+	names := map[string][2]string{} // of jobs whose progress was reported from outside the job
 	for _, env := range pending {
 		names[env.ID] = [2]string{queueName(env.Queue), env.Name}
 	}
@@ -1154,10 +1201,13 @@ func (s *Studio) apiQueue(ctx context.Context) (any, error) {
 			break
 		}
 		n := names[p.JobID]
+		if p.Name != "" {
+			n = [2]string{queueName(p.Queue), p.Name}
+		}
 		progress = append(progress, map[string]any{
 			"jobId": p.JobID, "queue": nullIfEmpty(n[0]), "name": nullIfEmpty(n[1]), "status": p.Status,
 			"progress": p.Progress, "message": nullIfEmpty(p.Message), "error": nullIfEmpty(p.Error),
-			"updatedAt": timeOrNil(p.UpdatedAt),
+			"updatedAt": unixOrNil(p.UpdatedAt),
 		})
 	}
 	return map[string]any{
@@ -1262,6 +1312,7 @@ func (s *Studio) apiQueueRetry(r *http.Request) (any, error) {
 	if id == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
 	}
+	id = failedJobID(ctx, drv, id)
 	if err := drv.RetryFailed(ctx, id); err != nil {
 		return nil, errStatus(http.StatusNotFound, err.Error())
 	}
@@ -1285,7 +1336,7 @@ func (s *Studio) apiQueueForget(r *http.Request) (any, error) {
 	if id == "" {
 		return nil, errStatus(http.StatusBadRequest, "Specify a failed job id or all=true")
 	}
-	ok, err := queue.Default.ForgetFailed(ctx, id)
+	ok, err := queue.Default.ForgetFailed(ctx, failedJobID(ctx, queue.Default.Driver(), id))
 	if err != nil {
 		return nil, err
 	}

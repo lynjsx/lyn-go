@@ -504,7 +504,7 @@ func startAppProcess(binPath, dir, addr string, extraEnv []string, timeout time.
 	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = io.MultiWriter(os.Stderr, bindFail)
-	cmd.Env = append(append(os.Environ(), extraEnv...), "LYN_DEV_PARENT=stdin")
+	cmd.Env = append(append(os.Environ(), extraEnv...), "LYN_DEV_PARENT=stdin", "LYN_CONFIG_NOTICES=off")
 	// Never written to: it closes when this process ends, even when killed, and the app then ends too
 	// (exitWithDevParent in package lyn). cmd keeps it open until then.
 	if _, err := cmd.StdinPipe(); err != nil {

@@ -51,7 +51,8 @@ type ProfiledRoute struct {
 	Params  map[string]string `json:"params"`
 }
 
-// ProfiledParams are a request's inputs: query, path parameters and the RPC arguments (redacted).
+// ProfiledParams are a request's inputs: query, path parameters, body and server function calls (redacted).
+// For a call, body and rpc are both {fn, args}, or {batch: [{fn, args}, ...]}.
 type ProfiledParams struct {
 	Query map[string]any    `json:"query"`
 	Route map[string]string `json:"route"`
@@ -82,6 +83,9 @@ type Profiler struct {
 	seq      atomic.Uint64
 	// UserOf returns the signed-in user of a request (Studio sets it to its auth manager's)
 	UserOf func(r *http.Request) (user map[string]any, impersonating bool)
+	// ParamsOf names a server function's parameters, in order. A browser sends arguments by position, so
+	// the names say which of them are secrets.
+	ParamsOf func(fn string) (names []string, ok bool)
 }
 
 // NewProfiler creates a new Profiler instance.
@@ -131,21 +135,23 @@ func (p *Profiler) RecordRequest(rec lyn.RequestRecord) {
 	if entry.Queries == nil {
 		entry.Queries = []lyn.QueryNote{}
 	}
-	if len(rec.RPCArgs) > 0 {
-		var args any
-		if json.Unmarshal(rec.RPCArgs, &args) == nil {
-			args = RedactValue(args)
-			entry.Params.Body = args
-			entry.Params.RPC = map[string]any{"fn": rec.Handler, "args": args}
+	switch {
+	case len(rec.RPC) > 0:
+		calls := make([]any, len(rec.RPC))
+		for i, c := range rec.RPC {
+			calls[i] = map[string]any{"fn": c.Fn, "args": p.redactedArgs(c)}
 		}
+		if rec.RPCBatch {
+			entry.Params.RPC = map[string]any{"batch": calls}
+		} else {
+			entry.Params.RPC = calls[0]
+		}
+		entry.Params.Body = entry.Params.RPC
+	case rec.Body != "":
+		entry.Params.Body = redactedBody(rec.Body, rec.Headers.Get("Content-Type"))
 	}
 	if rec.ResponsePreview != "" {
-		var v any
-		if json.Unmarshal([]byte(rec.ResponsePreview), &v) == nil {
-			entry.Response.Preview = RedactValue(v)
-		} else {
-			entry.Response.Preview = rec.ResponsePreview // a cut-off or text answer, as it is
-		}
+		entry.Response.Preview = redactedPreview(rec.ResponsePreview, rec.ResponseHeaders.Get("Content-Type"))
 	}
 	if rec.Error != "" {
 		entry.Error = rec.Error
@@ -159,6 +165,102 @@ func (p *Profiler) RecordRequest(rec lyn.RequestRecord) {
 		p.requests = p.requests[len(p.requests)-maxProfilerEntries:]
 	}
 	p.mu.Unlock()
+}
+
+// redactedArgs is the arguments of a call with its secrets masked: by the parameter's name for arguments sent
+// by position, and every string of a function whose parameters are unknown.
+func (p *Profiler) redactedArgs(call lyn.RPCNote) any {
+	var args any
+	if len(call.Args) == 0 || json.Unmarshal(call.Args, &args) != nil {
+		return []any{}
+	}
+	list, ok := args.([]any)
+	if !ok {
+		return RedactValue(args)
+	}
+	var names []string
+	known := false
+	if p.ParamsOf != nil {
+		names, known = p.ParamsOf(call.Fn)
+	}
+	out := make([]any, len(list))
+	for i, v := range list {
+		switch {
+		case !known || i >= len(names):
+			out[i] = maskStrings(v)
+		case sensitiveKey(names[i]):
+			out[i] = redacted
+		default:
+			out[i] = RedactValue(v)
+		}
+	}
+	return out
+}
+
+// maskStrings masks every string in decoded JSON.
+func maskStrings(v any) any {
+	switch t := v.(type) {
+	case string:
+		return redacted
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = maskStrings(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = maskStrings(val)
+		}
+		return out
+	}
+	return v
+}
+
+// maxPreviewBytes is how much of a body Studio shows.
+const maxPreviewBytes = 4096
+
+// redactedBody is a JSON or form request body as decoded values, secrets masked. One that can't be decoded
+// (it was cut, or isn't what it says) isn't shown: a secret in it couldn't be found.
+func redactedBody(body, contentType string) any {
+	if strings.HasPrefix(strings.ToLower(contentType), "application/x-www-form-urlencoded") {
+		if len(body) >= lyn.ProfiledBodyBytes {
+			return fmt.Sprintf("(a form of %d KB or more: not shown)", lyn.ProfiledBodyBytes>>10)
+		}
+		return redactedQuery("?" + body)
+	}
+	return redactedJSON(body)
+}
+
+// redactedPreview is what Studio shows of an answer: decoded JSON with its secrets masked, or plain text.
+func redactedPreview(preview, contentType string) any {
+	if !strings.Contains(strings.ToLower(contentType), "json") {
+		return cutText(preview)
+	}
+	v := redactedJSON(preview)
+	if b, err := json.Marshal(v); err == nil && len(b) > maxPreviewBytes {
+		return cutText(string(b))
+	}
+	return v
+}
+
+func redactedJSON(text string) any {
+	var v any
+	if err := json.Unmarshal([]byte(text), &v); err != nil {
+		if len(text) >= lyn.ProfiledBodyBytes {
+			return fmt.Sprintf("(JSON of %d KB or more: not shown)", lyn.ProfiledBodyBytes>>10)
+		}
+		return "(not valid JSON: not shown)"
+	}
+	return RedactValue(v)
+}
+
+func cutText(s string) string {
+	if len(s) <= maxPreviewBytes {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxPreviewBytes], "") + "…"
 }
 
 func hostOnly(addr string) string {
@@ -185,7 +287,7 @@ func redactedQuery(uri string) map[string]any {
 	vals, _ := url.ParseQuery(q)
 	for k, v := range vals {
 		switch {
-		case containsAny(strings.ToLower(k), sensitiveQueryParts):
+		case containsAny(strings.ToLower(k), sensitiveQueryParts), sensitiveKey(k):
 			out[k] = redacted
 		case len(v) == 1:
 			out[k] = v[0]
@@ -202,7 +304,7 @@ func RedactValue(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			if containsAny(strings.ToLower(k), sensitiveHeaderParts) {
+			if sensitiveKey(k) {
 				out[k] = redacted
 			} else {
 				out[k] = RedactValue(val)
@@ -266,6 +368,19 @@ var sensitiveHeaderParts = []string{
 	"auth", "cookie", "token", "secret", "key", "password", "passwd", "session",
 	"csrf", "xsrf", "signature", "credential",
 }
+
+// sensitiveKey reports whether a JSON key or a parameter of this name holds a secret.
+func sensitiveKey(name string) bool {
+	k := strings.ToLower(name)
+	switch k {
+	case "pass", "pin", "otp", "cvv", "cvc", "ssn":
+		return true
+	}
+	return containsAny(k, sensitiveHeaderParts) || containsAny(k, sensitiveKeyParts)
+}
+
+// sensitiveKeyParts: besides sensitiveHeaderParts, what a secret's name in a JSON body or a parameter list contains.
+var sensitiveKeyParts = []string{"pwd", "passphrase", "passcode", "creditcard", "credit_card", "cardnumber", "card_number"}
 
 // sensitiveQueryParts: query parameters whose lower-cased name contains one of these are masked.
 var sensitiveQueryParts = []string{

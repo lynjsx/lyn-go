@@ -1186,10 +1186,7 @@ func loadProjectConfig(dir string) lyn.ProjectConfig {
 		Navigation: "spa",
 		PublicDir:  "public",
 	}
-	parsed, err := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json"))
-	if err != nil {
-		return cfg
-	}
+	parsed, _ := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json")) // FromConfig reports a broken one
 	defaults := cfg
 	cfg = parsed
 	if len(cfg.Sources) == 0 {
@@ -1262,6 +1259,9 @@ func discoverLynFiles(root string, cfg lyn.ProjectConfig) ([]string, error) {
 }
 
 func findPagesRoots(cfg lyn.ProjectConfig) []string {
+	if cfg.NoPages {
+		return nil
+	}
 	if cfg.Pages != "" {
 		return []string{strings.Trim(filepath.ToSlash(cfg.Pages), "/")}
 	}

@@ -3,6 +3,8 @@ package lyn
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"strings"
 	"sync"
 )
 
@@ -27,8 +29,14 @@ type requestNotes struct {
 	queries []QueryNote
 	dropped int
 	totalMs float64
-	rpcFn   string
-	rpcArgs json.RawMessage
+	rpc     []RPCNote
+	batch   bool
+}
+
+// RPCNote is one call of a server function in a request, with its arguments as they were sent.
+type RPCNote struct {
+	Fn   string          `json:"fn"`
+	Args json.RawMessage `json:"args,omitempty"`
 }
 
 type requestNotesKey struct{}
@@ -66,19 +74,52 @@ func NoteQuery(ctx context.Context, q QueryNote) {
 // NotingQueries reports whether ctx belongs to a request whose queries a profiler records.
 func NotingQueries(ctx context.Context) bool { return notesFrom(ctx) != nil }
 
-func noteRPC(ctx context.Context, fn string, args json.RawMessage) {
+func noteRPC(ctx context.Context, fn string, args json.RawMessage, batch bool) {
 	if n := notesFrom(ctx); n != nil {
 		n.mu.Lock()
-		n.rpcFn, n.rpcArgs = fn, append(json.RawMessage(nil), args...)
+		n.rpc = append(n.rpc, RPCNote{Fn: fn, Args: append(json.RawMessage(nil), args...)})
+		n.batch = batch
 		n.mu.Unlock()
 	}
 }
 
-func (n *requestNotes) snapshot() (queries []QueryNote, count int, totalMs float64, fn string, args json.RawMessage) {
+func (n *requestNotes) snapshot() (queries []QueryNote, count int, totalMs float64, rpc []RPCNote, batch bool) {
 	if n == nil {
-		return nil, 0, 0, "", nil
+		return nil, 0, 0, nil, false
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return append([]QueryNote(nil), n.queries...), len(n.queries) + n.dropped, n.totalMs, n.rpcFn, n.rpcArgs
+	return append([]QueryNote(nil), n.queries...), len(n.queries) + n.dropped, n.totalMs, append([]RPCNote(nil), n.rpc...), n.batch
+}
+
+// bodyNote keeps the start of a request body while its handler reads it: the profiler never reads one itself.
+type bodyNote struct {
+	io.ReadCloser
+	mu    sync.Mutex
+	start []byte
+}
+
+func (b *bodyNote) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.mu.Lock()
+	if room := ProfiledBodyBytes - len(b.start); room > 0 && n > 0 {
+		b.start = append(b.start, p[:min(room, n)]...)
+	}
+	b.mu.Unlock()
+	return n, err
+}
+
+func (b *bodyNote) String() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.start)
+}
+
+// notableBody reports whether a profiler may keep a request body of this content type: JSON and forms, not files.
+func notableBody(contentType string) bool {
+	ct := strings.ToLower(contentType)
+	return strings.Contains(ct, "json") || strings.HasPrefix(ct, "application/x-www-form-urlencoded")
 }

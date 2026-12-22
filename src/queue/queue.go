@@ -60,6 +60,11 @@ type ProgressInfo struct {
 	Result    any       `json:"result,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	// The job's name and queue, for tools such as Lyn Studio: not part of the JSON a browser may be sent.
+	// Empty when progress was reported from outside a job, or read from a ProgressStore.
+	Name  string `json:"-"`
+	Queue string `json:"-"`
 }
 
 // publicJobError replaces ProgressInfo.Error in production JSON.
@@ -87,6 +92,7 @@ type QueueStats struct {
 type (
 	jobIDCtxKey       struct{}
 	progressMgrCtxKey struct{}
+	progressJobCtxKey struct{} // an Envelope with the running job's ID, Name and Queue
 )
 
 // WithJobID attaches a job ID to ctx for progress reporting.
@@ -414,6 +420,7 @@ func (m *Manager) ExecuteEnvelope(ctx context.Context, env Envelope) error {
 		ctx = WithJobID(ctx, env.ID)
 	}
 	ctx = context.WithValue(ctx, progressMgrCtxKey{}, m)
+	ctx = context.WithValue(ctx, progressJobCtxKey{}, Envelope{ID: env.ID, Name: env.Name, Queue: env.Queue})
 
 	start := time.Now()
 	err := runHandler(ctx, h, env.Name, payload)
@@ -593,11 +600,17 @@ func ReportProgress(ctx context.Context, percent int, message string, result ...
 			mgr = m
 		}
 	}
-	mgr.ReportProgress(jobID, percent, message, result...)
+	env, _ := ctx.Value(progressJobCtxKey{}).(Envelope)
+	mgr.reportProgress(env, jobID, percent, message, result...)
 }
 
 // ReportProgress records opt-in progress (0-100) for jobID and notifies OnProgress if configured.
 func (m *Manager) ReportProgress(jobID string, percent int, message string, result ...any) {
+	m.reportProgress(Envelope{}, jobID, percent, message, result...)
+}
+
+// reportProgress is ReportProgress for the job env (zero when it is unknown).
+func (m *Manager) reportProgress(env Envelope, jobID string, percent int, message string, result ...any) {
 	if jobID == "" {
 		return
 	}
@@ -617,6 +630,9 @@ func (m *Manager) ReportProgress(jobID string, percent int, message string, resu
 	info.Progress = percent
 	info.Message = message
 	info.Error = ""
+	if env.ID == jobID && env.Name != "" {
+		info.Name, info.Queue = env.Name, env.Queue
+	}
 	if len(result) > 0 {
 		info.Result = result[0]
 	}
