@@ -57,6 +57,9 @@ func TestColumnsOfPlaceholders(t *testing.T) {
 		{`UPDATE t SET a = a + ?, secret = COALESCE(?, secret), b = CASE WHEN c = ? THEN ? ELSE b END WHERE LOWER(d) = ?`, `a secret b+c b d`},
 		{`UPDATE t SET a = REPLACE(a, ?, ?), b = INSERT(b, 1, 2, ?), secret = ?`, `a a b secret`},
 		{`SELECT * FROM t WHERE LOWER(?) = secret`, `secret`},
+		{`UPDATE t SET secret = LOWER(TRIM(?)), b = NOW() + ?`, `secret b`},
+		{`INSERT INTO t (a, b) VALUES (1, 2) ON DUPLICATE KEY UPDATE secret = VALUES(b) + ?, c = ?`, `secret c`},
+		{`SELECT * FROM t WHERE a IN (VALUES (?), (?)`, `a+? a+?`},
 		// A column that is called as what closes a CASE, and brackets of another kind
 		{`UPDATE t SET secret = COALESCE(end, ?), b = CASE a WHEN 1 THEN 2 ELSE ? END`, `secret b`},
 		{`INSERT INTO t (a, secret) VALUES (? END], ?)`, `a secret`},
@@ -113,6 +116,7 @@ func TestColumnsOfPlaceholders(t *testing.T) {
 		{`SELECT 1`, 0, ""},
 		// The values of $1 and $2, whatever their order, and one that is used twice
 		{`UPDATE t SET secret = $2, b = $1 WHERE a = $1`, 2, "b+a secret"},
+		{`UPDATE t SET secret = ?2, b = ?1`, 2, "b secret"},
 		{"UPDATE t SET a = '" + strings.Repeat("it''s ", 30_000) + "', secret = ?", 1, "secret"},
 		{"UPDATE t SET a = '" + strings.Repeat("x", 200_000) + "', secret = ?", 1, "?"},
 	} {

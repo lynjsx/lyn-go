@@ -756,16 +756,41 @@ func TestAdminDiscoveryInferenceAndInvokeBranches(t *testing.T) {
 	if wSchema.Code != http.StatusOK || !strings.Contains(wSchema.Body.String(), `"PublicPing"`) {
 		t.Fatalf("schema failed: %d %s", wSchema.Code, wSchema.Body.String())
 	}
-	var listed struct {
-		Items []struct{ Fn, Discovery string }
+	why := func(body []byte) map[string]string {
+		var listed struct {
+			Items []struct{ Fn, Discovery string }
+		}
+		_ = json.Unmarshal(body, &listed)
+		modes := map[string]string{}
+		for _, it := range listed.Items {
+			modes[it.Fn] = it.Discovery
+		}
+		return modes
 	}
-	_ = json.Unmarshal(wSchema.Body.Bytes(), &listed)
-	modes := map[string]string{}
-	for _, it := range listed.Items {
-		modes[it.Fn] = it.Discovery
-	}
+	modes := why(wSchema.Body.Bytes())
 	if modes["PublicPing"] != "all" || modes["PlainRPC"] != "all" || modes["BadTypeRPC"] != "attribute" {
 		t.Errorf("why each is listed: %v", modes)
+	}
+	// Without IncludeAll a function that has nothing to do with administration isn't there, and can't be run
+	some, err := NewAdmin(t.TempDir(), app, AdminOptions{Auth: mgr, AllowLoopbackDev: lyn.BoolPtr(true), RequireLogin: lyn.BoolPtr(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wSome := httptest.NewRecorder()
+	some.ServeHTTP(wSome, mkAdminReq(http.MethodGet, "/_lyn/admin/api/schema", nil, true))
+	modes = why(wSome.Body.Bytes())
+	for _, name := range []string{"PublicPing", "PlainRPC"} {
+		if how, there := modes[name]; there {
+			t.Errorf("%s is in the console (%q)", name, how)
+		}
+	}
+	if modes["BadTypeRPC"] != "attribute" {
+		t.Errorf("what is meant for the console: %v", modes)
+	}
+	wRun := httptest.NewRecorder()
+	some.ServeHTTP(wRun, mkAdminReq(http.MethodPost, "/_lyn/admin/api/invoke", map[string]any{"id": "rpc:PlainRPC"}, true))
+	if wRun.Code != http.StatusNotFound {
+		t.Errorf("a function that isn't in the console was run: %d %s", wRun.Code, wRun.Body.String())
 	}
 
 	// Invoke edge cases: non-POST (405), bad JSON / blank id (400), unknown id (404)
