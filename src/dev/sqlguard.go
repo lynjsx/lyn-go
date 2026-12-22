@@ -3,9 +3,11 @@ package dev
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -324,19 +326,32 @@ func checkPragma(toks []sqlTok) error {
 // always rolled back. Drivers without read-only transaction support fall back to a plain
 // transaction (still rolled back); on SQLite `PRAGMA query_only` is enabled for its duration.
 func runReadOnlyQuery(ctx context.Context, conn *db.Connection, q string) ([]map[string]any, error) {
-	tx, err := conn.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	// One connection for all of it: when the browser goes away during a slow query, the transaction ends by
+	// itself, and the app would get the connection back with query_only still on.
+	c, err := conn.DB.Conn(ctx)
 	if err != nil {
-		if tx, err = conn.DB.BeginTx(ctx, nil); err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	if conn.Dialect == db.DialectSQLite {
+		defer func() {
+			off, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if _, err := c.ExecContext(off, "PRAGMA query_only = OFF"); err != nil {
+				_ = c.Raw(func(any) error { return driver.ErrBadConn }) // don't give it back to the app
+			}
+		}()
+		if _, err := c.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+			return nil, err
+		}
+	}
+	tx, err := c.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		if tx, err = c.BeginTx(ctx, nil); err != nil {
 			return nil, err
 		}
 	}
 	defer func() { _ = tx.Rollback() }()
-	if conn.Dialect == db.DialectSQLite {
-		if _, err := tx.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
-			return nil, err
-		}
-		defer func() { _, _ = tx.ExecContext(context.Background(), "PRAGMA query_only = OFF") }()
-	}
 	rows, err := tx.QueryContext(ctx, q)
 	if err != nil {
 		return nil, err

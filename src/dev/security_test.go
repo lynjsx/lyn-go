@@ -501,6 +501,44 @@ func (c *roConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue
 	return &sliceRows{cols: []string{"n", "s"}, data: c.d.queryResult}, nil
 }
 
+// slowConn is a connection that database/sql keeps after a cancelled transaction (as SQLite's drivers have it
+// do), with queries that last until they are cancelled.
+type slowConn struct{ roConn }
+
+func (c *slowConn) ResetSession(context.Context) error { return nil }
+func (c *slowConn) IsValid() bool                      { return true }
+func (c *slowConn) QueryContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+type slowDriver struct{ d *roDriver }
+
+func (s slowDriver) Open(string) (driver.Conn, error) { return &slowConn{roConn{s.d}}, nil }
+
+var slowShared = &roDriver{}
+
+func init() { sql.Register("devroslow", slowDriver{slowShared}) }
+
+// A slow query whose browser goes away must not leave the app's connection read-only.
+func TestRunReadOnlyQueryEndsReadOnlyWhenCancelled(t *testing.T) {
+	conn, err := db.Connect("devroslow", "x", "studio_ro_slow_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Dialect = db.DialectSQLite
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := runReadOnlyQuery(ctx, conn, "SELECT 1"); err == nil {
+		t.Fatal("the query should have been cancelled")
+	}
+	slowShared.mu.Lock()
+	defer slowShared.mu.Unlock()
+	if e := slowShared.execs; len(e) < 2 || e[len(e)-2] != "PRAGMA query_only = ON" || e[len(e)-1] != "PRAGMA query_only = OFF" || slowShared.commits != 0 {
+		t.Fatalf("statements %v, %d commits: the connection stays read-only", e, slowShared.commits)
+	}
+}
+
 var roShared = &roDriver{}
 
 func init() { sql.Register("devrotx", roShared) }
