@@ -666,10 +666,10 @@ func TestDecodeArgIntegersInside(t *testing.T) {
 	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(`"` + big + `"`)}, nil, 0, "own", new(own)); err != nil {
 		t.Error(err)
 	}
-	// Levels without an end, over a large text, are given up soon
+	// Levels without an end, over a large text, are given up soon (half a second, and ten times that with -race on CI; going on takes minutes)
 	deep := strings.Repeat(`{"next":`, 9000) + `{"id":"x","code":"` + strings.Repeat("a", 1<<20) + `"}` + strings.Repeat("}", 9000)
 	start := time.Now()
-	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(deep)}, nil, 0, "row", new(row)); err == nil || time.Since(start) > 3*time.Second {
+	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(deep)}, nil, 0, "row", new(row)); err == nil || time.Since(start) > 15*time.Second {
 		t.Errorf("%v after %v", err, time.Since(start))
 	}
 }
