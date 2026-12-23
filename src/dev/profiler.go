@@ -310,9 +310,20 @@ func (s secrets) forget(entry *ProfiledRequest) {
 		if q.Bindings != nil {
 			q.Bindings, _ = maskText(maskBindings(q.SQL, q.Bindings), mask).([]any)
 		}
-		q.SQL, q.Error = mask(q.SQL), masking.Secrets(mask(q.Error))
+		q.SQL, q.Error = shortSQL(mask(q.SQL)), masking.Secrets(mask(q.Error))
 		entry.Queries[i] = q
 	}
+}
+
+// longestShownSQL is how many characters of a statement are kept.
+const longestShownSQL = 100_000
+
+// shortSQL is at most the start of a statement, which says so then. Its secrets are gone by then: half of one isn't found.
+func shortSQL(text string) string {
+	if short := masking.Cut(text, longestShownSQL); short != text {
+		return short + " (cut at 100,000 characters)"
+	}
+	return text
 }
 
 // maskBindings shows a statement's values (db.Connection.LogBindings) without those of a secret column, and without

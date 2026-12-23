@@ -66,3 +66,19 @@ func TestMaskingIsLinear(t *testing.T) {
 		t.Errorf("masking took %v", took)
 	}
 }
+
+func TestALongStatementIsShownInPart(t *testing.T) {
+	x := func(n int) string { return strings.Repeat("x", n) }
+	for _, c := range [][2]string{
+		{"é" + x(99_999), "é" + x(99_999)},
+		{"é" + x(100_000), "é" + x(99_999) + "… (cut at 100,000 characters)"},
+		{x(99_995) + "hunter2pass" + x(20), x(99_995) + strings.Repeat("•", 5) + "… (cut at 100,000 characters)"},
+	} {
+		p := NewProfiler()
+		p.RecordRequest(lyn.RequestRecord{Method: "POST", Path: "/", URI: "/", Body: `{"password":"hunter2pass"}`, Headers: http.Header{"Content-Type": {"application/json"}},
+			Queries: []lyn.QueryNote{{SQL: c[0]}}, QueryCount: 1, Timestamp: time.Now()})
+		if got := p.Entries()[0].Queries[0].SQL; got != c[1] {
+			t.Errorf("%d bytes ending with %q, want %d with %q", len(got), got[len(got)-60:], len(c[1]), c[1][len(c[1])-60:])
+		}
+	}
+}
