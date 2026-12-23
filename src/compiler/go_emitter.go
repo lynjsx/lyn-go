@@ -862,7 +862,7 @@ func (e *goFileEmitter) emitGoJSX(el *JsxElementNode, st *compEmitState) (string
 			if err := e.checkGoExpr(goVal, a.Value, a.ExprOffset); err != nil {
 				return "", err
 			}
-			attrsGo = append(attrsGo, fmt.Sprintf("lyn.Attr{Name: %q, Value: %s}", a.Name, goVal))
+			attrsGo = append(attrsGo, fmt.Sprintf("lyn.Attr{Name: %q, Value: %s}", a.Name, e.unit.exprMarker(a.ExprOffset)+goVal))
 		}
 	}
 
@@ -986,9 +986,9 @@ func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitSta
 				emit := func() (string, error) { return st.client.EmitRenderExpr(ch.Expr, ch.Offset) }
 				var bound string
 				if isBlock {
-					bound, err = st.bindBlock(e.directComponentCall(ch.Expr, goExpr), emit)
+					bound, err = st.bindBlock(e.unit.exprMarker(ch.Offset)+e.directComponentCall(ch.Expr, goExpr), emit)
 				} else {
-					bound, err = st.bindText(goExpr, emit)
+					bound, err = st.bindText(e.unit.exprMarker(ch.Offset)+goExpr, emit)
 				}
 				if err != nil {
 					return nil, err
@@ -998,9 +998,9 @@ func (e *goFileEmitter) emitGoChildren(children []*JsxChildNode, st *compEmitSta
 				// Non-reactive child expression: could be lyn.Node (like `children` or `lyn.Map(...)` or ternary with JSX) or scalar
 				if isBlock || isNodeExpr(ch.Expr, st.comp) {
 					goExpr = e.directComponentCall(ch.Expr, goExpr)
-					out = append(out, goExpr)
+					out = append(out, e.unit.exprMarker(ch.Offset)+goExpr)
 				} else {
-					out = append(out, fmt.Sprintf("lyn.Text(%s)", goExpr))
+					out = append(out, fmt.Sprintf("lyn.Text(%s)", e.unit.exprMarker(ch.Offset)+goExpr))
 				}
 			}
 		}
@@ -1257,9 +1257,10 @@ func (e *goFileEmitter) emitComponentPropArg(a *JsxAttributeNode, p ParamInfo, s
 		outer := st.conditional
 		st.conditional = true
 		defer func() { st.conditional = outer }()
-		return DesugarGoExpr(a.Value, p.IsNode, func(id int) (string, error) {
+		arg, err := DesugarGoExpr(a.Value, p.IsNode, func(id int) (string, error) {
 			return e.emitGoJSX(e.unit.Extracted.Trees[id], st)
 		})
+		return e.unit.exprMarker(a.ExprOffset) + arg, err
 	}
 	return "nil", nil
 }

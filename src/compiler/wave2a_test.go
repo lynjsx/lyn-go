@@ -854,7 +854,7 @@ func Login(users []User) lyn.Node {
 		if err != nil {
 			t.Fatalf("%s: expected static lyn.Map capturing loop vars to compile as a block, got: %v", name, err)
 		}
-		if !strings.Contains(cf.GoCode, "__lyn.ReactiveBlock(0, ") {
+		if !strings.Contains(withoutLines(cf.GoCode), "__lyn.ReactiveBlock(0, ") {
 			t.Errorf("%s: expected a reactive block:\n%s", name, cf.GoCode)
 		}
 		js := strings.Join(mapValues(cf.ComponentJS), "\n")

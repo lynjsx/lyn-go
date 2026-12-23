@@ -27,9 +27,14 @@ func TestApplyLineMarkers(t *testing.T) {
 			"package p\n\nfunc F() {\n//line a.lyng:3\n\tif true {\n//line a.lyng:9\n\t\treturn\n\t}\n}\n",
 		},
 		{
-			"a mid-line marker is dropped",
-			"package p\n\nvar f = func() { /*lyn@4*/ g() }\n",
-			"package p\n\nvar f = func() { g() }\n",
+			"a marker within a line is a directive where the line changes",
+			"package p\n\n/*lyn@2*/\nvar f = g( /*lyn@2*/ a, /*lyn@4*/ b, c /*lyn@4*/, d( /*lyn@6*/ e))\nvar g = 1\n\n/*lyn@20*/\nvar h = 1\n",
+			"package p\n\n//line a.lyng:2\nvar f = g(a, /*line a.lyng:4*/ b, c, d( /*line a.lyng:6*/ e))\nvar g = 1\n\n//line a.lyng:20\nvar h = 1\n",
+		},
+		{
+			"in generated code too, and the next marker returns to it",
+			"package p\n\nvar f = func() { /*lyn@4*/ g() }\n\n/*lyn@gen*/\nvar h = 1\n",
+			"package p\n\nvar f = func() { /*line a.lyng:4*/ g() }\n\n//line a_lyn.go:6\nvar h = 1\n",
 		},
 		{
 			"gen marker returns to the generated file only after a .lyng mapping",
