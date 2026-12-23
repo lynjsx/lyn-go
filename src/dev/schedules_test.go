@@ -572,3 +572,27 @@ func main() {
 		t.Error("it didn't end")
 	}
 }
+
+// What a server that died left of its runs goes with a later run; a run of today, or of a server that lives, stays.
+func TestFoldersOfDeadServersAreRemoved(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	const gone = 1<<31 - 1 // no process has this number
+	for name, old := range map[string]time.Duration{
+		fmt.Sprintf("%s%d-old", runNowFolder, gone): 25 * time.Hour, fmt.Sprintf("%s%d-new", runNowFolder, gone): time.Hour,
+		fmt.Sprintf("%s%d-mine", runNowFolder, os.Getpid()): 48 * time.Hour, runNowFolder + "older": 48 * time.Hour, "other": 48 * time.Hour,
+	} {
+		folder := filepath.Join(dir, name)
+		if err := errors.Join(os.Mkdir(folder, 0o700), os.WriteFile(filepath.Join(folder, "run.json"), nil, 0o600), os.Chtimes(folder, now.Add(-old), now.Add(-old))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropLeftRuns(dir, now)
+	left, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range left {
+		names = append(names, strings.TrimPrefix(e.Name(), runNowFolder))
+	}
+	if got, want := strings.Join(names, " "), fmt.Sprintf("%d-new %d-mine other", gone, os.Getpid()); got != want && got != fmt.Sprintf("%d-mine %d-new other", os.Getpid(), gone) {
+		t.Errorf("left: %s", got)
+	}
+}

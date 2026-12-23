@@ -193,9 +193,10 @@ func runNow(ctx context.Context, file string, stderr io.Writer) int {
 		if !ok {
 			return refused("skipped", activity.StillRunning)
 		}
-		defer release()
+		defer release() // (once more is harmless)
 		started := time.Now()
 		ran, err := t.runNow(ctx, func() { write(NowResult{Locked: true}) })
+		release() // before Studio reads the answer, and somebody clicks again
 		if !ran && err == nil {
 			return refused("skipped", activity.StillRunning)
 		}

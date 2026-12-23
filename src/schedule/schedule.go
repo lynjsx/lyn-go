@@ -317,34 +317,40 @@ func (s *Scheduler) Err() error {
 
 // run executes t for the scheduled minute now, honouring overlap and
 // one-server locks and converting panics into errors. ran is false when the run
-// was skipped.
+// was skipped. A lock that can't be asked for is a run that failed.
 func (t *Task) run(ctx context.Context, now time.Time) (ran bool, err error) {
 	release, ok := t.lockInProcess()
 	if !ok {
 		return false, nil
 	}
-	defer release()
 	if t.locker != nil {
 		key := "lyn:schedule:" + t.Name + ":" + now.UTC().Format("200601021504")
-		ok, lerr := t.locker.TryLock(ctx, key, time.Hour)
-		if lerr != nil {
-			logf("schedule: task %q: lock: %v", t.Name, lerr)
-			t.setResult(now, fmt.Errorf("schedule: lock: %w", lerr))
-			return false, nil
-		}
-		if !ok {
-			return false, nil
+		ok, err := t.locker.TryLock(ctx, key, time.Hour)
+		if err != nil || !ok {
+			release()
+			return err != nil, t.notLocked(now, "lock", err)
 		}
 	}
-	unlock, ok, lerr := t.lockEverywhere(ctx)
-	if lerr != nil {
-		logf("schedule: task %q: overlap lock: %v", t.Name, lerr)
+	unlock, ok, err := t.lockEverywhere(ctx)
+	if err != nil || !ok {
+		release()
+		return err != nil, t.notLocked(now, "overlap lock", err)
 	}
-	if !ok {
-		return false, nil
+	return true, t.call(ctx, now, unlock, release)
+}
+
+// notLocked notes a run that failed because its lock couldn't be asked for. Without an error somebody else has the lock.
+func (t *Task) notLocked(now time.Time, what string, err error) error {
+	if err == nil {
+		return nil
 	}
-	defer unlock()
-	return true, t.call(ctx, now)
+	err = fmt.Errorf("schedule: %s: %w", what, err)
+	last := activity.NewLastRun(time.Now(), err)
+	t.mu.Lock()
+	t.last = &last
+	t.mu.Unlock()
+	t.setResult(now, err)
+	return err
 }
 
 // RunNow runs t once, whatever its schedule says, as Lyn Studio's Run now does. It takes the lock against overlapping
@@ -360,19 +366,19 @@ func (t *Task) runNow(ctx context.Context, locked func()) (ran bool, err error) 
 	if !ok {
 		return false, nil
 	}
-	defer release()
 	unlock, ok, err := t.lockEverywhere(ctx)
 	if err != nil {
+		release()
 		return false, fmt.Errorf("schedule: overlap lock: %w", err)
 	}
 	if !ok {
+		release()
 		return false, nil
 	}
-	defer unlock()
 	if t.NoOverlap && t.locker != nil {
 		locked()
 	}
-	return true, t.call(ctx, time.Now())
+	return true, t.call(ctx, time.Now(), unlock, release)
 }
 
 // lockInProcess is WithoutOverlapping's lock within this process.
@@ -423,8 +429,9 @@ func (t *Task) lockEverywhere(ctx context.Context) (unlock func(), ok bool, err 
 	}, true, nil
 }
 
-// call runs the task's function and notes how that went, for Studio too.
-func (t *Task) call(ctx context.Context, now time.Time) (err error) {
+// call runs the task's function and notes how that went, for Studio too. It gives the locks back before the run shows as
+// ended: who sees that may start the next one.
+func (t *Task) call(ctx context.Context, now time.Time, giveBack ...func()) (err error) {
 	started := time.Now()
 	t.going.Add(1)
 	var run *activity.Run
@@ -441,6 +448,9 @@ func (t *Task) call(ctx context.Context, now time.Time) (err error) {
 			err = fmt.Errorf("schedule: task %q ended its goroutine", t.Name) // runtime.Goexit: nobody gets err
 		}
 		last := activity.NewLastRun(started, err)
+		for _, unlock := range giveBack {
+			unlock()
+		}
 		run.Ended(last, keys)
 		t.mu.Lock()
 		t.last = &last

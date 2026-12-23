@@ -313,13 +313,18 @@ func TestOnOneServerRunsOncePerMinuteAcrossInstances(t *testing.T) {
 		t.Fatalf("next minute should run: runs=%d errs=%v", runs.Load(), errs)
 	}
 
-	// Lock backend error: skipped, recorded and logged.
+	// Lock backend error: the run failed, and says so.
 	bad := &memLocker{tryErr: errors.New("redis down")}
 	s := schedule.New()
 	task := s.Call("x", func(context.Context) error { t.Fatal("must not run"); return nil }).OnOneServer(bad)
-	s.RunDue(context.Background(), at)
-	if !strings.Contains(task.LastError, "redis down") || !strings.Contains(logs(), "redis down") {
-		t.Fatalf("lock error not surfaced: %q", task.LastError)
+	errs := s.RunDue(context.Background(), at)
+	if last := task.State().Last; !strings.Contains(task.LastError, "redis down") || errs["x"] == nil || last == nil || last.Status != "failed" {
+		t.Fatalf("lock error not surfaced: %q %v %v", task.LastError, errs, last)
+	}
+	s.Tick(context.Background(), at.Add(time.Minute))
+	s.Wait()
+	if !strings.Contains(logs(), "redis down") {
+		t.Fatalf("lock error not logged: %q", logs())
 	}
 }
 
@@ -368,13 +373,54 @@ func TestWithoutOverlappingAcrossInstances(t *testing.T) {
 	if ttlSeen != 24*time.Hour || !strings.Contains(logs(), "unlock failed") {
 		t.Fatalf("default ttl=%v logs=%q", ttlSeen, logs())
 	}
-	// Overlap lock backend error: skipped and logged.
+	// Overlap lock backend error: the run failed, and the lock in this process is free again.
 	errLock := &memLocker{tryErr: errors.New("overlap backend down"), failKey: ":overlap"}
 	d := schedule.New()
 	d.Call("sync", func(context.Context) error { t.Fatal("must not run"); return nil }).WithoutOverlapping().OnOneServer(errLock)
-	d.RunDue(context.Background(), at)
-	if !strings.Contains(logs(), "overlap backend down") {
-		t.Fatalf("overlap lock error not logged: %q", logs())
+	for range 2 {
+		at = at.Add(time.Minute)
+		if errs := d.RunDue(context.Background(), at); errs["sync"] == nil || !strings.Contains(errs["sync"].Error(), "overlap backend down") {
+			t.Fatalf("overlap lock error not told: %v", errs)
+		}
+	}
+}
+
+// watchedLocker tells what a task's state is when its lock is given back.
+type watchedLocker struct {
+	memLocker
+	unlocked func()
+}
+
+func (l *watchedLocker) Unlock(ctx context.Context, key string) error {
+	l.unlocked()
+	return l.memLocker.Unlock(ctx, key)
+}
+
+// The locks are free before the run shows as ended: who sees that it has ended may start the next one.
+func TestTheLockIsFreeBeforeTheRunShowsAsEnded(t *testing.T) {
+	captureLogs(t)
+	s, lock := schedule.New(), &watchedLocker{}
+	runs := 0
+	task := s.Call("sync", func(context.Context) error {
+		if runs++; runs == 2 {
+			panic("no")
+		}
+		return nil
+	}).WithoutOverlapping().OnOneServer(lock)
+	unlocks := 0
+	lock.unlocked = func() {
+		unlocks++
+		if state := task.State(); !state.Running || state.Last != nil && unlocks == 1 {
+			t.Errorf("run %d shows as ended before its lock is free: %+v", unlocks, state)
+		}
+	}
+	for n := range 3 {
+		if ran, err := task.RunNow(context.Background()); !ran || (err != nil) != (n == 1) {
+			t.Errorf("run %d: %v %v", n+1, ran, err)
+		}
+	}
+	if state := task.State(); unlocks != 3 || state.Running || state.Last.Status != "ran" {
+		t.Errorf("%d unlocks, then %+v", unlocks, state)
 	}
 }
 

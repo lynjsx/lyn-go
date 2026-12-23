@@ -3,6 +3,7 @@ package dev
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lynjsx/lyn-go/internal/activity"
@@ -261,7 +263,8 @@ func (s *Studio) runNow(task *schedule.Task, id string) runResult {
 	program, err := runNowProgram()
 	var dir string
 	if err == nil {
-		dir, err = os.MkdirTemp("", "lyn-run-now-") // only this user can open it
+		dropLeftRuns(os.TempDir(), time.Now())
+		dir, err = os.MkdirTemp("", fmt.Sprintf("%s%d-", runNowFolder, os.Getpid())) // only this user can open it
 	}
 	if err != nil {
 		s.runningNow.Delete(id)
@@ -344,6 +347,36 @@ func (s *Studio) runNow(task *schedule.Task, id string) runResult {
 			return runResult{OK: true, Status: "running"}
 		}
 	}
+}
+
+// runNowFolder begins the name of the folder with a run's request and answer. The process that made it comes next.
+const runNowFolder = "lyn-run-now-"
+
+// dropLeftRuns removes the folders that servers which died left in dir: older than a day (a server in another container
+// that shares the folder isn't seen here), and of a process that is gone.
+func dropLeftRuns(dir string, now time.Time) {
+	folders, _ := filepath.Glob(filepath.Join(dir, runNowFolder+"*"))
+	for _, folder := range folders {
+		info, err := os.Lstat(folder)
+		if err != nil || !info.IsDir() || now.Sub(info.ModTime()) < 24*time.Hour {
+			continue
+		}
+		pid, _, named := strings.Cut(strings.TrimPrefix(filepath.Base(folder), runNowFolder), "-")
+		if n, err := strconv.Atoi(pid); named && err == nil && processLives(n) {
+			continue
+		}
+		_ = os.RemoveAll(folder)
+	}
+}
+
+// processLives reports whether a process with this number runs on this computer, also another user's.
+func processLives(pid int) bool {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	err = p.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, os.ErrPermission)
 }
 
 // ------------------------------------------------------------------------------------------------------ Sent Mail
