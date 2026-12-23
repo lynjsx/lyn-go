@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/lynjsx/lyn-go/internal/activity"
+	"github.com/lynjsx/lyn-go/internal/bodyrest"
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
 	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
@@ -242,6 +243,8 @@ func servesProject(addr, dir string) bool {
 }
 
 func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rest := bodyrest.Watch(r)
+	defer rest.Discard(w, r)
 	if r.URL.Path == "/_lyn/hmr" || strings.HasSuffix(r.URL.Path, "/_lyn/hmr") { // below the app's base path
 		// HMR reveals changed file names and build timing: local developer only (loopback
 		// peer, loopback/allow-listed Host, same-origin and not cross-site).

@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/bodyrest"
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
 	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/internal/source"
@@ -406,6 +407,8 @@ func (a *App) devPages() bool {
 
 // ServeHTTP dispatches all Lyn HTTP routes through the middleware pipeline.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rest := bodyrest.Watch(r)
+	defer rest.Discard(w, r) // (last: a visitor who still sends a body that was refused sees the answer)
 	if r.URL.Path == "" {
 		// "GET http://host" asks for "/"; middleware that compares paths must see that.
 		r2, u := *r, *r.URL
