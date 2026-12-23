@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/owntable"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/broadcast"
 	"github.com/lynjsx/lyn-go/src/db"
@@ -55,7 +56,7 @@ type Dispatcher struct {
 	// WebhookTimeout bounds each webhook delivery (default DefaultWebhookTimeout).
 	WebhookTimeout time.Duration
 
-	onceDB     sync.Once
+	own        owntable.Table
 	clientOnce sync.Once
 	safeClient *http.Client
 }
@@ -93,8 +94,16 @@ func (d *Dispatcher) Send(ctx context.Context, r Recipient, n Notification) erro
 			if conn == nil {
 				return fmt.Errorf("notify database: no db connection")
 			}
-			d.onceDB.Do(func() {
-				_ = conn.CreateTable(ctx, "_lyn_notifications", func(t *db.TableBlueprint) {
+			stored := map[string]any{"body": n.Body, "data": n.Data}
+			if n.HTML != "" {
+				stored["html"] = n.HTML
+			}
+			payload, _ := json.Marshal(stored)
+			err := d.own.Use(ctx, conn, "_lyn_notifications", func(missing bool) error {
+				if !missing {
+					return nil
+				}
+				return conn.CreateTable(ctx, "_lyn_notifications", func(t *db.TableBlueprint) {
 					t.ID()
 					t.String("user_id")
 					t.String("type")
@@ -103,18 +112,15 @@ func (d *Dispatcher) Send(ctx context.Context, r Recipient, n Notification) erro
 					t.Timestamp("read_at").SetNullable()
 					t.Timestamp("created_at")
 				})
-			})
-			stored := map[string]any{"body": n.Body, "data": n.Data}
-			if n.HTML != "" {
-				stored["html"] = n.HTML
-			}
-			payload, _ := json.Marshal(stored)
-			_, err := conn.Table("_lyn_notifications").Insert(ctx, map[string]any{
-				"user_id":    r.UserID,
-				"type":       n.Type,
-				"title":      n.Title,
-				"data_json":  string(payload),
-				"created_at": time.Now().UTC().Format(time.RFC3339),
+			}, func() error {
+				_, err := conn.Table("_lyn_notifications").Insert(ctx, map[string]any{
+					"user_id":    r.UserID,
+					"type":       n.Type,
+					"title":      n.Title,
+					"data_json":  string(payload),
+					"created_at": time.Now().UTC().Format(time.RFC3339),
+				})
+				return err
 			})
 			if err != nil {
 				return fmt.Errorf("notify database: %w", err)

@@ -1,0 +1,52 @@
+-- cookie lyn_session 2a7f98582637f979cb1b237c306f6e0c246af109fb57254d6e139d2729e20409
+-- failed no box
+-- run <nil>
+-- run wf_28d37ec4d4c29a02 sleeping
+CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user');
+CREATE TABLE "lyn_permission_objects" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "perm_key" TEXT NOT NULL UNIQUE, "label" TEXT NOT NULL DEFAULT '', "category" TEXT NOT NULL DEFAULT 'General', "description" TEXT, "is_custom" INTEGER NOT NULL DEFAULT 1, "created_at" TEXT, "updated_at" TEXT);
+CREATE TABLE "lyn_roles" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "slug" TEXT NOT NULL UNIQUE, "name" TEXT NOT NULL, "description" TEXT, "is_system" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT, "updated_at" TEXT);
+CREATE TABLE "lyn_role_permissions" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "role_id" INTEGER NOT NULL, "permission_key" TEXT NOT NULL);
+CREATE INDEX "idx_lyn_role_permissions_role_id_permission_key" ON "lyn_role_permissions" ("role_id", "permission_key");
+CREATE TABLE "lyn_user_groups" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "slug" TEXT NOT NULL UNIQUE, "name" TEXT NOT NULL, "description" TEXT, "created_at" TEXT, "updated_at" TEXT);
+CREATE TABLE "lyn_user_group_members" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "group_id" INTEGER NOT NULL, "user_id" TEXT NOT NULL);
+CREATE INDEX "idx_lyn_user_group_members_group_id_user_id" ON "lyn_user_group_members" ("group_id", "user_id");
+CREATE TABLE "lyn_group_roles" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "group_id" INTEGER NOT NULL, "role_id" INTEGER NOT NULL);
+CREATE INDEX "idx_lyn_group_roles_group_id_role_id" ON "lyn_group_roles" ("group_id", "role_id");
+CREATE TABLE "lyn_user_roles" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "user_id" TEXT NOT NULL, "role_id" INTEGER NOT NULL);
+CREATE INDEX "idx_lyn_user_roles_user_id_role_id" ON "lyn_user_roles" ("user_id", "role_id");
+CREATE TABLE "_lyn_cache" ("cache_key" TEXT NOT NULL UNIQUE, "value" TEXT NOT NULL, "expires_at" INTEGER NOT NULL);
+CREATE TABLE "_lyn_jobs" ("id" TEXT NOT NULL UNIQUE, "name" TEXT NOT NULL, "queue" TEXT NOT NULL, "payload" TEXT NOT NULL, "overflow_key" TEXT, "priority" INTEGER NOT NULL DEFAULT 0, "unique_key" TEXT, "attempts" INTEGER NOT NULL, "max_tries" INTEGER NOT NULL, "available_at" INTEGER NOT NULL, "created_at" INTEGER NOT NULL, "reserved_at" INTEGER, "reserved_by" TEXT);
+CREATE TABLE "_lyn_failed_jobs" ("id" TEXT NOT NULL UNIQUE, "name" TEXT NOT NULL, "queue" TEXT NOT NULL, "payload" TEXT NOT NULL, "overflow_key" TEXT, "priority" INTEGER, "unique_key" TEXT, "attempts" INTEGER, "max_tries" INTEGER, "error" TEXT NOT NULL, "failed_at" INTEGER NOT NULL);
+CREATE UNIQUE INDEX "_lyn_jobs_queue_unique_key" ON "_lyn_jobs" ("queue", "unique_key") WHERE "unique_key" IS NOT NULL;
+CREATE TABLE "_lyn_live_events" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "channel" TEXT NOT NULL, "event" TEXT NOT NULL DEFAULT 'change', "payload" TEXT, "created_at" INTEGER NOT NULL);
+CREATE INDEX "idx__lyn_live_events_channel_id" ON "_lyn_live_events" ("channel", "id");
+CREATE INDEX "idx__lyn_live_events_created_at" ON "_lyn_live_events" ("created_at");
+CREATE TABLE "_lyn_notifications" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "user_id" TEXT NOT NULL, "type" TEXT NOT NULL, "title" TEXT NOT NULL, "data_json" TEXT NOT NULL, "read_at" TEXT, "created_at" TEXT NOT NULL);
+CREATE TABLE "_lyn_workflow_runs" ("id" TEXT NOT NULL UNIQUE, "name" TEXT NOT NULL, "status" TEXT NOT NULL, "state_json" TEXT NOT NULL, "wake_at" INTEGER NOT NULL, "updated_at" INTEGER NOT NULL, "locked_until" BIGINT NOT NULL DEFAULT 0, "locked_by" TEXT NOT NULL DEFAULT '');
+CREATE TABLE "_lyn_migrations" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "name" TEXT NOT NULL UNIQUE, "batch" INTEGER NOT NULL, "ran_at" TEXT NOT NULL);
+CREATE TABLE "_lyn_migration_lock" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "lock_key" TEXT NOT NULL UNIQUE, "owner" TEXT NOT NULL, "expires_at" INTEGER NOT NULL);
+CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT);
+INSERT INTO _lyn_cache (cache_key, expires_at, value) VALUES ('session:2e8066e44240dcfe52bc33c14728e505a6532c3fb18d553e52644c0eaa2f771e', 1798134191, 'eyJpZCI6IjJhN2Y5ODU4MjYzN2Y5NzljYjFiMjM3YzMwNmY2ZTBjMjQ2YWYxMDlmYjU3MjU0ZDZlMTM5ZDI3MjllMjA0MDkiLCJ2YWx1ZXMiOnsiYXV0aF9hdCI6MTc5ODA0Nzc5MTg3NSwiYXV0aF91c2VyIjp7ImlkIjoiMiIsImVtYWlsIjoiYm9iQHNob3AuZXhhbXBsZSIsIm5hbWUiOiJib2IiLCJyb2xlIjoidXNlciJ9LCJhdXRoX3VzZXJfaWQiOiIyIn0sImNzcmYiOiJhYjQyNTFlNDc2ODljNDU3ZDNlN2RlNTYyZjM5YTI1ZDE1YjZhNGZmM2MzOTc1NTMiLCJleHAiOjE3OTgxMzQxOTE4NzMsImlhdCI6MTc5ODA0Nzc5MTg3M30=');
+INSERT INTO _lyn_cache (cache_key, expires_at, value) VALUES ('greeting', 0, 'aGVsbG8=');
+INSERT INTO _lyn_failed_jobs (attempts, error, failed_at, id, max_tries, name, overflow_key, payload, priority, queue, unique_key) VALUES (1, 'no box', 1798047791, 'job_ed16016b1faf4333', 1, 'shop.pack', NULL, '{"n":1}', 0, 'default', NULL);
+INSERT INTO _lyn_jobs (attempts, available_at, created_at, id, max_tries, name, overflow_key, payload, priority, queue, reserved_at, reserved_by, unique_key) VALUES (0, 1798047791, 1798047791, 'job_1df0dac4b12e48c7', 3, 'shop.pack', NULL, '{"n":2}', 0, 'default', NULL, NULL, 'pack-2');
+INSERT INTO _lyn_jobs (attempts, available_at, created_at, id, max_tries, name, overflow_key, payload, priority, queue, reserved_at, reserved_by, unique_key) VALUES (0, 1798047791, 1798047791, 'job_9febeaae5a7f6c1b', 3, 'shop.pack', NULL, '{"n":3}', 0, 'default', NULL, NULL, 'pack-3');
+INSERT INTO _lyn_jobs (attempts, available_at, created_at, id, max_tries, name, overflow_key, payload, priority, queue, reserved_at, reserved_by, unique_key) VALUES (0, 1798047790, 1798047791, 'job_e4a6b55abfbb155e', 3, 'shop.pack', NULL, '{"n":4}', 0, 'mail', NULL, NULL, NULL);
+INSERT INTO _lyn_live_events (channel, created_at, event, id, payload) VALUES ('orders', 1798047791, 'change', 1, '{"n":1}');
+INSERT INTO _lyn_live_events (channel, created_at, event, id, payload) VALUES ('orders', 1798047791, 'change', 2, '{"n":2}');
+INSERT INTO _lyn_live_events (channel, created_at, event, id, payload) VALUES ('orders', 1798047791, 'change', 3, '{"n":3}');
+INSERT INTO _lyn_migrations (batch, id, name, ran_at) VALUES (1, 1, '0001_notes.up', '2026-12-23T17:43:11Z');
+INSERT INTO _lyn_notifications (created_at, data_json, id, read_at, title, type, user_id) VALUES ('2026-12-23T17:43:11Z', '{"body":"","data":null}', 1, NULL, 'Hi', 'note', '2');
+INSERT INTO _lyn_workflow_runs (id, locked_by, locked_until, name, state_json, status, updated_at, wake_at) VALUES ('wf_28d37ec4d4c29a02', '', 0, 'shop.order', '{"id":"wf_28d37ec4d4c29a02","name":"shop.order","input":7,"status":"sleeping","journal":{"pay":"paid","sleep:wait":"2026-12-25T01:43:11.886528+08:00"},"events":{},"wakeAt":"2026-12-25T01:43:11.886528+08:00","createdAt":"2026-12-24T01:43:11.883953+08:00","updatedAt":"2026-12-24T01:43:11.887214+08:00"}', 'sleeping', 1798047791, 1798134191);
+INSERT INTO lyn_group_roles (group_id, id, role_id) VALUES (1, 1, 1);
+INSERT INTO lyn_role_permissions (id, permission_key, role_id) VALUES (1, 'posts.read', 1);
+INSERT INTO lyn_role_permissions (id, permission_key, role_id) VALUES (2, 'posts.write', 1);
+INSERT INTO lyn_role_permissions (id, permission_key, role_id) VALUES (3, 'posts.read', 2);
+INSERT INTO lyn_roles (created_at, description, id, is_system, name, slug, updated_at) VALUES ('2026-12-23 17:43:11', 'Writes', 1, 0, 'Editor', 'editor', NULL);
+INSERT INTO lyn_roles (created_at, description, id, is_system, name, slug, updated_at) VALUES ('2026-12-23 17:43:11', '', 2, 1, 'Reader', 'reader', NULL);
+INSERT INTO lyn_user_group_members (group_id, id, user_id) VALUES (1, 1, '2');
+INSERT INTO lyn_user_groups (created_at, description, id, name, slug, updated_at) VALUES ('2026-12-23 17:43:11', '', 1, 'Press', 'press', NULL);
+INSERT INTO lyn_user_roles (id, role_id, user_id) VALUES (1, 2, '3');
+INSERT INTO users (email, id, name, password_hash, role) VALUES ('ann@shop.example', 1, 'ann', 'pbkdf2$sha256$600000$0f884f4e917a12a3a636befca924e4a8$fb276d5f9c68b0dc856a1a5798cf297befba9508fa1744336a63a6aa3abd6440', 'admin');
+INSERT INTO users (email, id, name, password_hash, role) VALUES ('bob@shop.example', 2, 'bob', 'pbkdf2$sha256$600000$77ac07bbfcb611c3fa901c0e8ba51966$339e1dd544a9d5c74697d8e45c2a6b91fd6fc701d24e5771cd1702b7a43d5405', 'user');
+INSERT INTO users (email, id, name, password_hash, role) VALUES ('cid@shop.example', 3, 'cid', 'pbkdf2$sha256$600000$906ac6232e082b3677e42cec84aed543$e3afdf1fe7f1b151796005b632948222004bc63c4fd21a2ae08786d3b12dd185', 'user');

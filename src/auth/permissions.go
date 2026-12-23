@@ -147,7 +147,6 @@ type PermissionManager struct {
 	resolver         func(*User) []string
 	grantedOverride  []string
 	hasGrantOverride bool
-	tablesEnsured    bool
 	unreadable       error // why the roles couldn't be read, until unreadableUntil (asking)
 	unreadableUntil  time.Time
 	warnedUnreadable time.Time
@@ -194,7 +193,6 @@ func NewPermissionManager(authMgr *Manager) *PermissionManager {
 func (pm *PermissionManager) SetDB(conn *db.Connection) {
 	pm.mu.Lock()
 	pm.DB = conn
-	pm.tablesEnsured = false
 	pm.unreadable = nil
 	pm.mu.Unlock()
 }
@@ -227,7 +225,6 @@ func (pm *PermissionManager) Reset() {
 	pm.resolver = nil
 	pm.grantedOverride = nil
 	pm.hasGrantOverride = false
-	pm.tablesEnsured = false
 	pm.unreadable = nil
 	pm.warnedUnreadable = time.Time{}
 	pm.memNextRoleID = 0
@@ -683,12 +680,6 @@ func (pm *PermissionManager) findTables(ctx context.Context) (bool, error) {
 	if conn == nil {
 		return false, nil
 	}
-	pm.mu.RLock()
-	ensured := pm.tablesEnsured
-	pm.mu.RUnlock()
-	if ensured {
-		return true, nil
-	}
 	tables, err := conn.Tables(ctx)
 	if err != nil {
 		return false, err
@@ -799,13 +790,6 @@ func (pm *PermissionManager) EnsureTables(ctx context.Context) error {
 		t.Index("user_id", "role_id")
 	}); err != nil {
 		return err
-	}
-
-	// Inside a transaction the CREATEs can still be rolled back: only remember them once they can't be.
-	if !conn.InTransaction(ctx) {
-		pm.mu.Lock()
-		pm.tablesEnsured = true
-		pm.mu.Unlock()
 	}
 	return nil
 }
