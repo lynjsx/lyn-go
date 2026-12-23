@@ -93,9 +93,8 @@ func TestEnvFileOfARunningApp(t *testing.T) {
 			if _, _, body := s.ask(t, "GET", "/settings", ""); strings.TrimSpace(body) != c.want {
 				t.Errorf("%s, want %s", body, c.want)
 			}
-			if !strings.Contains(s.logged(), c.log) {
-				t.Errorf("the terminal doesn't say it: %s", s.logged())
-			}
+			// (its log comes through a pipe, maybe after the answer)
+			waitFor(t, 10*time.Second, "the terminal to name "+c.log, func() bool { return strings.Contains(s.logged(), c.log) })
 		})
 	}
 }
