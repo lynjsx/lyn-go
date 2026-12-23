@@ -67,6 +67,7 @@ func TestH13GuardsThatWouldBeIgnoredAreErrors(t *testing.T) {
 		{"service without a name", "api.lyng", "package ui\n\n//lyn:service\nfunc Wipe() error {\n\treturn nil\n}\n", "service"},
 		{"permission without a value", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\treturn <div><p permission>secret</p></div>\n}\n", "needs a key"},
 		{"misspelled permission", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\treturn <div><p permision=\"a.b\">secret</p></div>\n}\n", "called permission"},
+		{"misspelled on a custom element", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\treturn <div><x-rights permision=\"a.b\">secret</x-rights></div>\n}\n", "called permission"},
 		{"permission in capitals, in a list", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\tn := []int{1}\n\treturn <ul>{for _, x := range n { <li Permission=\"a.b\">{x}</li> }}</ul>\n}\n", "called permission"},
 		{"misspelled admin ability", "api.lyng", "package ui\n\n//lyn:admin group=Danger abilty=superuser\nfunc Wipe() error {\n\treturn nil\n}\n", "abilty"},
 	} {
@@ -100,7 +101,11 @@ import "github.com/lynjsx/lyn-go/lyn"
 //lyn:permission reports.view label="View reports" group=Reports fallback="<p>No</p>" enforce=true
 func Admin() lyn.Node {
 	// lyn: the framework
-	return <p>ok</p>
+	return <p>ok <Rights permissions="a.b" /><x-rights permissions="a.b"></x-rights><b permission="a.b">x</b></p>
+}
+
+func Rights(permissions string) lyn.Node {
+	return <i>{permissions}</i>
 }
 
 //lyn:route POST /api/a

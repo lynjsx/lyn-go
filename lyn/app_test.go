@@ -466,14 +466,26 @@ func TestAppListenAndServeErrors(t *testing.T) {
 		Contexts:   lyn.NewContextRegistry(),
 	}
 
+	// (a server that starts all the same must not hold up the tests)
+	start := func(addr string) error {
+		ended := make(chan error, 1)
+		go func() { ended <- app.ListenAndServe(addr) }()
+		select {
+		case err := <-ended:
+			return err
+		case <-time.After(20 * time.Second):
+			return nil
+		}
+	}
+
 	// Explicit invalid address returns immediately with error
-	if err := app.ListenAndServe("127.0.0.1:-1"); err == nil {
+	if err := start("127.0.0.1:-1"); err == nil {
 		t.Fatal("expected error for invalid port")
 	}
 
 	// Empty addr uses LYN_ADDR
 	t.Setenv("LYN_ADDR", "127.0.0.1:-1")
-	if err := app.ListenAndServe(""); err == nil {
+	if err := start(""); err == nil {
 		t.Fatal("expected error for invalid LYN_ADDR")
 	}
 
@@ -482,7 +494,7 @@ func TestAppListenAndServeErrors(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:8080")
 	if err == nil {
 		defer ln.Close()
-		if err := app.ListenAndServe(""); err == nil {
+		if err := start(""); err == nil {
 			t.Fatal("expected address-in-use error on 127.0.0.1:8080")
 		}
 	}

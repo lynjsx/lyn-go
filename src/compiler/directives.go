@@ -552,7 +552,8 @@ func parseDecay(s string) (int, bool) {
 }
 
 // checkGuardAttributes reports markup whose permission attribute would guard nothing: one without a value, and one with a
-// typing mistake on an HTML element, which would be an attribute of the page that everybody sees.
+// typing mistake on an HTML element, which would be an attribute of the page that everybody sees. (A component's own props
+// aren't looked at, and a custom element may have permissions of its own.)
 func (u *SourceUnit) checkGuardAttributes() {
 	seen := map[*JsxElementNode]bool{}
 	var check func(el *JsxElementNode)
@@ -565,6 +566,7 @@ func (u *SourceUnit) checkGuardAttributes() {
 			switch {
 			case a.Name == "permission" && a.Kind == JsxAttrBool:
 				u.Errors = append(u.Errors, NewError(u.File, u.Original, a.Offset, "permission needs a key, such as permission=\"orders.edit\": without one everybody sees this element"))
+			case a.Name == "permissions" && strings.Contains(el.Tag, "-"):
 			case a.Name != "permission" && !el.IsComponent && nearly(strings.ToLower(a.Name), "permission", 2):
 				u.Errors = append(u.Errors, NewError(u.File, u.Original, a.Offset, fmt.Sprintf("<%s %s=...> guards nothing: the attribute is called permission", el.Tag, a.Name)))
 			}
