@@ -222,6 +222,7 @@ A few things that were let through before are errors now:
 - A guard that Lyn can't read is an error, never a weaker guard: the same one twice (`//lyn:auth`, `//lyn:ratelimit`), an option that
   can't be read, spaces around its `=`, another sign where the colon belongs (`//lyn.auth`), a `permission` attribute without
   a value or with a typing mistake in its name.
+- A source that has `__lyn_jsx(` in it, a mark of the compiler, also in a text or a comment.
 - One component in two files (`card.lyng` and `card.lgo`) is an error that names both.
 - `db.ErrDatabaseReplaced`: the SQLite file was replaced while a transaction wrote to the old one.
 - SQLite checks foreign keys on every connection Lyn opens. Before, only on the first one, so a wrong id was
@@ -245,6 +246,9 @@ And these work differently:
   page says "saved" and "deleted" also when the database wrote nothing, such as for a row that somebody else deleted meanwhile. New
   ones say so, keep the blanks around a text and all digits of a decimal, leave a column's default to the table, and leave
   out more names of secrets (`cookie`, `csrf`, columns that end in `_key` or `_hash`).
+- `<meta name="lyn-permissions">` is only in pages whose browser code asks for a permission (`isAllowed()` or `permission=""` in markup that
+  changes). It was in every page of an app with roles, which asked the database for it each time. A script of your own that reads it
+  needs such a component on the page.
 - `lyn.Int` keeps all the digits of a whole number. Before, one above 2^53 was rounded, also in `int64(lyn.Int(row["id"]))` and in the pages of
   `lyn make:crud`: with such ids, **Delete** and **Save** changed the row beside the one that was clicked. New CRUD pages also send
   such an id to the browser as text, since older browsers (Safari before 18.4, Firefox before 135) round it: make yours again if you have

@@ -163,7 +163,7 @@ Add `permission="key"` to any HTML element or component tag. The `.lyng` compile
 
 ### 2. Programmatic Checks (`isAllowed` / `is_allowed`)
 
-Use `isAllowed("key")` or `is_allowed("key")` in component bodies, JSX `{...}` expressions, and reactive browser updates. When permissions are active, `lyn` automatically injects `<meta name="lyn-permissions" content='[...]'>` into rendered pages so browser JS evaluates the same grants in real time:
+Use `isAllowed("key")` or `is_allowed("key")` in component bodies, JSX `{...}` expressions, and reactive browser updates. A page whose browser code asks for a permission also carries the visitor's list, `<meta name="lyn-permissions" content='[...]'>`, so that the browser decides as the server does. Other pages don't carry it, and don't ask the database for it:
 
 ```go
 func ProductsPage() lyn.Node {

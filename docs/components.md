@@ -1500,7 +1500,7 @@ You can gate HTML elements, child components, and whole components or server end
   </div>
   <PricingEditor permission="catalog.pricing" />
   ```
-- **`isAllowed("key")` / `is_allowed("key")` (or `lyn.IsAllowed("key")`)**: check permissions in component bodies and inline JSX expressions (supports OR expressions like `"catalog.export|catalog.admin"` and wildcards like `"catalog.*"`). When RBAC is active, Lyn injects `<meta name="lyn-permissions" content='[...]'>` into rendered pages so browser updates evaluate the same grants:
+- **`isAllowed("key")` / `is_allowed("key")` (or `lyn.IsAllowed("key")`)**: check permissions in component bodies and inline JSX expressions (supports OR expressions like `"catalog.export|catalog.admin"` and wildcards like `"catalog.*"`). A page whose browser code asks for a permission also carries `<meta name="lyn-permissions" content='[...]'>`, so browser updates evaluate the same grants:
   ```go
   func ProductsToolbar() lyn.Node {
   	canManage := isAllowed("catalog.manage")

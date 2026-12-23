@@ -1650,7 +1650,7 @@ func CatalogToolbar() lyn.Node {
 }
 ```
 
-Permission attributes (`permission="..."`) are enforced in both SSR and browser JS and stripped from the DOM, while `<meta name="lyn-permissions" content='[...]'>` keeps browser `isAllowed` / `is_allowed` checks synced with server RBAC. Roles, User Groups, and custom Permission Objects persist automatically to 7 `lyn_*` SQL tables when a database is connected (or fall back to a thread-safe in-memory store). Full guide: [`docs/admin.md`](docs/admin.md).
+Permission attributes (`permission="..."`) are enforced in both SSR and browser JS and stripped from the DOM, while `<meta name="lyn-permissions" content='[...]'>` (on pages whose browser code asks for a permission) keeps browser `isAllowed` / `is_allowed` checks synced with server RBAC. Roles, User Groups, and custom Permission Objects persist automatically to 7 `lyn_*` SQL tables when a database is connected (or fall back to a thread-safe in-memory store). Full guide: [`docs/admin.md`](docs/admin.md).
 
 ---
 

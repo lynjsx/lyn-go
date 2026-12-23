@@ -189,6 +189,17 @@ func (s *RenderSession) HasPermissions() bool {
 	return s.hasPermissions
 }
 
+// asksForPermissions reports whether the browser code of a component on the page asks what the visitor may do: the
+// compiler writes isAllowed() and permission="" in markup that changes as __pe.go.is_allowed().
+func (s *RenderSession) asksForPermissions() bool {
+	for _, name := range s.usedComponents {
+		if script, ok := s.Components.Get(name); ok && strings.Contains(script.JS, "__pe.go.is_allowed(") {
+			return true
+		}
+	}
+	return false
+}
+
 // LiveBinding describes a single reactive live() state variable's subscription metadata.
 type LiveBinding struct {
 	Channels []string `json:"channels,omitempty"`
@@ -727,8 +738,7 @@ func (rc *RenderContext) Request() *http.Request {
 	return nil
 }
 
-// IsAllowed evaluates a granular Permission Object against the active request user,
-// marking the session so `<meta name="lyn-permissions">` is hydrated for browser JS.
+// IsAllowed evaluates a granular Permission Object against the active request user.
 func (rc *RenderContext) IsAllowed(key string) bool {
 	if rc != nil && rc.Session != nil {
 		rc.Session.MarkPermissionsUsed()
