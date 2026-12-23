@@ -15,7 +15,7 @@ temporary folders) always run:
 | `LYN_TEST_MYSQL_DSN`    | `root@tcp(127.0.0.1:3306)/lyn_it?parseTime=true`          |
 
 Each test runs once per configured engine. Use an **empty, throwaway database**: the tests drop and recreate
-`_lyn_jobs`, `_lyn_failed_jobs`, `_lyn_workflow_runs`, `_lyn_migrations`, `_lyn_migration_lock` and `it_*`.
+`_lyn_jobs`, `_lyn_failed_jobs`, `_lyn_workflow_runs`, `_lyn_migrations`, `_lyn_migration_lock`, `_lyn_live_events`, `live_orders` and `it_*`, and make and drop the role `lyn_it_app` on PostgreSQL.
 
 ```bash
 cd integration

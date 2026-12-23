@@ -147,7 +147,9 @@ type PermissionManager struct {
 	resolver         func(*User) []string
 	grantedOverride  []string
 	hasGrantOverride bool
-	unreadable       error // why the roles couldn't be read, until unreadableUntil (asking)
+	scanMu           sync.Mutex
+	scanned          map[string][]namedPermission // by folder, in production
+	unreadable       error                        // why the roles couldn't be read, until unreadableUntil (asking)
 	unreadableUntil  time.Time
 	warnedUnreadable time.Time
 
@@ -807,6 +809,174 @@ var (
 	reJsxReturnMarker = regexp.MustCompile(`return\s*\(?\s*<`)
 )
 
+// namedPermission is a permission that a source file names.
+type namedPermission struct {
+	key                          string
+	src                          PermissionSource
+	label, category, description string
+}
+
+// namedIn lists the permissions in the source files below absRoot. In production, where they don't change while the app
+// runs, it reads them once and not for every request of the Admin Console.
+func (pm *PermissionManager) namedIn(absRoot string) []namedPermission {
+	if !lyn.IsProduction() {
+		return scanPermissions(absRoot)
+	}
+	pm.scanMu.Lock()
+	defer pm.scanMu.Unlock()
+	found, ok := pm.scanned[absRoot]
+	if !ok {
+		if pm.scanned == nil {
+			pm.scanned = map[string][]namedPermission{}
+		}
+		found = scanPermissions(absRoot)
+		pm.scanned[absRoot] = found
+	}
+	return found
+}
+
+func scanPermissions(absRoot string) (found []namedPermission) {
+	add := func(key string, src PermissionSource, label, category, description string) {
+		found = append(found, namedPermission{key, src, label, category, description})
+	}
+	_ = filepath.WalkDir(absRoot, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			name := entry.Name()
+			if p != absRoot && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "dist" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := entry.Name()
+		isLyng := source.Is(name)
+		isGo := strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") && !source.IsGenerated(name)
+		if !isLyng && !isGo {
+			return nil
+		}
+		rawBytes, rerr := os.ReadFile(p)
+		if rerr != nil || len(rawBytes) == 0 {
+			return nil
+		}
+		code := string(rawBytes)
+		rel, _ := filepath.Rel(absRoot, p)
+		rel = filepath.ToSlash(rel)
+		fnMap := mapGoFuncLines(code)
+
+		// 1a. JSX element / component tag: <div permission="key"> or <Comp permission="key" />
+		if isLyng {
+			for _, loc := range reJsxPermAttr.FindAllStringSubmatchIndex(code, -1) {
+				offset := loc[0]
+				line := 1 + strings.Count(code[:offset], "\n")
+				tag := code[loc[2]:loc[3]]
+				val := ""
+				if loc[4] >= 0 {
+					val = code[loc[4]:loc[5]]
+				} else if loc[6] >= 0 {
+					val = code[loc[6]:loc[7]]
+				}
+				isComp := len(tag) > 0 && (unicode.IsUpper(rune(tag[0])) || strings.Contains(tag, "."))
+				kind := "jsx_tag"
+				if isComp {
+					kind = "jsx_component"
+				}
+				add(val, PermissionSource{
+					Kind:      kind,
+					Tag:       "<" + tag + " permission>",
+					Component: enclosingFuncAtLine(fnMap, line),
+					File:      rel,
+					Line:      line,
+				}, "", "", "")
+			}
+		}
+
+		// 1b. isAllowed("key") / is_allowed("key") / lyn.IsAllowed("key") / auth.IsAllowed("key")
+		for _, loc := range reIsAllowedCall.FindAllStringSubmatchIndex(code, -1) {
+			offset := loc[0]
+			full := code[loc[0]:loc[1]]
+			line := 1 + strings.Count(code[:offset], "\n")
+			val := ""
+			if loc[2] >= 0 {
+				val = code[loc[2]:loc[3]]
+			} else if loc[4] >= 0 {
+				val = code[loc[4]:loc[5]]
+			}
+			kind := "component_body"
+			if isLyng && isInsideJSXReturn(code, offset) {
+				kind = "jsx_flow"
+			}
+			tag := "isAllowed()"
+			switch {
+			case strings.Contains(full, "is_allowed"):
+				tag = "is_allowed()"
+			case strings.Contains(full, "lyn.IsAllowed"):
+				tag = "lyn.IsAllowed()"
+			case strings.Contains(full, "auth.IsAllowed"):
+				tag = "auth.IsAllowed()"
+			case strings.Contains(full, "PermissionsAllowed"):
+				tag = "auth.PermissionsAllowed()"
+			}
+			add(val, PermissionSource{
+				Kind:      kind,
+				Tag:       tag,
+				Component: enclosingFuncAtLine(fnMap, line),
+				File:      rel,
+				Line:      line,
+			}, "", "", "")
+		}
+
+		// 1c. //lyn:permission key [label="..." group="..." description="..."]
+		for _, loc := range reLynPermDir.FindAllStringSubmatchIndex(code, -1) {
+			offset := loc[0]
+			line := 1 + strings.Count(code[:offset], "\n")
+			rest := strings.TrimSpace(code[loc[2]:loc[3]])
+			meta := parsePermissionDirectiveLine(rest)
+			if meta.Key == "" {
+				continue
+			}
+			nextFn := nextFuncAfterLine(fnMap, line)
+			kind := "function_attr"
+			if len(nextFn) > 0 && unicode.IsUpper(rune(nextFn[0])) {
+				kind = "component_attr"
+			}
+			add(meta.Key, PermissionSource{
+				Kind:      kind,
+				Tag:       "//lyn:permission",
+				Component: nextFn,
+				File:      rel,
+				Line:      line,
+			}, meta.Label, meta.Group, meta.Description)
+		}
+
+		// 1d. Static DefinePermission("key", "label", "category", "desc") calls
+		for _, loc := range reDefinePermCall.FindAllStringSubmatchIndex(code, -1) {
+			offset := loc[0]
+			line := 1 + strings.Count(code[:offset], "\n")
+			key := code[loc[2]:loc[3]]
+			lbl, cat, desc := "", "", ""
+			if loc[4] >= 0 {
+				lbl = code[loc[4]:loc[5]]
+			}
+			if loc[6] >= 0 {
+				cat = code[loc[6]:loc[7]]
+			}
+			if loc[8] >= 0 {
+				desc = code[loc[8]:loc[9]]
+			}
+			add(key, PermissionSource{
+				Kind: "defined",
+				Tag:  "DefinePermission()",
+				File: rel,
+				Line: line,
+			}, lbl, cat, desc)
+		}
+		return nil
+	})
+	return found
+}
+
 // DiscoverInDir scans all `.lyng` and `.go` source files under rootDir, plus compiled
 // `//lyn:permission` registrations, `DefinePermission()` calls, and DB/in-memory custom permissions.
 func (pm *PermissionManager) DiscoverInDir(ctx context.Context, rootDir string) []PermissionObject {
@@ -865,141 +1035,9 @@ func (pm *PermissionManager) DiscoverInDir(ctx context.Context, rootDir string) 
 	// 1. Static source scan of `.lyng` and `.go` files in rootDir
 	if strings.TrimSpace(rootDir) != "" {
 		if absRoot, err := filepath.Abs(rootDir); err == nil {
-			_ = filepath.WalkDir(absRoot, func(p string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return nil
-				}
-				if entry.IsDir() {
-					name := entry.Name()
-					if p != absRoot && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "dist" || name == "testdata") {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				name := entry.Name()
-				isLyng := source.Is(name)
-				isGo := strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") && !source.IsGenerated(name)
-				if !isLyng && !isGo {
-					return nil
-				}
-				rawBytes, rerr := os.ReadFile(p)
-				if rerr != nil || len(rawBytes) == 0 {
-					return nil
-				}
-				code := string(rawBytes)
-				rel, _ := filepath.Rel(absRoot, p)
-				rel = filepath.ToSlash(rel)
-				fnMap := mapGoFuncLines(code)
-
-				// 1a. JSX element / component tag: <div permission="key"> or <Comp permission="key" />
-				if isLyng {
-					for _, loc := range reJsxPermAttr.FindAllStringSubmatchIndex(code, -1) {
-						offset := loc[0]
-						line := 1 + strings.Count(code[:offset], "\n")
-						tag := code[loc[2]:loc[3]]
-						val := ""
-						if loc[4] >= 0 {
-							val = code[loc[4]:loc[5]]
-						} else if loc[6] >= 0 {
-							val = code[loc[6]:loc[7]]
-						}
-						isComp := len(tag) > 0 && (unicode.IsUpper(rune(tag[0])) || strings.Contains(tag, "."))
-						kind := "jsx_tag"
-						if isComp {
-							kind = "jsx_component"
-						}
-						add(val, PermissionSource{
-							Kind:      kind,
-							Tag:       "<" + tag + " permission>",
-							Component: enclosingFuncAtLine(fnMap, line),
-							File:      rel,
-							Line:      line,
-						}, "", "", "", false)
-					}
-				}
-
-				// 1b. isAllowed("key") / is_allowed("key") / lyn.IsAllowed("key") / auth.IsAllowed("key")
-				for _, loc := range reIsAllowedCall.FindAllStringSubmatchIndex(code, -1) {
-					offset := loc[0]
-					full := code[loc[0]:loc[1]]
-					line := 1 + strings.Count(code[:offset], "\n")
-					val := ""
-					if loc[2] >= 0 {
-						val = code[loc[2]:loc[3]]
-					} else if loc[4] >= 0 {
-						val = code[loc[4]:loc[5]]
-					}
-					kind := "component_body"
-					if isLyng && isInsideJSXReturn(code, offset) {
-						kind = "jsx_flow"
-					}
-					tag := "isAllowed()"
-					switch {
-					case strings.Contains(full, "is_allowed"):
-						tag = "is_allowed()"
-					case strings.Contains(full, "lyn.IsAllowed"):
-						tag = "lyn.IsAllowed()"
-					case strings.Contains(full, "auth.IsAllowed"):
-						tag = "auth.IsAllowed()"
-					case strings.Contains(full, "PermissionsAllowed"):
-						tag = "auth.PermissionsAllowed()"
-					}
-					add(val, PermissionSource{
-						Kind:      kind,
-						Tag:       tag,
-						Component: enclosingFuncAtLine(fnMap, line),
-						File:      rel,
-						Line:      line,
-					}, "", "", "", false)
-				}
-
-				// 1c. //lyn:permission key [label="..." group="..." description="..."]
-				for _, loc := range reLynPermDir.FindAllStringSubmatchIndex(code, -1) {
-					offset := loc[0]
-					line := 1 + strings.Count(code[:offset], "\n")
-					rest := strings.TrimSpace(code[loc[2]:loc[3]])
-					meta := parsePermissionDirectiveLine(rest)
-					if meta.Key == "" {
-						continue
-					}
-					nextFn := nextFuncAfterLine(fnMap, line)
-					kind := "function_attr"
-					if len(nextFn) > 0 && unicode.IsUpper(rune(nextFn[0])) {
-						kind = "component_attr"
-					}
-					add(meta.Key, PermissionSource{
-						Kind:      kind,
-						Tag:       "//lyn:permission",
-						Component: nextFn,
-						File:      rel,
-						Line:      line,
-					}, meta.Label, meta.Group, meta.Description, false)
-				}
-
-				// 1d. Static DefinePermission("key", "label", "category", "desc") calls
-				for _, loc := range reDefinePermCall.FindAllStringSubmatchIndex(code, -1) {
-					offset := loc[0]
-					line := 1 + strings.Count(code[:offset], "\n")
-					key := code[loc[2]:loc[3]]
-					lbl, cat, desc := "", "", ""
-					if loc[4] >= 0 {
-						lbl = code[loc[4]:loc[5]]
-					}
-					if loc[6] >= 0 {
-						cat = code[loc[6]:loc[7]]
-					}
-					if loc[8] >= 0 {
-						desc = code[loc[8]:loc[9]]
-					}
-					add(key, PermissionSource{
-						Kind: "defined",
-						Tag:  "DefinePermission()",
-						File: rel,
-						Line: line,
-					}, lbl, cat, desc, false)
-				}
-				return nil
-			})
+			for _, p := range pm.namedIn(absRoot) {
+				add(p.key, p.src, p.label, p.category, p.description, false)
+			}
 		}
 	}
 

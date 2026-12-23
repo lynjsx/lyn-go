@@ -90,3 +90,24 @@ func TestStudioSQLCannotWrite(t *testing.T) {
 		}
 	})
 }
+
+// An endless SELECT in the SQL Runner is stopped after ten seconds, and the app's connection works afterwards.
+func TestStudioStopsAnEndlessSelect(t *testing.T) {
+	t.Parallel()
+	conn := openFile(t, filepath.Join(t.TempDir(), "app.sqlite"), "")
+	app := lyn.NewApp()
+	app.Hot = true
+	st := dev.NewStudio(t.TempDir(), app)
+	st.DB = conn
+	r := httptest.NewRequest("POST", "http://localhost/_lyn/studio/api/db/query", strings.NewReader(`{"sql":"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"}`))
+	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Lyn-Studio", "1")
+	w := httptest.NewRecorder()
+	start := time.Now()
+	st.ServeHTTP(w, r)
+	if took := time.Since(start); w.Code != 400 || !strings.Contains(w.Body.String(), "took longer than 10s") || took > 20*time.Second {
+		t.Errorf("%d after %v: %s", w.Code, took, w.Body)
+	}
+	run(t, conn, "CREATE TABLE still_writable (id INT)")
+}

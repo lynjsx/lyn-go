@@ -499,7 +499,7 @@ func redactedQuery(uri string) map[string]any {
 	vals, _ := url.ParseQuery(q)
 	for k, v := range vals {
 		switch {
-		case secretParam(k):
+		case secretParam(k) || slices.ContainsFunc(v, holdsSecret):
 			out[k] = redacted
 		case len(v) == 1:
 			out[k] = v[0]
@@ -529,6 +529,13 @@ func RedactValue(v any) any {
 			out[i] = RedactValue(val)
 		}
 		return out
+	case string:
+		if holdsSecret(t) && !strings.ContainsAny(t, " \n") { // an address
+			if masked := RedactURL(t); masked != t {
+				return masked
+			}
+			return redacted // (encoded as a whole)
+		}
 	}
 	return v
 }
@@ -626,7 +633,7 @@ func RedactHeaders(h http.Header) map[string]string {
 		}
 		masked := make([]string, len(vals))
 		for i, v := range vals {
-			masked[i] = RedactURL(v)
+			masked[i] = masking.Secrets(RedactURL(v))
 		}
 		out[k] = strings.Join(masked, ", ")
 	}
@@ -647,10 +654,35 @@ func RedactURL(raw string) string {
 	return base
 }
 
+// reParam is a parameter in the query of an address.
+var reParam = regexp.MustCompile(`[?&;#]([^=&;?#\s]+)=[^&;#\s]`)
+
+// holdsSecret reports whether a parameter's value is an address with a secret in its own query
+// (/login?next=/reset?token=abc), however often it is encoded.
+func holdsSecret(value string) bool {
+	for range 4 {
+		for _, m := range reParam.FindAllStringSubmatch(value, -1) {
+			name, err := url.QueryUnescape(m[1])
+			if err != nil {
+				name = m[1]
+			}
+			if secretParam(name) {
+				return true
+			}
+		}
+		plain, err := url.PathUnescape(value)
+		if err != nil || plain == value {
+			return false
+		}
+		value = plain
+	}
+	return true // (encoded more often than any program does: what it says isn't known)
+}
+
 func redactParams(query string) string {
 	parts := strings.Split(query, "&")
 	for i, part := range parts {
-		name, _, hasVal := strings.Cut(part, "=")
+		name, value, hasVal := strings.Cut(part, "=")
 		if !hasVal {
 			continue
 		}
@@ -658,7 +690,7 @@ func redactParams(query string) string {
 		if err != nil {
 			decoded = name
 		}
-		if secretParam(decoded) {
+		if secretParam(decoded) || holdsSecret(value) {
 			parts[i] = name + "=" + redacted
 		}
 	}

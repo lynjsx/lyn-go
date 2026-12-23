@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -1185,6 +1186,27 @@ func shownColumns(cols []db.ColumnInfo) []map[string]any {
 // maxSQLRows is how many rows of a SELECT the SQL Runner returns (count says how many there were).
 const maxSQLRows = 200
 
+// sqlReadLimit and sqlWriteLimit are how long a statement in the SQL Runner may take: an endless one
+// (WITH RECURSIVE without an end) would keep a connection and a processor of the app busy.
+var (
+	sqlReadLimit  = 10 * time.Second
+	sqlWriteLimit = time.Minute
+)
+
+// limited runs a statement of the SQL Runner and says so when the limit stopped it.
+func limited(ctx context.Context, limit time.Duration, run func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := run(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return errStatus(http.StatusBadRequest, fmt.Sprintf("The statement was stopped: it took longer than %v", limit))
+	}
+	return errStatus(http.StatusBadRequest, mask.Message(err.Error()))
+}
+
 func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 	var req struct {
 		SQL        string `json:"sql"`
@@ -1212,10 +1234,14 @@ func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 			return nil, errStatus(http.StatusForbidden, "Not run, because "+problem.Error()+`. To run it anyway, enable "Allow write queries"`)
 		}
 		start := time.Now()
-		res, err := conn.Exec(ctx, sqlText)
+		var res sql.Result
+		err := limited(ctx, sqlWriteLimit, func(ctx context.Context) (err error) {
+			res, err = conn.Exec(ctx, sqlText)
+			return err
+		})
 		ms := float64(time.Since(start).Microseconds()) / 1000
 		if err != nil {
-			return nil, errStatus(http.StatusBadRequest, mask.Message(err.Error()))
+			return nil, err
 		}
 		var affected any
 		if n, err := res.RowsAffected(); err == nil {
@@ -1224,10 +1250,15 @@ func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 		return map[string]any{"type": "statement", "affected": affected, "durationMs": ms}, nil
 	}
 	start := time.Now()
-	rows, count, err := runReadOnlyQuery(ctx, conn, stmt)
+	var rows []map[string]any
+	var count int
+	err = limited(ctx, sqlReadLimit, func(ctx context.Context) (err error) {
+		rows, count, err = runReadOnlyQuery(ctx, conn, stmt)
+		return err
+	})
 	ms := float64(time.Since(start).Microseconds()) / 1000
 	if err != nil {
-		return nil, errStatus(http.StatusBadRequest, mask.Message(err.Error()))
+		return nil, err
 	}
 	return map[string]any{"type": "select", "rows": shownRows(rows), "count": count, "durationMs": ms}, nil
 }

@@ -113,16 +113,38 @@ func TestNextRun(t *testing.T) {
 			t.Errorf("%s: %s %v, not %s", c.expr, got, ok, c.want)
 		}
 	}
-	// The same minutes as asking IsDue for each of them
-	for _, expr := range []string{"*/45 2,3 * * *", "0 0 1 * 5", "59 23 31 * *", "0 6-8 * 11 *"} {
-		task := New().Call("a", nil).Cron(expr).Timezone(berlin)
-		at := time.Date(2026, 10, 24, 0, 0, 0, 0, berlin)
-		next, ok := task.NextRun(at)
-		slow := at.Add(time.Minute)
-		for ; !task.IsDue(slow); slow = slow.Add(time.Minute) {
+	// The same minutes as asking IsDue for each of them, also where a change of the clocks is half an hour (Lord Howe) or
+	// takes midnight away (Havana, Santiago, Beirut)
+	for zone, changes := range map[string][]string{
+		"Europe/Berlin": {"2026-03-26", "2026-10-22"}, "Australia/Lord_Howe": {"2026-04-02", "2026-10-01"}, "America/Havana": {"2026-03-05", "2026-10-29"},
+		"America/Santiago": {"2026-04-02", "2026-09-03"}, "Asia/Beirut": {"2026-03-26", "2026-10-22"},
+	} {
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !ok || !next.Equal(slow) {
-			t.Errorf("%s: %v, not %v", expr, next, slow)
+		for _, expr := range []string{"*/45 2,3 * * *", "0 0 * * *", "15 2 * * *", "30 1,23 * * 0,7", "0 0 1 * 5"} {
+			task := New().Call("a", nil).Cron(expr).Timezone(loc)
+			for _, day := range changes {
+				at, _ := time.ParseInLocation("2006-01-02 15:04:05", day+" 00:00:30", loc)
+				for range 6 {
+					next, ok := task.NextRun(at)
+					slow := at.Truncate(time.Minute).Add(time.Minute)
+					for ; !task.IsDue(slow); slow = slow.Add(time.Minute) {
+					}
+					if !ok || !next.Equal(slow) {
+						t.Fatalf("%s %s after %v: %v, not %v", zone, expr, at, next, slow)
+					}
+					at = next
+				}
+			}
+		}
+	}
+	// A step beyond any number of minutes is an error or the first one of the hour, never an endless loop
+	for _, expr := range []string{"1/2147483647 * * * *", "0-59/9223372036854775807 * * * *"} {
+		task := New().Call("a", nil).Cron(expr)
+		if at, ok := task.NextRun(from); ok && at.Sub(from) > time.Hour || !ok && task.Err() == nil {
+			t.Errorf("%s: %v %v %v", expr, at, ok, task.Err())
 		}
 	}
 }
