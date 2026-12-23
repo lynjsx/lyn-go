@@ -1259,7 +1259,7 @@ func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 			return nil, err
 		}
 		if leftOpen {
-			return nil, errStatus(http.StatusUnprocessableEntity, "Nothing was kept: this began a transaction and didn't end it, so it was rolled back")
+			return nil, errStatus(http.StatusUnprocessableEntity, "This began a transaction and didn't end it, so what it did since then was rolled back")
 		}
 		var affected any
 		if n, err := res.RowsAffected(); err == nil {
