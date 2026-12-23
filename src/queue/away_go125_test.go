@@ -106,21 +106,24 @@ type tableDriver struct {
 	away       func(what string) error
 }
 
-func (d *tableDriver) do(what string, fn func() error) error {
+func (d *tableDriver) do(ctx context.Context, what string, fn func() error) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err := d.away(what); err != nil {
 		return err
 	}
 	return fn()
 }
 
-func (d *tableDriver) Push(_ context.Context, env queue.Envelope) error {
-	return d.do("push", func() error { d.jobs[env.ID] = &env; return nil })
+func (d *tableDriver) Push(ctx context.Context, env queue.Envelope) error {
+	return d.do(ctx, "push", func() error { d.jobs[env.ID] = &env; return nil })
 }
 
-func (d *tableDriver) Pop(_ context.Context, q string) (job *queue.Envelope, err error) {
-	err = d.do("pop", func() error {
+func (d *tableDriver) Pop(ctx context.Context, q string) (job *queue.Envelope, err error) {
+	err = d.do(ctx, "pop", func() error {
 		for _, env := range d.jobs {
 			if time.Since(env.ReservedAt) >= d.ReservationTimeout() && !env.AvailableAt.After(time.Now()) {
 				d.token++
@@ -138,8 +141,8 @@ func (d *tableDriver) Pop(_ context.Context, q string) (job *queue.Envelope, err
 }
 
 // end runs fn for a job that env still has.
-func (d *tableDriver) end(what string, env queue.Envelope, fn func(*queue.Envelope)) error {
-	return d.do(what, func() error {
+func (d *tableDriver) end(ctx context.Context, what string, env queue.Envelope, fn func(*queue.Envelope)) error {
+	return d.do(ctx, what, func() error {
 		d.ends++
 		job := d.jobs[env.ID]
 		if job == nil || job.ReservedBy != env.ReservedBy {
@@ -150,23 +153,23 @@ func (d *tableDriver) end(what string, env queue.Envelope, fn func(*queue.Envelo
 	})
 }
 
-func (d *tableDriver) Ack(_ context.Context, env queue.Envelope) error {
-	return d.end("ack", env, func(*queue.Envelope) { delete(d.jobs, env.ID) })
+func (d *tableDriver) Ack(ctx context.Context, env queue.Envelope) error {
+	return d.end(ctx, "ack", env, func(*queue.Envelope) { delete(d.jobs, env.ID) })
 }
 
-func (d *tableDriver) Release(_ context.Context, env queue.Envelope) error {
-	return d.end("release", env, func(job *queue.Envelope) {
+func (d *tableDriver) Release(ctx context.Context, env queue.Envelope) error {
+	return d.end(ctx, "release", env, func(job *queue.Envelope) {
 		*job = env
 		job.ReservedBy, job.ReservedAt = "", time.Time{}
 	})
 }
 
-func (d *tableDriver) Fail(_ context.Context, env queue.Envelope, _ error) error {
-	return d.end("fail", env, func(*queue.Envelope) { delete(d.jobs, env.ID); d.failed = append(d.failed, env.ID) })
+func (d *tableDriver) Fail(ctx context.Context, env queue.Envelope, _ error) error {
+	return d.end(ctx, "fail", env, func(*queue.Envelope) { delete(d.jobs, env.ID); d.failed = append(d.failed, env.ID) })
 }
 
-func (d *tableDriver) Extend(_ context.Context, env queue.Envelope) error {
-	return d.do("extend", func() error { d.jobs[env.ID].ReservedAt = time.Now(); return nil })
+func (d *tableDriver) Extend(ctx context.Context, env queue.Envelope) error {
+	return d.do(ctx, "extend", func() error { d.jobs[env.ID].ReservedAt = time.Now(); return nil })
 }
 func (d *tableDriver) ReservationTimeout() time.Duration                 { return 5 * time.Minute }
 func (d *tableDriver) Pending(context.Context) ([]queue.Envelope, error) { return nil, nil }
@@ -247,6 +250,20 @@ func TestTheEndOfAJobIsKeptWhileTheWorkerLives(t *testing.T) {
 				if got.ran != c.ran || len(got.drv.jobs) != c.left || len(got.drv.failed) != c.failed || got.drv.pops <= c.ran {
 					t.Errorf("the end was refused: ran %d times, taken %d times, left %v, failed %v", got.ran, got.drv.pops, got.drv.jobs, got.drv.failed)
 				}
+				// The worker isn't given the job again: it stores the end all the same
+				if c.what == "release" {
+					return
+				}
+				busy := func(what string, at time.Duration) error {
+					if what == c.what && at < 20*time.Minute || what == "pop" && at > time.Second {
+						return errAway
+					}
+					return nil
+				}
+				got = work(t, 40*time.Minute, c.tries, c.err, busy, nil)
+				if got.ran != 1 || len(got.drv.jobs) != 0 || len(got.drv.failed) != c.failed {
+					t.Errorf("no job is given away: ran %d times, left %v, failed %v", got.ran, got.drv.jobs, got.drv.failed)
+				}
 			})
 		})
 	}
@@ -279,6 +296,23 @@ func TestTheEndOfAJobThatAnotherWorkerHas(t *testing.T) {
 		}
 		if got.drv.ends != 1 {
 			t.Errorf("it asked %d times after the queue was back", got.drv.ends)
+		}
+		// The other one had it and died: how it ended here isn't the end of that try
+		got = work(t, time.Hour, 3, nil, func(what string, at time.Duration) error {
+			if what == "ack" && at < 20*time.Minute || what == "pop" && at > time.Second && at < 18*time.Minute {
+				return errAway
+			}
+			return nil
+		}, func(d *tableDriver) {
+			time.Sleep(6 * time.Minute)
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			for _, env := range d.jobs {
+				env.ReservedBy, env.ReservedAt, env.Attempts = "another", time.Now(), env.Attempts+1
+			}
+		})
+		if got.ran != 2 || len(got.drv.jobs) != 0 {
+			t.Errorf("ran %d times, left %v", got.ran, got.drv.jobs)
 		}
 	})
 }
