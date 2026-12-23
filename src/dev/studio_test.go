@@ -461,8 +461,8 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	sharedStudioStub.mu.Unlock()
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/db/query", `{"sql":"SELECT 1"}`, true))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for db/query driver error, got %d", w.Code)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for db/query driver error, got %d", w.Code)
 	}
 	sharedStudioStub.mu.Lock()
 	sharedStudioStub.failQuery = false

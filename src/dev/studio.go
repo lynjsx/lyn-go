@@ -591,11 +591,15 @@ func (s *Studio) apiOverview(ctx context.Context) map[string]any {
 	conn := s.activeDB()
 	tables := []string{}
 	var driver any
+	connected := false
 	if conn != nil {
 		driver = string(conn.Dialect)
-		if t, err := conn.Tables(ctx); err == nil {
-			tables = t
+		// (a database that doesn't answer isn't connected; the next request asks it again)
+		ask, cancel := context.WithTimeout(ctx, accountsTimeout)
+		if t, err := conn.Tables(ask); err == nil {
+			tables, connected = t, true
 		}
+		cancel()
 	}
 	navigation := "spa"
 	if s.App != nil && !s.App.SPA {
@@ -620,7 +624,7 @@ func (s *Studio) apiOverview(ctx context.Context) map[string]any {
 		"pagesCount":                 pages,
 		"endpointsCount":             endpoints,
 		"serverFunctionsCount":       fns,
-		"dbConnected":                conn != nil,
+		"dbConnected":                connected,
 		"dbDriver":                   driver,
 		"tablesCount":                len(tables),
 		"recentRequests":             len(entries),
@@ -1202,9 +1206,9 @@ func limited(ctx context.Context, limit time.Duration, run func(ctx context.Cont
 	case err == nil:
 		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return errStatus(http.StatusBadRequest, fmt.Sprintf("The statement was stopped: it took longer than %v", limit))
+		return errStatus(http.StatusUnprocessableEntity, fmt.Sprintf("The statement was stopped: it took longer than %v", limit))
 	}
-	return errStatus(http.StatusBadRequest, mask.Message(err.Error()))
+	return errStatus(http.StatusInternalServerError, mask.Message(err.Error()))
 }
 
 func (s *Studio) apiDbQuery(r *http.Request) (any, error) {

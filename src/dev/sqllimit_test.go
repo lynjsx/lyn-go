@@ -60,7 +60,7 @@ func TestSQLRunnerStopsAnEndlessStatement(t *testing.T) {
 		r.Header.Set("X-Lyn-Studio", "1")
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
-		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "The statement was stopped: it took longer than 30ms") {
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "The statement was stopped: it took longer than 30ms") {
 			t.Errorf("%s: %d %s", body, w.Code, w.Body)
 		}
 	}

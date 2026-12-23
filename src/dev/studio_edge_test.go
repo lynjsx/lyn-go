@@ -296,11 +296,11 @@ func TestStudioWithABrokenDatabase(t *testing.T) {
 		{"POST", "db/query", `{"sql":"SELECT 1"}`}, {"POST", "db/query", `{"sql":"DELETE FROM t","allowWrite":true}`},
 	} {
 		code, m, w := callStudio(t, s, c[0], c[1], c[2], nil)
-		if msg, _ := m["error"].(string); code < 400 || !strings.Contains(msg, "password authentication failed") {
+		if msg, _ := m["error"].(string); code != 500 || !strings.Contains(msg, "password authentication failed") {
 			t.Errorf("%s = %d %s", c[1], code, w.Body.String())
 		}
 	}
-	if code, m, _ := callStudio(t, s, "GET", "overview", "", nil); code != 200 || m["dbConnected"] != true || m["tablesCount"] != 0.0 || m["dbDriver"] != "postgres" {
+	if code, m, _ := callStudio(t, s, "GET", "overview", "", nil); code != 200 || m["dbConnected"] != false || m["tablesCount"] != 0.0 || m["dbDriver"] != "postgres" {
 		t.Errorf("overview = %d %v %v %v", code, m["dbConnected"], m["tablesCount"], m["dbDriver"])
 	}
 	if code, m, _ := callStudio(t, s, "GET", "ui/catalog", "", nil); code != 200 || len(m["tables"].([]any)) != 0 {
@@ -313,13 +313,13 @@ func TestStudioWithABrokenDatabase(t *testing.T) {
 		}
 		return nil, nil, errors.New("no such table: t")
 	})
-	if code, m, _ := callStudio(t, s, "POST", "db/query", `{"sql":"SELECT * FROM t"}`, nil); code != 400 || m["error"] != "no such table: t" {
+	if code, m, _ := callStudio(t, s, "POST", "db/query", `{"sql":"SELECT * FROM t"}`, nil); code != 500 || m["error"] != "no such table: t" {
 		t.Errorf("db/query = %d %v", code, m)
 	}
 	s.DB = fnDB(t, "fnsqlite", func(q string, _ []driver.NamedValue) ([]string, [][]driver.Value, error) {
 		return nil, nil, errors.New("disk I/O error")
 	})
-	if code, m, _ := callStudio(t, s, "POST", "db/query", `{"sql":"SELECT 1"}`, nil); code != 400 || m["error"] != "disk I/O error" {
+	if code, m, _ := callStudio(t, s, "POST", "db/query", `{"sql":"SELECT 1"}`, nil); code != 500 || m["error"] != "disk I/O error" {
 		t.Errorf("a read without query_only = %d %v", code, m)
 	}
 }

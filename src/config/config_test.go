@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -308,5 +309,19 @@ func TestMaskMiddleAndPartlyMaskedEnv(t *testing.T) {
 	// The old API is unchanged
 	if config.MaskedEnv()["LYN_PM_API_KEY"] != "••••••••" {
 		t.Fatal("MaskedEnv changed")
+	}
+}
+
+// A setting that is a folder is in the message of each error in its files: it is no secret.
+func TestAFolderIsNoSecret(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "secret.key")
+	env := filepath.Join(dir, ".env")
+	if err := errors.Join(os.WriteFile(file, nil, 0o600), os.WriteFile(env, []byte("X_KEY_DIR="+dir+"\nX_KEY_FILE="+file+"\nX_SECRET=/no/such/folder\n"), 0o600), config.LoadEnv(env)); err != nil {
+		t.Fatal(err)
+	}
+	got := config.SecretValues()
+	if slices.Contains(got, dir) || !slices.Contains(got, file) || !slices.Contains(got, "/no/such/folder") {
+		t.Errorf("secrets: %q", got)
 	}
 }

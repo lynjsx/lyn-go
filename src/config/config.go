@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -361,13 +362,13 @@ func LoadedEnv(key string) (string, bool) {
 }
 
 // SecretValues lists the values loaded from .env files whose name says that they are secret (same key rule as
-// MaskedEnv), longest first, for taking them out of texts.
+// MaskedEnv), longest first, for taking them out of texts. A folder is none.
 func SecretValues() []string {
 	envMu.RLock()
 	defer envMu.RUnlock()
 	var out []string
 	for k, v := range loadedEnv {
-		if v != "" && secretMask.MatchString(k) {
+		if v != "" && secretMask.MatchString(k) && !isFolder(v) {
 			out = append(out, v)
 		}
 	}
@@ -378,6 +379,16 @@ func SecretValues() []string {
 		return out[i] < out[j]
 	})
 	return out
+}
+
+// isFolder reports whether a setting is a folder that is there (KEY_DIR=/srv/app/keys): it stands in the message of each
+// error in its files.
+func isFolder(value string) bool {
+	if !filepath.IsAbs(value) {
+		return false
+	}
+	fi, err := os.Stat(value)
+	return err == nil && fi.IsDir()
 }
 
 // MaskCredentials hides the password part of URL userinfo ("postgres://app:••••••••@db/x") and

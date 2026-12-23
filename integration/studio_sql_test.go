@@ -106,7 +106,7 @@ func TestStudioStopsAnEndlessSelect(t *testing.T) {
 	w := httptest.NewRecorder()
 	start := time.Now()
 	st.ServeHTTP(w, r)
-	if took := time.Since(start); w.Code != 400 || !strings.Contains(w.Body.String(), "took longer than 10s") || took > 20*time.Second {
+	if took := time.Since(start); w.Code != 422 || !strings.Contains(w.Body.String(), "took longer than 10s") || took > 20*time.Second {
 		t.Errorf("%d after %v: %s", w.Code, took, w.Body)
 	}
 	run(t, conn, "CREATE TABLE still_writable (id INT)")

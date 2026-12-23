@@ -33,15 +33,22 @@ func address(word string) string {
 	if scheme := strings.Index(before, "://"); scheme >= 0 {
 		return before[:scheme+3] + Text + word[at:]
 	}
-	// The first colon with something behind it; not the one of {"to":"ann@x.example"}
+	// The first colon with something behind it; not one after a closing quote, as in {"id":7,"to":"ann@x.example"}
 	for i := range len(before) - 1 {
-		if before[i] != ':' || i > 0 && before[i-1] == '"' && before[i+1] == '"' {
+		if before[i] != ':' || quoteEnds(before[max(0, i-8):i]) {
 			continue
 		}
 		user := strings.LastIndexAny(before[:i], "\"'`(<[{=,;") + 1
 		return before[:user] + Text + word[at:]
 	}
 	return word
+}
+
+// quoteEnds reports whether text ends with a quote that closes: one at the start, or after a sign (dsn=':secret@host'),
+// opens.
+func quoteEnds(text string) bool {
+	name := strings.TrimRight(text, `"'\`) // (also \", in JSON that is a text of other JSON)
+	return name != text && !strings.HasSuffix(text, `\`) && name != "" && !strings.ContainsRune("(<[{=,;:`", rune(name[len(name)-1]))
 }
 
 // Message is what Secrets leaves of an error's message, at most 1,000 characters of it.
