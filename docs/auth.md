@@ -1570,7 +1570,8 @@ Behaviour worth knowing:
 | `//lyn:middleware A,B` | Run named middlewares registered with `auth.RegisterMiddleware`. |
 
 A directive that would not guard anything is a compile error: a misspelled name, one separated from its
-`func` by a blank line, a guard on a layout or on a component that isn't a page, or a value that can't be read.
+`func` by a blank line, a guard on a layout or on a component that isn't a page, a value or an option that can't be read,
+the same guard twice, another sign where the colon belongs (`//lyn.auth`), or a `permission` attribute without a value.
 
 ```go
 // Register a named middleware once in main.go, then use //lyn:middleware AuditLog.

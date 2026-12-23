@@ -216,6 +216,11 @@ APP_ENV=staging ./myapp     # reads .env.local, then .env.staging, then .env (fi
 
 `APP_ENV` itself must come from the real environment: it is read before any file is loaded.
 
+Lyn's own switch between development and production reads `APP_ENV` and `LYN_ENV`: `development`, `dev`, `local`, `test`
+and `testing` are development (in any case), every other name is production, `staging` too. A name other than
+`production` and `prod` gets a warning in the log, since it may be a typing mistake. With neither variable the app runs as in
+development.
+
 On a server, prefer real environment variables over files: set them in your systemd unit, Docker
 `environment:` section or hosting dashboard. `LoadEnv` skips missing files, so the same binary
 works with or without them.
@@ -387,7 +392,7 @@ whole process.
 | `config.Env("X")` is empty although `.env` has it | `LoadEnv` ran after the code that read `X` (for example in a package-level `var`), or it couldn't find the file because the program started in another folder. | Call `LoadEnv` first thing in `main()`, and start the app from the project folder (or pass an absolute path). |
 | `EnvInt("PORT", 8080)` returns 8080 although `PORT` is set | The value isn't a whole number (`PORT=8O` with a letter O, `PORT=80.5`), and `EnvInt` returns the default without an error. | Check the value; when a setting must be valid, parse it yourself with `strconv.Atoi(config.Env("PORT"))` and handle the error. |
 | `APP_DEBUG=True` turns debug off | `EnvBool` accepts `1/true/yes/on` and `0/false/no/off` in any case; anything else returns the default. `True` works; `enabled` doesn't. | Use one of the accepted words. |
-| A value containing `#` is cut short | ` #` (space, then `#`) starts a comment in unquoted values. | Quote the value: `PASSWORD="abc #123"`. |
+| A value containing `#` is cut short | ` #` (space or tab, then `#`) starts a comment in unquoted values. | Quote the value: `PASSWORD="abc #123"`. |
 | `${HOME}` shows up literally | Single-quoted values are not expanded. | Use double quotes or no quotes. |
 | `config.String("limits.max")` returns the default | The value was set as a number (`config.Set("limits.max", 10)`). | Use `config.Get(...).(int)` with the two-value form, or store it as a string. |
 | A secret appears in logs | The value was printed directly. | Print `config.MaskCredentials(v)` for URLs/DSNs, and never log values whose name contains `KEY`, `SECRET`, `TOKEN` or `PASSWORD`. |
@@ -451,7 +456,10 @@ func String(path string, defaultVal ...string) string // default when missing or
 
 - `KEY=value # comment`, `export KEY=value`, `KEY="double \n escapes, ${VAR} expansion, may span lines"`.
 - `KEY='single'` values are literal: no escapes and no `${VAR}` expansion.
-- Blank lines and lines starting with `#` are ignored.
+- Blank lines and lines starting with `#` are ignored. A comment after a value needs a space or a tab in front of its `#`.
+- The file is UTF-8, with or without a byte order mark; one that isn't valid UTF-8 is read as Latin-1. A file that is
+  there and can't be read (no permission, a folder, UTF-16) is an error of `LoadEnv`, which it also logs, and the app
+  runs as in production until it can be read: the file may have said so.
 - An unterminated quote (or one whose value would run into a following `KEY=` line) is kept as the
   literal text of its own line; later assignments are never swallowed.
 - `${VAR}` / `${VAR:-default}` prefer a non-empty real OS environment value (the one `LoadEnv` keeps),

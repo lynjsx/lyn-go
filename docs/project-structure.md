@@ -219,8 +219,41 @@ A few things that were let through before are errors now:
 - `lyn check` and `lyn build` of a folder that doesn't exist fail instead of finding nothing wrong.
 - A value of the wrong type in `lyn.json` is logged and skipped; the other keys count (before, one such value put the whole
   file aside). An unknown `navigation` is logged too.
+- A guard that Lyn can't read is an error, never a weaker guard: the same one twice (`//lyn:auth`, `//lyn:ratelimit`), an option that
+  can't be read, spaces around its `=`, another sign where the colon belongs (`//lyn.auth`), a `permission` attribute without
+  a value or with a typing mistake in its name.
+- One component in two files (`card.lyng` and `card.lgo`) is an error that names both.
+- `db.ErrDatabaseReplaced`: the SQLite file was replaced while a transaction wrote to the old one.
+- SQLite checks foreign keys on every connection Lyn opens. Before, only on the first one, so a wrong id was
+  sometimes stored.
+- An OAuth profile whose id is neither a text nor a number is refused. A number above 2^53 keeps all its digits; before it was
+  rounded, so an account stored under such an id has to sign in as a new one, or gets its id corrected.
+- `schedule:run` reports a task whose lock can't be asked for (`OnOneServer`, `WithoutOverlapping`) as failed. Before it said OK.
 
 And these work differently:
+
+- An `APP_ENV` or `LYN_ENV` that isn't `development`, `dev`, `local`, `test` or `testing` counts as production, `staging` too, with
+  a warning in the log. Before, only `production` and `prod` did. The same goes for an app whose `.env` can't be read.
+  See [config.md](config.md#read-settings-per-environment).
+- `.env`: a comment may follow a tab, a byte order mark is skipped, and a file that isn't UTF-8 is read as Latin-1.
+- In development, only a browser on your computer sees what an error says: the panic page, a compile error, the text of an
+  error of a server function, an API endpoint or an admin card. Everybody else gets a plain `500` (a compile error was a `503`). The
+  terminal has all of it, now also for server functions and endpoints. The messages of `lyn.NewRpcError` still go to everybody.
+- The browser gets "The job failed" for a job's own error, in development too, unless it is a `lyn.NewRpcError`.
+- The Admin Console stays closed while the app's accounts can't be read ([admin.md](admin.md)).
+- Make CRUD pages that show a table with secrets again (`lyn make:crud`): pages from an older version sent every column to the browser, a
+  password's hash included. New ones ask only for their own columns and leave out roles and secrets.
+- Live events: a number is at least the clock in milliseconds, so pages that stay open hear of changes after a restart.
+  `Publish` inside a transaction of the events' own database stores the event after the COMMIT and returns 0; a
+  ROLLBACK drops it. A transaction with more than 1,000 writes tells each channel once for the rest. In a `Transport` of your
+  own, let the numbers start at the clock in milliseconds too: pages ask only for higher ones than they have seen.
+- A redirect's address is written in ASCII: `/č` goes out as `/%C4%8D`.
+- A SQLite file that is replaced (`mv`) or deleted while the app runs is opened again, and Lyn makes its own tables in it.
+- A database user without the right to create tables can use Lyn's tables that are there.
+- An `<input>` or `<textarea>` keeps what was typed before the page's JavaScript ran, and `<input value={true}>` has the text `true`.
+- Studio's SQL Runner stops a statement after 10 seconds (a minute with **Allow write queries**), and answers a failed
+  statement with `500`, not `400`.
+- In production the source files are searched for permissions once, not for each request.
 
 - `lyn.json`'s `port` is used by `lyn serve` (without `--port`), `MustRun` and `ListenAndServe("")` (without
   `LYN_ADDR`); `name` is the Admin Console's title. Both were ignored before.

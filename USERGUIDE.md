@@ -1764,7 +1764,7 @@ It works in VS Code, Cursor, Windsurf and VSCodium, and includes light/dark `.ly
 
 | Goal | Command |
 |---|---|
-| Create new app | `lyn new myapp` (`--minimal`, `--api`, `--saas`) |
+| Create new app | `lyn new myapp` (`--minimal`, `--api`, `--saas`, `--ext=lgo`) |
 | Start dev server + HMR + Studio | `lyn serve --port=8080` (`--split --replicas=2`, `--service=billing`) |
 | Plan split microservice topology | `lyn split:plan --replicas=2 --port=8080` (`--json`) |
 | Start LSP 3.17 language server | `lyn lsp` |
