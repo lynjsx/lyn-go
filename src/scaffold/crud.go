@@ -841,11 +841,10 @@ func written(ctx context.Context, res sql.Result, id %s) error {
 										}
 										confirming = %s
 										_, err := Delete(r.ID)
+										load(found.Page) // also after an error: the row may be gone
 										if err != nil {
 											problem = err.Error()
-											return
 										}
-										load(found.Page)
 									}}>{confirming == r.ID ? "Really delete?" : "Delete"}</button>
 								</td>
 							</tr>

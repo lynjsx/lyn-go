@@ -1,9 +1,11 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -295,6 +297,19 @@ func TestCrudPageInABrowser(t *testing.T) {
 	p.remove(t, http.StatusBadRequest, "seven")
 	open().ClickText("Title", "button").AssertSee("Title ▲").ClickText("Delete", "button").ClickText("Really delete?", "button").AssertSee("1 in all").AssertNoErrors().RunJS()
 	left("9007199254740992 neighbour 9007199254740992; ")
+
+	// A row that somebody else deleted meanwhile: the page says so, and no longer shows it
+	proxy := httputil.NewSingleHostReverseProxy(to)
+	meanwhile := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), ".Delete") {
+			run(t, conn, "DELETE FROM parcels")
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		proxy.ServeHTTP(w, r)
+	})
+	lyntest.New(t, meanwhile).Browser("/parcels").ClickText("Delete", "button").ClickText("Really delete?", "button").
+		AssertSee("0 in all").AssertDontSee("neighbour").AssertSee("the row is gone").RunJS()
 }
 
 // What a generated page sends for a number is text, so that it keeps its digits: each database takes it.
