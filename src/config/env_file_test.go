@@ -12,9 +12,13 @@ import (
 	"github.com/lynjsx/lyn-go/src/config"
 )
 
-// noStage takes APP_ENV and LYN_ENV out of the environment for one test (LoadEnv never overrides one that is there).
+// noStage takes APP_ENV and LYN_ENV out of the environment for one test (LoadEnv never overrides one that is there), and
+// out of what an earlier test loaded.
 func noStage(t *testing.T) {
 	t.Helper()
+	if err := config.LoadEnv(writeEnv(t, t.TempDir(), "LYN_ENV=\nAPP_ENV=\nSTAGE=")); err != nil {
+		t.Fatal(err)
+	}
 	for _, k := range []string{"APP_ENV", "LYN_ENV", "STAGE"} {
 		t.Setenv(k, "") // puts back what was there
 		_ = os.Unsetenv(k)
