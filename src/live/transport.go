@@ -248,7 +248,9 @@ func (d *DatabaseTransport) ensureTable(ctx context.Context, c *db.Connection) e
 	}
 	if !slices.Contains(tables, EventsTable) {
 		err = c.CreateTable(ctx, EventsTable, func(t *db.TableBlueprint) {
-			t.ID()
+			// A page that was open before may know numbers of an earlier table: these begin at the clock's milliseconds.
+			// (SQLite has no counter to set: see insert.)
+			t.ID().SetFirst(d.now().UnixMilli())
 			t.String("channel", 191)
 			t.String("event", 64).SetDefault("'change'")
 			t.Text("payload").SetNullable()
@@ -256,9 +258,6 @@ func (d *DatabaseTransport) ensureTable(ctx context.Context, c *db.Connection) e
 			t.Index("channel", "id")
 			t.Index("created_at")
 		})
-		if err == nil {
-			err = d.startNumbers(ctx, c)
-		}
 		if err != nil {
 			// Another process may have made it at the same moment
 			if tables, lerr := c.Tables(ctx); lerr != nil || !slices.Contains(tables, EventsTable) {
@@ -269,33 +268,6 @@ func (d *DatabaseTransport) ensureTable(ctx context.Context, c *db.Connection) e
 	// Inside a transaction the CREATE can still be rolled back: only remember it once it can't be.
 	d.ensured = !c.InTransaction(ctx)
 	return nil
-}
-
-// startNumbers lets the new table's own counter begin at the clock's milliseconds: a page that was open before may know
-// numbers of an earlier table. (SQLite has no counter to set: see insert.)
-func (d *DatabaseTransport) startNumbers(ctx context.Context, c *db.Connection) error {
-	from := strconv.FormatInt(d.now().UnixMilli(), 10)
-	var query string
-	switch c.Dialect {
-	case db.DialectPostgres:
-		// Another process may have made the table a moment ago and stored events: with the lock, no number is taken
-		// between looking at the counter and setting it
-		return c.Transaction(ctx, func(ctx context.Context) error {
-			if _, err := c.Exec(ctx, "LOCK TABLE "+EventsTable+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
-				return err
-			}
-			_, err := c.Exec(ctx, "SELECT setval(pg_get_serial_sequence('"+EventsTable+"', 'id'), GREATEST("+from+", last_value)) FROM "+EventsTable+"_id_seq")
-			return err
-		})
-	case db.DialectMySQL: // (never below the highest number in the table)
-		query = "ALTER TABLE " + c.QuoteName(EventsTable) + " AUTO_INCREMENT = " + from
-	case db.DialectSQLServer:
-		query = "IF NOT EXISTS (SELECT 1 FROM " + EventsTable + ") DBCC CHECKIDENT ('" + EventsTable + "', RESEED, " + from + ") WITH NO_INFOMSGS"
-	default:
-		return nil
-	}
-	_, err := c.Exec(ctx, query)
-	return err
 }
 
 // Publish stores the event and returns its number. (Manager.Publish waits for the end of a transaction of this

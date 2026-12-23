@@ -377,26 +377,43 @@ func TestAPageBeginsWithTheNumberFromBefore(t *testing.T) {
 	}
 }
 
-// Each database gives the number in its own words, and its counter begins at the clock when the table is made.
+// Each database gives the number in its own words. Its counter begins at the clock in the statement that makes the table,
+// not in one after it: another process could store an event in between, with the number 1.
 func TestTheDatabaseGivesTheNumber(t *testing.T) {
-	for dialect, want := range map[db.Dialect][]string{
-		db.DialectPostgres:  {"LOCK TABLE _lyn_live_events IN SHARE ROW EXCLUSIVE MODE\nSELECT setval(pg_get_serial_sequence('_lyn_live_events', 'id'), GREATEST(1700000000000, last_value)) FROM _lyn_live_events_id_seq", "VALUES ($1, $2, $3, $4) RETURNING \"id\""},
-		db.DialectMySQL:     {"ALTER TABLE `_lyn_live_events` AUTO_INCREMENT = 1700000000000", "VALUES (?, ?, ?, ?)"},
-		db.DialectSQLServer: {"DBCC CHECKIDENT ('_lyn_live_events', RESEED, 1700000000000) WITH NO_INFOMSGS", "OUTPUT INSERTED.[id] VALUES (@p1, @p2, @p3, @p4)"},
+	for _, c := range []struct {
+		dialect       db.Dialect
+		begin, insert string
+	}{
+		{db.DialectPostgres, "START WITH 1700000000000", "VALUES ($1, $2, $3, $4) RETURNING \"id\""},
+		{db.DialectMySQL, ") AUTO_INCREMENT = 1700000000000", "VALUES (?, ?, ?, ?)"},
+		{db.DialectSQLServer, "IDENTITY(1700000000000,1)", "OUTPUT INSERTED.[id] VALUES (@p1, @p2, @p3, @p4)"},
 	} {
 		conn, st := newTestDB(t)
-		conn.Dialect = dialect
+		conn.Dialect = c.dialect
 		tr := NewDatabaseTransport(conn)
 		tr.now = func() time.Time { return time.Unix(1_700_000_000, 0) }
 		var asked []string
 		note := func(q string) error { asked = append(asked, q); return nil }
 		st.failExec, st.failQry = note, note
 		_, err := tr.Publish(context.Background(), "orders", "change", nil)
-		all := strings.Join(asked, "\n")
-		for _, part := range want {
-			if !strings.Contains(all, part) {
-				t.Errorf("%s (%v): no %s in\n%s", dialect, err, part, all)
+		begins, inserts := -1, -1
+		made := "" // (this stand-in doesn't keep the table, so it is made twice)
+		for i, q := range asked {
+			switch {
+			case strings.Contains(q, "1700000000000"):
+				if made != "" && q != made || !strings.Contains(q, "CREATE TABLE") || !strings.Contains(q, c.begin) {
+					t.Errorf("%s: the counter is set by\n%s", c.dialect, q)
+				}
+				made = q
+				if begins < 0 {
+					begins = i
+				}
+			case strings.Contains(q, c.insert):
+				inserts = i
 			}
+		}
+		if begins < 0 || inserts < begins {
+			t.Errorf("%s (%v): the counter is set in statement %d, the event stored in %d:\n%s", c.dialect, err, begins, inserts, strings.Join(asked, "\n"))
 		}
 	}
 }

@@ -39,6 +39,85 @@ func liveEngines(t *testing.T, fn func(t *testing.T, open func() *db.Connection)
 	})
 }
 
+// The table and the number it begins with are there in one step: a process that finds the table a moment after another one
+// made it never gets a small number, which open pages would pass over.
+func TestTheFirstLiveEventsOfSeveralProcesses(t *testing.T) {
+	liveEngines(t, func(t *testing.T, open func() *db.Connection) {
+		ctx := ctxT(t, time.Minute)
+		owner := open()
+		conns := []*db.Connection{open(), open(), open(), open()}
+		for range 25 {
+			if err := owner.DropTableIfExists(ctx, live.EventsTable); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now().UnixMilli()
+			made := make(chan struct{})
+			var wg sync.WaitGroup
+			for i, conn := range conns {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					tr := live.NewDatabaseTransport(conn)
+					if i > 0 { // the others look until it is there
+						<-made
+						for {
+							if tables, err := conn.Tables(ctx); err != nil || slices.Contains(tables, live.EventsTable) {
+								break
+							}
+						}
+					} else {
+						close(made)
+					}
+					for range 3 {
+						if id, err := tr.Publish(ctx, "orders", "change", nil); err != nil || id < start {
+							t.Errorf("process %d: number %d (%v), the clock was at %d", i, id, err, start)
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			if t.Failed() {
+				return
+			}
+		}
+	})
+}
+
+// A table that the last release made, or one whose maker died right after it: its numbers go on, whatever they are.
+func TestLiveEventsInATableThatIsThere(t *testing.T) {
+	liveEngines(t, func(t *testing.T, open func() *db.Connection) {
+		ctx := ctxT(t, time.Minute)
+		conn := open()
+		if err := conn.CreateTable(ctx, live.EventsTable, func(t *db.TableBlueprint) { // as in v0.10.1, without its indexes
+			t.ID()
+			t.String("channel", 191)
+			t.String("event", 64).SetDefault("'change'")
+			t.Text("payload").SetNullable()
+			t.Integer("created_at")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			run(t, conn, "INSERT INTO "+live.EventsTable+" (channel, event, created_at) VALUES ('orders', 'change', 1)")
+		}
+		first, second := live.NewDatabaseTransport(conn), live.NewDatabaseTransport(open())
+		last := int64(3) // what an open page has seen
+		for range 3 {
+			for _, tr := range []*live.DatabaseTransport{first, second} {
+				id, err := tr.Publish(ctx, "orders", "change", nil)
+				if err != nil || id <= last {
+					t.Fatalf("number %d (%v) after %d", id, err, last)
+				}
+				events, cursor, err := second.EventsSince(ctx, []string{"orders"}, last)
+				if err != nil || len(events) != 1 || cursor != id {
+					t.Fatalf("a page that has seen %d gets %v up to %d (%v)", last, events, cursor, err)
+				}
+				last = id
+			}
+		}
+	})
+}
+
 // Several processes publish the first events at once: the table is made once, each event has a number of its own that isn't
 // below the clock's, and a page that asks for them gets every one.
 func TestLiveEventsOfSeveralProcesses(t *testing.T) {
