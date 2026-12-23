@@ -3,12 +3,14 @@ package activity
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lynjsx/lyn-go/internal/mask"
@@ -108,20 +110,37 @@ func (s *Store) RunStarted(task string) *Run {
 }
 
 // Ended notes how the run ended. tasks are the keys of all tasks there are: others are forgotten.
+//
+// The end goes into the run's own file first, which nobody else writes. When the list of all tasks can't be had soon (many
+// runs end in the same moment, or somebody holds it), it stays there, and whoever writes the list next takes it over.
 func (r *Run) Ended(last LastRun, tasks []string) {
 	if r == nil {
 		return
 	}
-	r.store.remember(map[string]keptRun{r.task: {At: r.at, Status: last.Status, DurationMs: last.DurationMs, Error: last.Error}}, tasks)
+	run := keptRun{At: r.at, Status: last.Status, DurationMs: last.DurationMs, Error: last.Error}
+	if b, err := json.Marshal(run); err == nil {
+		_, _ = r.lock.WriteAt(b, 0) // over the "1"
+	}
+	noted := r.store.remember(map[string]keptRun{r.task: run}, tasks)
 	_ = r.lock.Close()
-	_ = os.Remove(r.file)
+	if noted {
+		_ = os.Remove(r.file)
+		return
+	}
+	// One file for each task is enough, however long that goes on
+	_, _, over := r.store.marks()
+	for _, file := range over {
+		if name := filepath.Base(file); strings.HasSuffix(name, "-"+r.task+".run") && name < filepath.Base(r.file) {
+			_ = os.Remove(file)
+		}
+	}
 }
 
 // Runs is what is known of each task's runs, by key.
 func (s *Store) Runs() map[string]TaskState {
-	going, dead, _ := s.marks()
+	going, over, _ := s.marks()
 	out := map[string]TaskState{}
-	for task, run := range newest(s.lastRuns(), dead) {
+	for task, run := range newest(s.lastRuns(), over) {
 		micro, _ := strconv.ParseInt(run.At[:16], 10, 64)
 		out[task] = TaskState{Last: &LastRun{StartedAt: micro / 1e6, Status: run.Status, DurationMs: run.DurationMs, Error: run.Error}}
 	}
@@ -145,7 +164,8 @@ func Once(cacheDir, task string) (release func(), ok bool) {
 	return func() { _ = lock.Close() }, true
 }
 
-func (s *Store) remember(runs map[string]keptRun, tasks []string) {
+// remember adds runs to the list of the last ones; false when that can't be done now.
+func (s *Store) remember(runs map[string]keptRun, tasks []string) bool {
 	var lock *os.File
 	var err error
 	for try := 0; ; try++ {
@@ -153,22 +173,25 @@ func (s *Store) remember(runs map[string]keptRun, tasks []string) {
 			break
 		}
 		if try == 20 {
-			return // the task isn't held up for this
+			return false // the task isn't held up for this
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	defer lock.Close()
-	_, dead, gone := s.marks()
-	all := newest(newest(s.lastRuns(), dead), runs)
+	_, over, gone := s.marks()
+	all := newest(newest(s.lastRuns(), over), runs)
 	for task := range all {
 		if !slices.Contains(tasks, task) {
 			delete(all, task)
 		}
 	}
-	write(filepath.Join(s.dir, "schedule.json"), all)
+	if !write(filepath.Join(s.dir, "schedule.json"), all) {
+		return false
+	}
 	for _, file := range gone {
 		_ = os.Remove(file)
 	}
+	return true
 }
 
 var reAt = regexp.MustCompile(`^\d{16}-`)
@@ -180,35 +203,43 @@ func (s *Store) lastRuns() map[string]keptRun {
 		return map[string]keptRun{}
 	}
 	for task, run := range all {
-		if !reAt.MatchString(run.At) || run.Status != "ran" && run.Status != "failed" || (run.Status == "failed") != (run.Error != nil) {
+		if !run.valid() {
 			delete(all, task)
 		}
 	}
 	return all
 }
 
+func (r keptRun) valid() bool {
+	return reAt.MatchString(r.At) && (r.Status == "ran" && r.Error == nil || r.Status == "failed" && r.Error != nil)
+}
+
 var reMark = regexp.MustCompile(`^(\d{16}-[0-9a-f]{8})-([0-9a-f]{40})\.run$`)
 
-// marks reads the files of runs that have no end yet: the tasks whose process still holds one, the last run of tasks
-// whose process is gone, and the files of those.
-func (s *Store) marks() (going []string, dead map[string]keptRun, gone []string) {
-	dead = map[string]keptRun{}
+// marks reads the files of runs that aren't in the list yet: the tasks whose process still holds one, the last run of the
+// others (its end is in the file, or its process died before it), and the files of those.
+func (s *Store) marks() (going []string, over map[string]keptRun, gone []string) {
+	over = map[string]keptRun{}
 	for _, file := range files(filepath.Join(s.dir, "runs"), ".run") {
 		m := reMark.FindStringSubmatch(filepath.Base(file))
 		if m == nil {
 			continue
 		}
-		switch held, size, err := lockHeld(file); {
+		switch held, text, err := lockHeld(file); {
 		case err != nil: // it ended just now
 		case held:
 			going = append(going, m[2])
-		case size > 0: // (not one that is about to be locked)
-			reason := taskDied
-			dead[m[2]] = keptRun{At: m[1], Status: "failed", Error: &reason}
+		case len(text) > 0: // (not one that is about to be locked)
+			var run keptRun
+			if json.Unmarshal(text, &run) != nil || run.At != m[1] || !run.valid() {
+				reason := taskDied
+				run = keptRun{At: m[1], Status: "failed", Error: &reason}
+			}
+			over[m[2]] = run // (the files are in the order of their times)
 			gone = append(gone, file)
 		}
 	}
-	return going, dead, gone
+	return going, over, gone
 }
 
 // newest is of each task the run that started last.

@@ -37,6 +37,7 @@ const (
 	maxBody      = 256 << 10
 	maxText      = 1000
 	maxItems     = 100
+	maxMark      = 64 << 10 // of the file of one run
 )
 
 // Store is the folder `studio` in a project's cache folder.
@@ -354,16 +355,16 @@ func readJSON(file string, v any) bool {
 }
 
 // write puts v in file under another name first, so that nobody reads half of it; only this user can read it from its
-// first byte.
-func write(file string, v any) {
+// first byte. It reports whether that worked.
+func write(file string, v any) bool {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return
+		return false
 	}
 	next := filepath.Join(filepath.Dir(file), random(6)+".tmp")
 	f, err := os.OpenFile(next, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return
+		return false
 	}
 	_, err = f.Write(b)
 	if cerr := f.Close(); err == nil {
@@ -375,4 +376,5 @@ func write(file string, v any) {
 	if err != nil {
 		_ = os.Remove(next)
 	}
+	return err == nil
 }

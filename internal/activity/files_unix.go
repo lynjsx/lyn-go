@@ -3,6 +3,7 @@
 package activity
 
 import (
+	"io"
 	"os"
 	"syscall"
 	"time"
@@ -52,22 +53,21 @@ func openLocked(file string) (*os.File, error) {
 	return f, nil
 }
 
-// lockHeld reports whether a process has file locked, and the file's size when none has.
-func lockHeld(file string) (held bool, size int64, err error) {
+// lockHeld reports whether a process has file locked, and what is in it when none has.
+func lockHeld(file string) (held bool, text []byte, err error) {
 	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false, 0, err
+		return false, nil, err
 	}
 	defer f.Close()
 	if syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil {
-		return true, 0, nil
+		return true, nil, nil
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false, 0, err
+	if text, err = io.ReadAll(io.LimitReader(f, maxMark)); err != nil {
+		return false, nil, err
 	}
 	if _, err := os.Lstat(file); err != nil { // taken away between opening and locking it
-		return false, 0, err
+		return false, nil, err
 	}
-	return false, fi.Size(), nil
+	return false, text, nil
 }

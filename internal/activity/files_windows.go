@@ -2,6 +2,7 @@ package activity
 
 import (
 	"errors"
+	"io"
 	"os"
 	"syscall"
 )
@@ -33,19 +34,16 @@ func exclusive(file string, how uint32) (*os.File, error) {
 
 const errorSharingViolation = syscall.Errno(32)
 
-// lockHeld reports whether a process has file open, and the file's size when none has.
-func lockHeld(file string) (held bool, size int64, err error) {
+// lockHeld reports whether a process has file open, and what is in it when none has.
+func lockHeld(file string) (held bool, text []byte, err error) {
 	f, err := exclusive(file, syscall.OPEN_EXISTING)
 	if errors.Is(err, errorSharingViolation) {
-		return true, 0, nil
+		return true, nil, nil
 	}
 	if err != nil {
-		return false, 0, err
+		return false, nil, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return false, 0, err
-	}
-	return false, fi.Size(), nil
+	text, err = io.ReadAll(io.LimitReader(f, maxMark))
+	return false, text, err
 }

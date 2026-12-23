@@ -307,13 +307,13 @@ func TestAFolderThatCannotBeWritten(t *testing.T) {
 	if !reflect.DeepEqual(s.Mails(), mails) || !reflect.DeepEqual(s.Runs(), runs) || Keeping() == nil {
 		t.Errorf("not as it was: %v %v", subjects(s), s.Runs())
 	}
-	// No lock, no change
+	// No lock: the run is told from its own file
 	_ = os.Chmod(s.dir, 0o700)
 	_ = os.Chmod(filepath.Join(s.dir, "runs"), 0o700)
 	_ = os.Chmod(filepath.Join(s.dir, "schedule.lock"), 0o400)
 	s.RunStarted(key).Ended(NewLastRun(*clock, errors.New("x")), []string{key})
-	if got := s.Runs()[key].Last.Status; got != "ran" {
-		t.Errorf("without the lock: %s", got)
+	if got := s.Runs()[key].Last; got.Status != "failed" || *got.Error != "x" {
+		t.Errorf("without the lock: %+v", got)
 	}
 }
 
@@ -449,12 +449,63 @@ func TestBrokenRuns(t *testing.T) {
 			t.Errorf("%s: %v", wrong, got)
 		}
 	}
-	// Something that can't be replaced is in its place: what was to be written doesn't stay beside it
+	// Something that can't be replaced is in its place: what was to be written doesn't stay beside it, and the end stays in
+	// the run's own file
 	_ = os.Remove(file)
 	_ = os.MkdirAll(filepath.Join(file, "x"), 0o700)
 	s.RunStarted(key).Ended(LastRun{Status: "ran"}, []string{key})
-	if left := files(s.dir, ".tmp"); len(left) != 0 || len(s.Runs()) != 0 {
-		t.Errorf("left: %v", left)
+	if left := files(s.dir, ".tmp"); len(left) != 0 || s.Runs()[key].Last == nil {
+		t.Errorf("left: %v, runs: %v", left, s.Runs())
+	}
+}
+
+// The list is held by somebody else, longer than a task waits for it: the end of a run is known all the same, with its time
+// and its error, and gets into the list with the next one.
+func TestTheEndOfARunIsntLost(t *testing.T) {
+	_, s, clock := in(t)
+	s.Renew()
+	keys := TaskKeys([]string{"a", "b"})
+	runs := filepath.Join(s.dir, "runs")
+	hold := func() (free func()) {
+		lock, err := openLocked(filepath.Join(s.dir, "schedule.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() { _ = lock.Close() }
+	}
+	check := func(when, status, why string, ms float64, left int) {
+		t.Helper()
+		got := s.Runs()[keys[0]]
+		if got.Running || got.Last == nil || got.Last.Status != status || got.Last.DurationMs == nil || *got.Last.DurationMs != ms ||
+			(why == "") != (got.Last.Error == nil) || why != "" && *got.Last.Error != why || got.Last.StartedAt != clock.Unix() {
+			t.Errorf("%s: %+v", when, got.Last)
+		}
+		if n := len(files(runs, ".run")); n != left {
+			t.Errorf("%s: %d files of runs, want %d", when, n, left)
+		}
+	}
+	free := hold()
+	start := time.Now()
+	ms, late := 12.5, 7.25
+	why := "the \"till\" is closed ✓"
+	s.RunStarted(keys[0]).Ended(LastRun{Status: "failed", DurationMs: &ms, Error: &why}, keys)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the task waited for %v", took)
+	}
+	check("the list is held", "failed", why, ms, 1)
+	*clock = clock.Add(time.Minute)
+	s.RunStarted(keys[0]).Ended(LastRun{Status: "ran", DurationMs: &late}, keys)
+	check("... and still is", "ran", "", late, 1) // the file of the run before is gone
+	free()
+	s.RunStarted(keys[1]).Ended(NewLastRun(*clock, nil), keys)
+	check("another task ended", "ran", "", late, 0)
+	if s.Runs()[keys[1]].Last == nil {
+		t.Error("the other task's own run")
+	}
+	// Half an end (the disk was full): its process ended without one
+	write0(t, filepath.Join(runs, stamp(clock.Add(time.Minute))+"-"+keys[0]+".run"), `{"at":"17`)
+	if got := s.Runs()[keys[0]].Last; got.Status != "failed" || *got.Error != taskDied {
+		t.Errorf("half an end: %+v", got)
 	}
 }
 
@@ -479,7 +530,7 @@ func TestRunsAtOnce(t *testing.T) {
 	if got := s.Runs(); len(got) != len(keys) {
 		t.Errorf("%d runs", len(got))
 	}
-	// Held for good by one that hangs: the task isn't held up, and what it did isn't noted
+	// Held for good by one that hangs: the task isn't held up
 	lock, err := openLocked(filepath.Join(s.dir, "schedule.lock"))
 	if err != nil {
 		t.Fatal(err)
@@ -487,7 +538,7 @@ func TestRunsAtOnce(t *testing.T) {
 	defer lock.Close()
 	start := time.Now()
 	s.RunStarted(keys[0]).Ended(NewLastRun(*clock, errors.New("x")), keys)
-	if took := time.Since(start); took > 2*time.Second || s.Runs()[keys[0]].Last.Status != "ran" {
+	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("took %v, %+v", took, s.Runs()[keys[0]].Last)
 	}
 }
