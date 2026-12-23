@@ -241,14 +241,24 @@ And these work differently:
   terminal has all of it, now also for server functions and endpoints. The messages of `lyn.NewRpcError` still go to everybody.
 - The browser gets "The job failed" for a job's own error, in development too, unless it is a `lyn.NewRpcError`.
 - The Admin Console stays closed while the app's accounts can't be read ([admin.md](admin.md)).
-- Make CRUD pages that show a table with secrets again (`lyn make:crud`): pages from an older version sent every column to the browser, a
-  password's hash included. New ones ask only for their own columns and leave out roles and secrets.
+- Make CRUD pages from an older version again (`lyn make:crud --force`; it writes the page anew, so carry your changes over). An old
+  page says "saved" and "deleted" also when the database wrote nothing, such as for a row that somebody else deleted meanwhile. New
+  ones say so, keep the blanks around a text and all digits of a decimal, leave a column's default to the table, and leave
+  out more names of secrets (`cookie`, `csrf`, columns that end in `_key` or `_hash`).
+- A server function takes `int64` numbers above 2^53 inside a struct, a list or a map too: the browser sends them as text. Before,
+  that was an error.
+- A queue worker that can't store how a job ended (the database is away) keeps it and tries again for as long as it runs; before, the
+  job ran again. It also stores the end of a job that finished while the worker was being stopped. `Ack` of the database driver returns
+  `queue.ErrReservationLost` when another worker has the job by now. `lyn queue:retry --all` goes on after a job that can't
+  go back, and ends with an error then.
 - Live events: a number is at least the clock in milliseconds, so pages that stay open hear of changes after a restart.
   `Publish` inside a transaction of the events' own database stores the event after the COMMIT and returns 0; a
   ROLLBACK drops it. A transaction with more than 1,000 writes tells each channel once for the rest. In a `Transport` of your
   own, let the numbers start at the clock in milliseconds too: pages ask only for higher ones than they have seen.
+  A change is told also when the visitor who made it has closed the page by then.
 - A redirect's address is written in ASCII: `/č` goes out as `/%C4%8D`.
 - A SQLite file that is replaced (`mv`) or deleted while the app runs is opened again, and Lyn makes its own tables in it.
+  Next to a database with a write-ahead log there is a small file `app.sqlite-lyn`, which says whose log that is.
 - A database user without the right to create tables can use Lyn's tables that are there.
 - An `<input>` or `<textarea>` keeps what was typed before the page's JavaScript ran, and `<input value={true}>` has the text `true`.
 - Studio's SQL Runner stops a statement after 10 seconds (a minute with **Allow write queries**), and answers a failed

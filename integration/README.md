@@ -57,6 +57,10 @@ pg_ctl -D $D/pg stop; kill $(cat $D/my.pid)
 | `TestMigrationLockHeldAndStale` | a live lock blocks (`ErrMigrationLocked`), an expired one is taken over |
 | `TestDialectSchemaAndQueries` | `CreateTable` for every column kind, placeholders, the three `Upsert` forms, `LockForUpdate`, savepoints |
 | `TestSchemaKindsColumnsAndAggregates` | decimal, date, JSON, enum and foreign-key columns, `Columns`, `GroupBy`/`Having` and the aggregates |
+| `TestTheFirstLiveEventsOfSeveralProcesses` | the first live events of several processes that start together: the table and the number it begins with are made in one step |
+| `TestLiveEventsInATableThatIsThere` | the events of an older version's table: the numbers go on |
+| `TestCrudPageOf...` | generated CRUD pages on real tables: secrets, a table called `order`, large ids, writes that a trigger leaves out, defaults |
+| `TestDatabaseOfV0101` | a database made with v0.10.1 goes on |
 | `TestSQLite...` | a SQLite file that is replaced, deleted or damaged while the app runs; foreign keys on every connection |
 | `TestDatabaseSessions` | sessions in the database: shared by two managers, changed and revoked in both, expired rows pruned |
 | `TestRepoRelationsAndDirtyTracking` | the four relations with `With`, and `Edit`/`Save` writing only the changed columns |
