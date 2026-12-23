@@ -547,8 +547,8 @@ func TestAdminLoginBackendsDevLoginAndLogout(t *testing.T) {
 	if aDB.activeDB() != conn {
 		t.Fatal("expected activeDB to resolve from Permissions.ActiveDB()")
 	}
-	if !aDB.hasDBUsersTable() {
-		t.Fatal("expected hasDBUsersTable true")
+	if there, err := aDB.usersTable(context.Background()); !there || err != nil {
+		t.Fatal("expected a users table", err)
 	}
 	if users := aDB.allUsers(context.Background()); len(users) != 3 {
 		t.Fatalf("expected 3 DB users, got %d", len(users))
@@ -571,15 +571,15 @@ func TestAdminLoginBackendsDevLoginAndLogout(t *testing.T) {
 	if wDB3.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for DB user without password hash, got %d", wDB3.Code)
 	}
-	// DB error in hasDBUsersTable -> false
+	// a database that doesn't answer isn't one without the table
 	st.failQuery = true
-	if aDB.hasDBUsersTable() {
-		t.Fatal("expected hasDBUsersTable false on query error")
+	if there, err := aDB.usersTable(context.Background()); there || err == nil {
+		t.Fatal("expected an error, not a no")
 	}
 	st.failQuery = false
 	st.tables = []string{"other_table"}
-	if aDB.hasDBUsersTable() {
-		t.Fatal("expected hasDBUsersTable false when users table absent")
+	if there, err := aDB.usersTable(context.Background()); there || err != nil {
+		t.Fatal("expected no users table", err)
 	}
 }
 

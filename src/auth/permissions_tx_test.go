@@ -21,8 +21,9 @@ func TestEnsureTablesAgainAfterRollback(t *testing.T) {
 		sql.Register("lynrbac_sqlite", &rbacSQLDriver{})
 	})
 	dsn := fmt.Sprintf("rbac_dsn_%d", atomic.AddInt64(&rbacSQLSeq, 1))
+	mock := newRbacMockDB()
 	rbacSQLMu.Lock()
-	rbacSQLReg[dsn] = newRbacMockDB()
+	rbacSQLReg[dsn] = mock
 	rbacSQLMu.Unlock()
 	t.Cleanup(func() {
 		rbacSQLMu.Lock()
@@ -59,6 +60,12 @@ func TestEnsureTablesAgainAfterRollback(t *testing.T) {
 		}
 		return errors.New("roll back")
 	})
+	noTables := func() {
+		mock.mu.Lock()
+		mock.tables = map[string]bool{}
+		mock.mu.Unlock()
+	}
+	noTables() // (the mock doesn't take back what a transaction made)
 	if count() != 1 {
 		t.Fatalf("CREATE TABLE %s ran %d times inside the transaction, want 1", auth.TableRoles, count())
 	}
@@ -72,6 +79,33 @@ func TestEnsureTablesAgainAfterRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if count() != 2 {
-		t.Fatalf("a committed CREATE TABLE was not remembered: %d CREATEs, want 2", count())
+		t.Fatalf("tables that are there are made again: %d CREATEs, want 2", count())
 	}
+	// the database's file was replaced by a new one while the server runs
+	noTables()
+	if _, err := pm.CreateRole(ctx, "Editor", "", "", nil); err != nil || count() != 3 {
+		t.Fatalf("a role in a new database: %v, %d CREATEs, want 3", err, count())
+	}
+}
+
+// newRbacConn is a connection to a new mock database.
+func newRbacConn(t *testing.T) (*rbacMockDB, *db.Connection) {
+	t.Helper()
+	rbacSQLOnce.Do(func() { sql.Register("lynrbac_sqlite", &rbacSQLDriver{}) })
+	dsn := fmt.Sprintf("rbac_dsn_%d", atomic.AddInt64(&rbacSQLSeq, 1))
+	mock := newRbacMockDB()
+	rbacSQLMu.Lock()
+	rbacSQLReg[dsn] = mock
+	rbacSQLMu.Unlock()
+	conn, err := db.Connect("lynrbac_sqlite", dsn, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.DB.Close()
+		rbacSQLMu.Lock()
+		delete(rbacSQLReg, dsn)
+		rbacSQLMu.Unlock()
+	})
+	return mock, conn
 }

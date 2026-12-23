@@ -4,24 +4,42 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
+
+	"github.com/lynjsx/lyn-go/src/config"
 )
 
-// IsProduction reports whether the process runs in production: LYN_ENV or APP_ENV is
-// "production" (or "prod"), case-insensitive. In production Lyn never sends debug output
-// (panic pages, error details, Studio), refuses to sign with missing or short secrets, and
-// ignores LYN_HOT / LYN_STUDIO.
+// IsProduction reports whether the process runs in production. LYN_ENV and APP_ENV say so, in any case of the letters:
+// "development", "dev", "local", "test" and "testing" are development, every other name is production, and one of the
+// two is enough. A misspelled name must not open Lyn Studio on a server, so a name that isn't "production" or "prod" gets a
+// warning in the log. Without either variable it is development, unless there is a .env file that config.LoadEnv couldn't read.
+//
+// In production Lyn never sends debug output (panic pages, error details, Studio), refuses to sign with missing or
+// short secrets, and ignores LYN_HOT / LYN_STUDIO.
 func IsProduction() bool {
+	named := false
 	for _, k := range []string{"LYN_ENV", "APP_ENV"} {
-		switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+		name := strings.TrimSpace(config.Env(k))
+		switch strings.ToLower(name) {
+		case "":
+			continue
+		case "development", "dev", "local", "test", "testing":
+			named = true
+			continue
 		case "production", "prod":
-			return true
+		default:
+			if _, warned := unknownEnvironments.LoadOrStore(k+"="+name, true); !warned {
+				log.Printf("lyn: %s=%s counts as production. For development, write development, local or test", k, logText(name))
+			}
 		}
+		return true
 	}
-	return false
+	return !named && config.EnvUnreadable()
 }
+
+// unknownEnvironments has the names that IsProduction has warned of.
+var unknownEnvironments sync.Map
 
 // MinSecretBytes is the minimum length of signing secrets accepted in production.
 const MinSecretBytes = 32

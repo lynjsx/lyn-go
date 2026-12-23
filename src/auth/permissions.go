@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/db"
 )
@@ -34,6 +36,8 @@ const (
 	TableGroupRoles        = "lyn_group_roles"
 	TableUserRoles         = "lyn_user_roles"
 )
+
+var rbacTables = []string{TablePermissionObjects, TableRoles, TableRolePermissions, TableUserGroups, TableUserGroupMembers, TableGroupRoles, TableUserRoles}
 
 // PermissionSource records where a Permission Object was discovered in the codebase.
 type PermissionSource struct {
@@ -143,6 +147,9 @@ type PermissionManager struct {
 	grantedOverride  []string
 	hasGrantOverride bool
 	tablesEnsured    bool
+	unreadable       error // why the roles couldn't be read, until unreadableUntil (asking)
+	unreadableUntil  time.Time
+	warnedUnreadable time.Time
 
 	// Thread-safe in-memory fallback store (used when no DB connection is attached)
 	memNextRoleID   int64
@@ -187,6 +194,7 @@ func (pm *PermissionManager) SetDB(conn *db.Connection) {
 	pm.mu.Lock()
 	pm.DB = conn
 	pm.tablesEnsured = false
+	pm.unreadable = nil
 	pm.mu.Unlock()
 }
 
@@ -219,6 +227,8 @@ func (pm *PermissionManager) Reset() {
 	pm.grantedOverride = nil
 	pm.hasGrantOverride = false
 	pm.tablesEnsured = false
+	pm.unreadable = nil
+	pm.warnedUnreadable = time.Time{}
 	pm.memNextRoleID = 0
 	pm.memRoles = make(map[int64]*memRole)
 	pm.memRolePerms = make(map[int64][]string)
@@ -300,10 +310,18 @@ func (pm *PermissionManager) IsActive() bool {
 	if active || len(lyn.RegisteredPermissions()) > 0 {
 		return true
 	}
-	if conn := pm.ActiveDB(); conn != nil {
-		return pm.HasTables(context.Background())
+	if pm.ActiveDB() == nil {
+		return false
 	}
-	return false
+	there := false
+	err := pm.asking(context.Background(), func(ctx context.Context) (err error) {
+		there, err = pm.findTables(ctx)
+		return err
+	})
+	if err != nil {
+		pm.warnUnreadable(err)
+	}
+	return there
 }
 
 // IsAllowed implements lyn.PermissionEvaluator by evaluating key against the user in ctx.
@@ -351,8 +369,15 @@ func (pm *PermissionManager) EnforcePermissions(_ http.ResponseWriter, r *http.R
 	if u == nil && !hasOverride && !hasResolver {
 		return lyn.NewRpcError("Authentication required", http.StatusUnauthorized)
 	}
+	held, err := pm.PermissionsOf(u)
+	if err != nil {
+		pm.warnUnreadable(err)
+	}
 	for _, p := range enforced {
-		if !pm.Allowed(p.Key, u) {
+		if !lyn.MatchPermissionList(held, p.Key) {
+			if err != nil {
+				return lyn.NewRpcError("Your permissions can't be read right now", http.StatusServiceUnavailable)
+			}
 			return lyn.NewRpcError(fmt.Sprintf("Forbidden: missing permission %q", p.Key), http.StatusForbidden)
 		}
 	}
@@ -385,8 +410,19 @@ func (pm *PermissionManager) AllowedAll(exprs []string, user *User) bool {
 	return true
 }
 
-// EffectivePermissionsForUser computes the sorted list of effective permission keys granted to user.
+// EffectivePermissionsForUser computes the sorted list of effective permission keys granted to user. While the database
+// can't be read they are only those that the account itself carries; once a minute the log says so.
 func (pm *PermissionManager) EffectivePermissionsForUser(user *User) []string {
+	perms, err := pm.PermissionsOf(user)
+	if err != nil {
+		pm.warnUnreadable(err)
+	}
+	return perms
+}
+
+// PermissionsOf is EffectivePermissionsForUser that says when the roles in the database can't be read: "no permissions"
+// and "nobody knows" are two answers.
+func (pm *PermissionManager) PermissionsOf(user *User) ([]string, error) {
 	pm.mu.RLock()
 	hasOverride := pm.hasGrantOverride
 	override := append([]string(nil), pm.grantedOverride...)
@@ -394,16 +430,16 @@ func (pm *PermissionManager) EffectivePermissionsForUser(user *User) []string {
 	pm.mu.RUnlock()
 
 	if hasOverride && user == nil {
-		return override
+		return override, nil
 	}
 	if resolver != nil {
-		return lyn.NormalizePermissionList(resolver(user))
+		return lyn.NormalizePermissionList(resolver(user)), nil
 	}
 	if hasOverride {
-		return override
+		return override, nil
 	}
 	if user == nil {
-		return nil
+		return nil, nil
 	}
 
 	var perms []string
@@ -428,35 +464,82 @@ func (pm *PermissionManager) EffectivePermissionsForUser(user *User) []string {
 		}
 	}
 
-	ctx := context.Background()
 	if conn := pm.ActiveDB(); conn != nil {
-		if pm.HasTables(ctx) {
-			roleIDs := pm.userRoleIDsDB(ctx, conn, user)
-			if len(roleIDs) > 0 {
-				vals := make([]any, len(roleIDs))
-				for i, rid := range roleIDs {
-					vals[i] = rid
-				}
-				rows, err := conn.Table(TableRolePermissions).WhereIn("role_id", vals).Get(ctx)
-				if err == nil {
-					for _, row := range rows {
-						if k := lyn.NormalizePermissionKey(fmt.Sprint(row["permission_key"])); k != "" {
-							perms = append(perms, k)
-						}
-					}
-				}
-			}
-		}
-	} else {
-		pm.mu.RLock()
-		roleIDs := pm.userRoleIDsMemLocked(user)
-		for _, rid := range roleIDs {
-			perms = append(perms, pm.memRolePerms[rid]...)
-		}
-		pm.mu.RUnlock()
+		held, err := pm.permissionsInDB(conn, user)
+		return lyn.NormalizePermissionList(append(perms, held...)), err
 	}
+	pm.mu.RLock()
+	for _, rid := range pm.userRoleIDsMemLocked(user) {
+		perms = append(perms, pm.memRolePerms[rid]...)
+	}
+	pm.mu.RUnlock()
+	return lyn.NormalizePermissionList(perms), nil
+}
 
-	return lyn.NormalizePermissionList(perms)
+const (
+	// unreadableAfter is how long a question about permissions may take: every page waits for it.
+	unreadableAfter = 5 * time.Second
+	// After a question that took longer than slowAnswer and failed, the next ones fail at once for retryAfter. A
+	// database that refuses the connection says so at once, and is asked again by the next request.
+	slowAnswer = 500 * time.Millisecond
+	retryAfter = 5 * time.Second
+	warnEvery  = time.Minute
+)
+
+// asking runs ask, a question to the database about permissions, within unreadableAfter.
+func (pm *PermissionManager) asking(ctx context.Context, ask func(ctx context.Context) error) error {
+	pm.mu.RLock()
+	err, until := pm.unreadable, pm.unreadableUntil
+	pm.mu.RUnlock()
+	if err != nil && time.Now().Before(until) {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, unreadableAfter)
+	defer cancel()
+	start := time.Now()
+	if err = ask(ctx); err != nil && time.Since(start) > slowAnswer {
+		pm.mu.Lock()
+		pm.unreadable, pm.unreadableUntil = err, time.Now().Add(retryAfter)
+		pm.mu.Unlock()
+	}
+	return err
+}
+
+// warnUnreadable says in the log, once a minute, that visitors go without the permissions of their roles.
+func (pm *PermissionManager) warnUnreadable(err error) {
+	pm.mu.Lock()
+	due := time.Since(pm.warnedUnreadable) >= warnEvery
+	if due {
+		pm.warnedUnreadable = time.Now()
+	}
+	pm.mu.Unlock()
+	if due {
+		log.Printf("lyn: the roles in the database can't be read, so visitors go without their permissions: %s", mask.Message(err.Error()))
+	}
+}
+
+// permissionsInDB lists what the roles of user, its own and those of its groups, permit.
+func (pm *PermissionManager) permissionsInDB(conn *db.Connection, user *User) (held []string, err error) {
+	err = pm.asking(context.Background(), func(ctx context.Context) error {
+		there, err := pm.findTables(ctx)
+		if err != nil || !there {
+			return err
+		}
+		roleIDs, err := pm.userRoleIDsDB(ctx, conn, user)
+		if err != nil || len(roleIDs) == 0 {
+			return err
+		}
+		vals := make([]any, len(roleIDs))
+		for i, rid := range roleIDs {
+			vals[i] = rid
+		}
+		rows, err := rbacRows(ctx, conn, TableRolePermissions, func(q *db.Query) *db.Query { return q.WhereIn("role_id", vals) })
+		for _, row := range rows {
+			held = append(held, fmt.Sprint(row["permission_key"]))
+		}
+		return err
+	})
+	return held, err
 }
 
 func (pm *PermissionManager) userRoleIDsMemLocked(user *User) []int64 {
@@ -498,56 +581,59 @@ func (pm *PermissionManager) userRoleIDsMemLocked(user *User) []int64 {
 	return out
 }
 
-func (pm *PermissionManager) userRoleIDsDB(ctx context.Context, conn *db.Connection, user *User) []int64 {
+func (pm *PermissionManager) userRoleIDsDB(ctx context.Context, conn *db.Connection, user *User) ([]int64, error) {
 	if user == nil {
-		return nil
+		return nil, nil
 	}
-	seen := make(map[int64]bool)
+	var linked []any
+	if uid := strings.TrimSpace(user.ID); uid != "" {
+		members, err := rbacRows(ctx, conn, TableUserGroupMembers, func(q *db.Query) *db.Query { return q.WhereEq("user_id", uid) })
+		if err != nil {
+			return nil, err
+		}
+		groups, err := existingRbac(ctx, conn, TableUserGroups, columnIDs(members, "group_id"))
+		if err != nil {
+			return nil, err
+		}
+		if len(groups) > 0 {
+			roles, err := rbacRows(ctx, conn, TableGroupRoles, func(q *db.Query) *db.Query { return q.WhereIn("group_id", groups) })
+			if err != nil {
+				return nil, err
+			}
+			linked = columnIDs(roles, "role_id")
+		}
+		own, err := rbacRows(ctx, conn, TableUserRoles, func(q *db.Query) *db.Query { return q.WhereEq("user_id", uid) })
+		if err != nil {
+			return nil, err
+		}
+		linked = append(linked, columnIDs(own, "role_id")...)
+	}
+	existing, err := existingRbac(ctx, conn, TableRoles, linked)
+	if err != nil {
+		return nil, err
+	}
 	var out []int64
-	add := func(rid int64) {
-		if rid > 0 && !seen[rid] {
-			seen[rid] = true
-			out = append(out, rid)
+	for _, rid := range existing {
+		out = append(out, rid.(int64))
+	}
+	if slug := strings.ToLower(strings.TrimSpace(user.Role)); slug != "" {
+		rows, err := rbacRows(ctx, conn, TableRoles, func(q *db.Query) *db.Query { return q.WhereEq("slug", slug).Limit(1) })
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			out = append(out, toInt64(row["id"]))
 		}
 	}
-	uid := strings.TrimSpace(user.ID)
-	if uid != "" {
-		if gmRows, err := conn.Table(TableUserGroupMembers).WhereEq("user_id", uid).Get(ctx); err == nil && len(gmRows) > 0 {
-			gids := make([]any, 0, len(gmRows))
-			for _, r := range gmRows {
-				if gid := toInt64(r["group_id"]); gid > 0 {
-					gids = append(gids, gid)
-				}
-			}
-			if gids = existingRbac(ctx, conn, TableUserGroups, gids); len(gids) > 0 {
-				if grRows, err := conn.Table(TableGroupRoles).WhereIn("group_id", gids).Get(ctx); err == nil {
-					for _, gr := range grRows {
-						add(toInt64(gr["role_id"]))
-					}
-				}
-			}
-		}
-		if urRows, err := conn.Table(TableUserRoles).WhereEq("user_id", uid).Get(ctx); err == nil {
-			for _, ur := range urRows {
-				add(toInt64(ur["role_id"]))
-			}
-		}
-	}
-	if len(out) > 0 {
-		linked := make([]any, len(out))
-		for i, rid := range out {
-			linked[i] = rid
-		}
-		clear(seen)
-		out = nil
-		for _, rid := range existingRbac(ctx, conn, TableRoles, linked) {
-			add(rid.(int64))
-		}
-	}
-	slug := strings.ToLower(strings.TrimSpace(user.Role))
-	if slug != "" {
-		if row, err := conn.Table(TableRoles).WhereEq("slug", slug).First(ctx); err == nil && row != nil {
-			add(toInt64(row["id"]))
+	return uniqueInt64s(out), nil
+}
+
+// columnIDs is the ids above 0 that column has in rows.
+func columnIDs(rows []map[string]any, column string) []any {
+	var out []any
+	for _, row := range rows {
+		if id := toInt64(row[column]); id > 0 {
+			out = append(out, id)
 		}
 	}
 	return out
@@ -556,7 +642,12 @@ func (pm *PermissionManager) userRoleIDsDB(ctx context.Context, conn *db.Connect
 // rbacLinks is every row of one of the RBAC tables: none when only that table is missing (an app may have made just the
 // roles and their permissions).
 func rbacLinks(ctx context.Context, conn *db.Connection, table string) ([]map[string]any, error) {
-	rows, err := conn.Table(table).Get(ctx)
+	return rbacRows(ctx, conn, table, func(q *db.Query) *db.Query { return q })
+}
+
+// rbacRows is rbacLinks for the rows that where asks for.
+func rbacRows(ctx context.Context, conn *db.Connection, table string, where func(*db.Query) *db.Query) ([]map[string]any, error) {
+	rows, err := where(conn.Table(table)).Get(ctx)
 	if err == nil {
 		return rows, nil
 	}
@@ -568,16 +659,12 @@ func rbacLinks(ctx context.Context, conn *db.Connection, table string) ([]map[st
 
 // existingRbac is those of ids that table, the roles or the groups, has: a row that points to one that doesn't exist
 // (left by a version that stored any id, or by somebody's SQL) gives nobody a permission.
-func existingRbac(ctx context.Context, conn *db.Connection, table string, ids []any) []any {
-	rows, err := conn.Table(table).WhereIn("id", ids).Get(ctx)
-	if err != nil {
-		return nil
+func existingRbac(ctx context.Context, conn *db.Connection, table string, ids []any) ([]any, error) {
+	if len(ids) == 0 {
+		return nil, nil
 	}
-	out := make([]any, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, toInt64(row["id"]))
-	}
-	return out
+	rows, err := rbacRows(ctx, conn, table, func(q *db.Query) *db.Query { return q.WhereIn("id", ids) })
+	return columnIDs(rows, "id"), err
 }
 
 // -----------------------------------------------------------------------------
@@ -634,12 +721,15 @@ func (pm *PermissionManager) EnsureTables(ctx context.Context) error {
 	if conn == nil {
 		return nil
 	}
-	pm.mu.RLock()
-	if pm.tablesEnsured {
-		pm.mu.RUnlock()
+	// Looked for each time: the file of the database may have been replaced. And CREATE TABLE IF NOT EXISTS is refused to a
+	// database user without that right even when the table is there.
+	have, err := conn.Tables(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(rbacTables, func(table string) bool { return !slices.Contains(have, table) }) {
 		return nil
 	}
-	pm.mu.RUnlock()
 
 	if err := conn.CreateTable(ctx, TablePermissionObjects, func(t *db.TableBlueprint) {
 		t.ID()

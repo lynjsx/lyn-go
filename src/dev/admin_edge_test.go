@@ -520,17 +520,18 @@ func TestNewAdminTakesItsDefaultsFromTheApp(t *testing.T) {
 	pm := auth.NewPermissionManager(auth.NewManager(nil))
 	pm.SetDB(conn)
 	a := parityAdmin(t, AdminOptions{Permissions: pm}, app)
-	if !a.AllowLoopbackDev || a.StudioURL != "/_lyn/studio" || a.activeDB() != conn || !a.hasDBUsersTable() || !a.shouldRequireLogin() {
-		t.Errorf("AllowLoopbackDev %v, StudioURL %q, users table %v, sign-in %v", a.AllowLoopbackDev, a.StudioURL, a.hasDBUsersTable(), a.shouldRequireLogin())
+	ctx := context.Background()
+	if login, err := a.shouldRequireLogin(ctx); !a.AllowLoopbackDev || a.StudioURL != "/_lyn/studio" || a.activeDB() != conn || !login || err != nil {
+		t.Errorf("AllowLoopbackDev %v, StudioURL %q, sign-in %v %v", a.AllowLoopbackDev, a.StudioURL, login, err)
 	}
-	if !parityAdmin(t, AdminOptions{Authenticate: func(string, string, *http.Request) (*auth.User, bool) { return nil, false }}, nil).hasAuthBackend() {
+	if !parityAdmin(t, AdminOptions{Authenticate: func(string, string, *http.Request) (*auth.User, bool) { return nil, false }}, nil).hasAuthBackend(ctx) {
 		t.Error("Authenticate is a way to sign in")
 	}
 	a.DB = fnDB(t, "fnpostgres", func(string, []driver.NamedValue) ([]string, [][]driver.Value, error) {
 		return nil, nil, errors.New("down")
 	})
-	if a.hasDBUsersTable() {
-		t.Error("a database that is down has a users table")
+	if there, err := a.usersTable(ctx); there || err == nil {
+		t.Error("a database that is down says whether it has a users table")
 	}
 	t.Setenv("APP_ENV", "production")
 	if b := parityAdmin(t, AdminOptions{Ability: "console"}, app); b.AllowLoopbackDev {

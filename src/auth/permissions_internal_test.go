@@ -125,7 +125,7 @@ func TestPermissionInternalHelpers(t *testing.T) {
 	if got := pm.userRoleIDsMemLocked(nil); got != nil {
 		t.Fatalf("expected nil, got %v", got)
 	}
-	if got := pm.userRoleIDsDB(context.Background(), nil, nil); got != nil {
+	if got, err := pm.userRoleIDsDB(context.Background(), nil, nil); got != nil || err != nil {
 		t.Fatalf("expected nil, got %v", got)
 	}
 

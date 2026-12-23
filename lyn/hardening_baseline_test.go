@@ -73,9 +73,9 @@ func TestBaselineProductionDisablesDebugOutput(t *testing.T) {
 	if !lyn.IsProduction() {
 		t.Fatal("APP_ENV=Production not detected")
 	}
-	t.Setenv("APP_ENV", "staging")
+	t.Setenv("APP_ENV", "local")
 	if lyn.IsProduction() {
-		t.Fatal("staging detected as production")
+		t.Fatal("local detected as production")
 	}
 }
 

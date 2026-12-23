@@ -140,7 +140,7 @@ func TestAdminAccountsOfTheUsersTable(t *testing.T) {
 		mu.Lock()
 		down = true
 		mu.Unlock()
-		if got := status(); got != 401 && got != 403 {
+		if got := status(); got != 503 {
 			t.Errorf("%v: the database is gone = %d", id, got)
 		}
 		mu.Lock()

@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -293,6 +295,12 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeAdminJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "Method Not Allowed"})
 			return
 		}
+		if a.Guard == nil && a.signsInWithAccounts() {
+			if err := a.accountsError(r.Context()); err != nil {
+				a.writeClosed(w, r, false, err)
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -421,41 +429,85 @@ func (a *Admin) requireAdminCall(r *http.Request) string {
 	return ""
 }
 
-func (a *Admin) shouldRequireLogin() bool {
+// shouldRequireLogin reports whether the console asks for a sign-in. The error says that it can't be told: the app may
+// have accounts, and its database doesn't answer.
+func (a *Admin) shouldRequireLogin(ctx context.Context) (bool, error) {
 	if a.RequireLogin != nil {
-		return *a.RequireLogin
+		return *a.RequireLogin, nil
 	}
-	if a.Ability != "" || a.Authenticate != nil || HasAdminEnvCredentials() {
-		return true
+	if a.Ability != "" || a.Authenticate != nil || HasAdminEnvCredentials() || a.Auth != nil && a.Auth.Provider != nil {
+		return true, nil
 	}
-	return a.hasAuthBackend()
+	return a.usersTable(ctx)
 }
 
-func (a *Admin) hasAuthBackend() bool {
-	if a.Authenticate != nil || HasAdminEnvCredentials() {
-		return true
-	}
-	if a.Auth != nil && a.Auth.Provider != nil {
-		return true
-	}
-	return a.hasDBUsersTable()
+// signsInWithAccounts reports whether people sign in with the app's accounts, or could if it has any.
+func (a *Admin) signsInWithAccounts() bool {
+	return a.Authenticate == nil && !HasAdminEnvCredentials() && (a.RequireLogin == nil || *a.RequireLogin || a.Ability != "")
 }
 
-func (a *Admin) hasDBUsersTable() bool {
+func (a *Admin) hasAuthBackend(ctx context.Context) bool {
+	if a.Authenticate != nil || HasAdminEnvCredentials() || a.Auth != nil && a.Auth.Provider != nil {
+		return true
+	}
+	there, _ := a.usersTable(ctx)
+	return there
+}
+
+// registeredDBs lists the app's connections (a variable for tests).
+var registeredDBs = db.Connections
+
+// accountsTimeout is how long the console waits for a database that doesn't answer.
+const accountsTimeout = 5 * time.Second
+
+// usersTable reports whether the app's database has a table users. An error is not a "no": that would open the console.
+func (a *Admin) usersTable(ctx context.Context) (bool, error) {
 	conn := a.activeDB()
 	if conn == nil {
-		return false
-	}
-	tables, err := conn.Tables(context.Background())
-	if err != nil {
-		return false
-	}
-	for _, t := range tables {
-		if t == "users" {
-			return true
+		for _, c := range registeredDBs() {
+			if c.Name == "default" { // registered, and not even its driver takes the address
+				return false, errors.New("the default database connection can't be opened")
+			}
 		}
+		return false, nil
 	}
-	return false
+	ctx, cancel := context.WithTimeout(ctx, accountsTimeout)
+	defer cancel()
+	tables, err := conn.Tables(ctx)
+	return slices.Contains(tables, "users"), err
+}
+
+// accountsError says why the app's accounts can't be read, or nil.
+func (a *Admin) accountsError(ctx context.Context) error {
+	there, err := a.usersTable(ctx)
+	if err != nil || !there || a.Auth != nil && a.Auth.Provider != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, accountsTimeout)
+	defer cancel()
+	_, err = a.activeDB().Table("users").Limit(1).Get(ctx)
+	return err
+}
+
+// writeClosed refuses everybody while the accounts can't be read.
+func (a *Admin) writeClosed(w http.ResponseWriter, r *http.Request, isAPI bool, err error) {
+	log.Printf("[lyn] the Admin Console stays closed: its accounts can't be read: %s", mask.Message(err.Error()))
+	const reason = "The app's accounts can't be read right now, so the Admin Console stays closed. The terminal or log of the server says why."
+	if isAPI || wantsJSON(r) {
+		writeAdminJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": reason})
+		return
+	}
+	a.writeForbiddenPage(w, reason)
+}
+
+func (a *Admin) writeForbiddenPage(w http.ResponseWriter, reason string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte(a.renderForbiddenHTML(reason)))
+}
+
+func wantsJSON(r *http.Request) bool {
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
 }
 
 // adminSessionUser returns the account signed in to the console. ended is true when r's session had
@@ -608,21 +660,29 @@ func (a *Admin) activeAdminUser(r *http.Request) *auth.User {
 }
 
 func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI bool) bool {
-	if a.Guard != nil {
+	if a.Guard != nil { // (the app's own rule: whether it needs the accounts is its business)
 		if !a.Guard(r) {
-			if isAPI {
-				writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden"})
-			} else {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(a.renderForbiddenHTML("Your request was rejected by the configured admin guard.")))
-			}
+			a.writeForbidden(w, isAPI, "Forbidden", "Your request was rejected by the configured admin guard.")
 			return true
 		}
 		return false
 	}
 
-	needsLogin := a.shouldRequireLogin()
+	needsLogin, err := a.shouldRequireLogin(r.Context())
+	if err != nil {
+		a.writeClosed(w, r, isAPI, err)
+		return true
+	}
+	// closed answers instead of a refusal that may only come from accounts, or their roles, that can't be read
+	closed := func(accounts bool) bool {
+		if accounts {
+			if err := a.accountsError(r.Context()); err != nil {
+				a.writeClosed(w, r, isAPI, err)
+				return true
+			}
+		}
+		return false
+	}
 	adminSess, ended := a.adminSessionUser(r)
 	var authUser *auth.User
 	if a.Auth != nil && !ended {
@@ -635,16 +695,14 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 			active = authUser
 		}
 		if active == nil {
-			a.writeUnauthenticated(w, r, isAPI)
+			if !closed(a.signsInWithAccounts()) {
+				a.writeUnauthenticated(w, r, isAPI)
+			}
 			return true
 		}
 		if !a.userCan(active, a.Ability) {
-			if isAPI {
-				writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "Forbidden"})
-			} else {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(a.renderForbiddenHTML(fmt.Sprintf("Signed-in account lacks the required %q permission.", a.Ability))))
+			if !closed(true) {
+				a.writeForbidden(w, isAPI, "Forbidden", fmt.Sprintf("Signed-in account lacks the required %q permission.", a.Ability))
 			}
 			return true
 		}
@@ -653,16 +711,14 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 
 	if needsLogin {
 		if adminSess == nil {
-			a.writeUnauthenticated(w, r, isAPI)
+			if !closed(a.signsInWithAccounts()) {
+				a.writeUnauthenticated(w, r, isAPI)
+			}
 			return true
 		}
 		if msg := a.notAdministrator(adminSess); msg != "" {
-			if isAPI {
-				writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": msg})
-			} else {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(a.renderForbiddenHTML(msg)))
+			if !closed(true) {
+				a.writeForbidden(w, isAPI, msg, msg)
 			}
 			return true
 		}
@@ -684,6 +740,15 @@ func (a *Admin) writeAccessError(w http.ResponseWriter, r *http.Request, isAPI b
 	return true
 }
 
+// writeForbidden refuses with 403: the API with message, a page with reason.
+func (a *Admin) writeForbidden(w http.ResponseWriter, isAPI bool, message, reason string) {
+	if isAPI {
+		writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": message})
+		return
+	}
+	a.writeForbiddenPage(w, reason)
+}
+
 // notAdministrator returns why u may not enter a console that has no Ability, Guard, Authenticate or
 // LYN_ADMIN_PASSWORD, or "". Every customer has an account and a password too.
 func (a *Admin) notAdministrator(u *auth.User) string {
@@ -697,8 +762,7 @@ func (a *Admin) notAdministrator(u *auth.User) string {
 }
 
 func (a *Admin) writeUnauthenticated(w http.ResponseWriter, r *http.Request, isAPI bool) {
-	expectsJSON := isAPI || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
-	if !expectsJSON {
+	if !isAPI && !wantsJSON(r) {
 		if a.BuiltInLogin {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
@@ -804,39 +868,56 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if a.Auth != nil && a.Auth.Provider != nil {
 		found, err := a.Auth.Provider.FindByEmail(identity)
+		if err != nil { // (or there is no such account: how a provider says so is its own business)
+			if err := a.accountsError(r.Context()); err != nil {
+				a.writeClosed(w, r, true, err)
+				return
+			}
+		}
 		if err != nil || found == nil || found.PasswordHash == "" {
 			_ = auth.VerifyPassword(password, a.getDummyHash())
 		} else if auth.VerifyPassword(password, found.PasswordHash) {
 			user, source = found, adminFromProvider
 		}
-	} else if a.hasDBUsersTable() {
-		conn := a.activeDB()
-		row, _ := conn.Table("users").WhereEq("email", strings.ToLower(identity)).First(r.Context())
-		if row == nil {
-			row, _ = conn.Table("users").WhereEq("email", identity).First(r.Context())
+	} else {
+		there, err := a.usersTable(r.Context())
+		var row map[string]any
+		for _, email := range []string{strings.ToLower(identity), identity} {
+			if there && err == nil && row == nil {
+				row, err = a.activeDB().Table("users").WhereEq("email", email).First(r.Context())
+			}
 		}
-		hash := ""
-		if row != nil {
-			hash = rowPasswordHash(row)
+		if err != nil {
+			a.writeClosed(w, r, true, err)
+			return
 		}
-		if row == nil || hash == "" {
+		if !there {
+			writeAdminJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":    false,
+				"error": "No authentication backend configured. Set auth.Default.Provider, LYN_ADMIN_PASSWORD, or pass Authenticate to dev.NewAdmin().",
+			})
+			return
+		}
+		if hash := rowPasswordHash(row); hash == "" {
 			_ = auth.VerifyPassword(password, a.getDummyHash())
 		} else if auth.VerifyPassword(password, hash) {
 			user, source = userFromRow(row), adminFromDB
 		}
-	} else {
-		writeAdminJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"error": "No authentication backend configured. Set auth.Default.Provider, LYN_ADMIN_PASSWORD, or pass Authenticate to dev.NewAdmin().",
-		})
-		return
 	}
 
 	if user == nil {
 		writeAdminJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Invalid email/username or password."})
 		return
 	}
-	if a.Ability != "" && !a.userCan(user, a.Ability) {
+	refused := a.Ability != "" && !a.userCan(user, a.Ability)
+	msg := a.notAdministrator(user)
+	if refused || msg != "" { // unless that is because roles can't be read
+		if err := a.accountsError(r.Context()); err != nil {
+			a.writeClosed(w, r, true, err)
+			return
+		}
+	}
+	if refused {
 		writeAdminJSON(w, http.StatusForbidden, map[string]any{
 			"ok":    false,
 			"error": fmt.Sprintf("Account does not have the required %q permission.", a.Ability),
@@ -844,7 +925,7 @@ func (a *Admin) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if msg := a.notAdministrator(user); msg != "" {
+	if msg != "" {
 		writeAdminJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": msg})
 		return
 	}
@@ -883,6 +964,10 @@ func (a *Admin) apiDevLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := a.accountsError(r.Context()); err != nil {
+		a.writeClosed(w, r, true, err)
+		return
+	}
 	var picked *auth.User
 	for _, acc := range a.devAdminAccounts(r) {
 		if acc.ID == targetID {
@@ -996,7 +1081,7 @@ func (a *Admin) allUsers(ctx context.Context) []*auth.User {
 			return list
 		}
 	}
-	if a.hasDBUsersTable() {
+	if there, _ := a.usersTable(ctx); there {
 		conn := a.activeDB()
 		rows, err := conn.Table("users").OrderBy("id", "asc").Limit(200).Get(ctx)
 		if err == nil {
@@ -1097,7 +1182,7 @@ func (a *Admin) apiSchema(w http.ResponseWriter, r *http.Request) {
 		"studioUrl":      lyn.URL(a.StudioURL),
 		"mode":           mode,
 		"loggedIn":       user != nil,
-		"loginAvailable": a.hasAuthBackend(),
+		"loginAvailable": a.hasAuthBackend(r.Context()),
 		"user":           userMap,
 		"rbacSummary": map[string]int{
 			"permissions": len(permObjects),

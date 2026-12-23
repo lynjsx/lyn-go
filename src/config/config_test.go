@@ -80,8 +80,19 @@ func TestLoadEnvAndMaskedEnv(t *testing.T) {
 	}
 
 	// Non-NotExist error: reading a directory fails.
-	if err := config.LoadEnv(tmp); err == nil {
+	folder := filepath.Join(tmp, "folder")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.LoadEnv(folder); err == nil {
 		t.Fatal("expected error when loading directory path as .env file")
+	}
+	// (until it can be read, the process counts as production)
+	if err := os.Remove(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.LoadEnv(folder); err != nil {
+		t.Fatal(err)
 	}
 
 	const (
