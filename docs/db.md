@@ -545,8 +545,12 @@ lyn make:crud Task --ability=manage-tasks     # only users with this ability (//
 lyn make:crud Task --public                   # no sign-in: anyone can edit the rows
 ```
 
-The page and its three server functions [ask for sign-in](auth.md) unless you pass `--public`. Columns that look like
-secrets or rights (`password`, `token`, `role`, `is_admin`) are left out; field types are `string`, `text`, `integer`,
+From an existing table the page takes every column but those that hold secrets by their names (`password_hash`,
+`remember_token`, `api_key`, `card_number`...) and those that decide who may do what (`role`, `is_admin`,
+`permissions`...); the command lists them. They are in no answer of the page's functions either. Name columns with
+`--fields` to choose for yourself.
+
+The page and its three server functions [ask for sign-in](auth.md) unless you pass `--public`. Field types are `string`, `text`, `integer`,
 `float`, `boolean`, `email`, `date`, `datetime` and `enum(a|b)`.
 
 A table you already have needs an `id` column of whole numbers or text. When the ids are text and the column has no

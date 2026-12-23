@@ -48,7 +48,9 @@ var (
 
 	crudAutomatic = []string{"id", "created_at", "updated_at", "deleted_at"}
 	// Left out of a page made from a table: secrets, and what decides who may do what. --fields can name them.
-	crudSensitive = regexp.MustCompile(`password|passwd|secret|token|api_?key|salt|otp|^roles?$|^is_(admin|staff|superuser)$|^admin$|permissions?$`)
+	crudSensitive = regexp.MustCompile(`password|passwd|pwd|pass_?phrase|pass_?code|^pass$|secret|token|(api|access|private)_?key|salt|otp|signature|credential|` +
+		`session|cvv|cvc|^ssn$|^pin$|credit_?card|card_?number|two_?factor|recovery_?code|` +
+		`^(user_)?roles?$|^is_(admin|staff|superuser)$|^admin$|permissions?$`)
 )
 
 // ParseCrudFields reads "title:string,price:float:nullable,status:enum(open|closed)".
@@ -378,8 +380,9 @@ type crudPage struct {
 	model, table, noun, title string
 	fields                    []CrudField
 	opt                       CrudOptions
-	created, updated, deleted bool // the table has these columns
-	textID, makesID           bool // the ids are text, such as UUIDs; the page gives a new row one
+	created, updated, deleted bool     // the table has these columns
+	needed                    []string // columns left out that a new row needs a value for
+	textID, makesID           bool     // the ids are text, such as UUIDs; the page gives a new row one
 }
 
 func (c *crudPage) fromColumns(res *CrudResult) error {
@@ -411,6 +414,9 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 		}
 		if !reCrudName.MatchString(name) || name != col.Name || crudSensitive.MatchString(name) {
 			res.LeftOut = append(res.LeftOut, col.Name)
+			if col.Required {
+				c.needed = append(c.needed, reCrudOdd.ReplaceAllString(col.Name, "_"))
+			}
 			continue
 		}
 		f := CrudField{Name: name, Type: crudType(name, col.Type)}
@@ -418,7 +424,7 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 		c.fields = append(c.fields, f)
 	}
 	if len(c.opt.Fields) > 0 {
-		c.fields, res.LeftOut = c.opt.Fields, nil
+		c.fields, c.needed, res.LeftOut = c.opt.Fields, nil, nil
 		for _, f := range c.fields {
 			if !names[f.Name] {
 				return fmt.Errorf("table %s has no column %s", c.table, f.Name)
@@ -448,6 +454,7 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 var (
 	crudTextID = regexp.MustCompile(`(?i)char|text|clob|uuid`)
 	crudLength = regexp.MustCompile(`\((\d+)\)`)
+	reCrudOdd  = regexp.MustCompile(`[^\w ]+`)
 )
 
 func crudType(name, sqlType string) string {
@@ -681,6 +688,9 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	}
 	if c.created {
 		w("\t\tvalues[\"created_at\"] = conn.TimeValue(time.Now())\n")
+	}
+	if len(c.needed) > 0 {
+		w("\t\t// The table refuses a new row without a value for %s, which the page leaves out as a secret or a right:\n\t\t// set it here, or give the column a default.\n", strings.Join(c.needed, ", "))
 	}
 	w("\t\t_, err = conn.Table(%q).Insert(ctx, values)\n\t}\n\treturn map[string]string{}, err\n}\n\n", c.table)
 

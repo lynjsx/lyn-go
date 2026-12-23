@@ -278,6 +278,7 @@ const dashboardPage = `package pages
 
 import (
 	"fmt"
+	"log"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/db"
@@ -290,7 +291,8 @@ func Dashboard() lyn.Node {
 		if tables, err := conn.Tables(lyn.PageContext()); err == nil {
 			status = fmt.Sprintf("The database has %d table(s). Browse them in Studio.", len(tables))
 		} else {
-			status = "The database can't be read: " + err.Error()
+			log.Printf("dashboard: %v", err) // (the reason is for you, not for every visitor)
+			status = "The database can't be read. The terminal has the reason."
 		}
 	}
 

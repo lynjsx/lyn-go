@@ -147,6 +147,50 @@ func TestCrudFromAnExistingTable(t *testing.T) {
 	}
 }
 
+// A page made from a table leaves out what holds secrets and what decides who may do what. Where the table needs a value
+// for such a column, the page says so. --fields takes the columns it names.
+func TestCrudLeavesOutSecretsAndRights(t *testing.T) {
+	secret := []string{"password", "password_hash", "passwd", "user_pwd", "passphrase", "remember_token", "api_key", "access_key", "private_key", "client_secret",
+		"totp_secret", "otp", "salt", "signature", "credentials", "session_id", "cvc", "card_number", "credit_card", "pin", "ssn", "two_factor_enabled", "recovery_codes",
+		"role", "roles", "user_role", "is_admin", "is_staff", "is_superuser", "admin", "permissions", "user_permissions"}
+	kept := []string{"title", "author", "pinned", "roll", "keyboard", "admin_note", "passenger", "controller"}
+	columns := []db.ColumnInfo{{Name: "id", Type: "INTEGER"}, {Name: "created_at", Type: "TEXT"}}
+	for _, name := range slices.Concat(secret, kept) {
+		columns = append(columns, db.ColumnInfo{Name: name, Type: "TEXT", Required: name == "password_hash" || name == "role"})
+	}
+	dir := crudProject(t, nil)
+	res, err := Crud(dir, "Member", CrudOptions{Columns: columns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.LeftOut, secret) {
+		t.Errorf("left out %v", res.LeftOut)
+	}
+	b, _ := os.ReadFile(res.Page)
+	page := string(b)
+	if want := "// The table refuses a new row without a value for password_hash, role, which"; !strings.Contains(page, want) {
+		t.Errorf("no note about the columns a new row needs:\n%s", page)
+	}
+	code := strings.ReplaceAll(page, "password_hash, role,", "")
+	for _, name := range secret {
+		if strings.Contains(code, `"`+name+`"`) {
+			t.Errorf("%s is in the page", name)
+		}
+	}
+	for _, name := range kept {
+		if !strings.Contains(code, `"`+name+`"`) {
+			t.Errorf("%s isn't in the page", name)
+		}
+	}
+	res, err = Crud(dir, "Member", CrudOptions{Columns: columns, Force: true, Fields: []CrudField{{Name: "role", Type: "string"}}})
+	if err != nil || len(res.LeftOut) != 0 {
+		t.Fatal(res, err)
+	}
+	if b, _ = os.ReadFile(res.Page); !strings.Contains(string(b), `[]string{"id", "role"}`) || strings.Contains(string(b), "refuses a new row") {
+		t.Errorf("the columns that --fields names:\n%s", b)
+	}
+}
+
 // Ids of text (UUIDs, names) are passed on as text. A new row gets a UUID, unless the database gives it an id.
 func TestCrudWithTextIDs(t *testing.T) {
 	made := "gen_random_uuid()"
