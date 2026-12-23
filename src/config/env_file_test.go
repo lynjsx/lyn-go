@@ -2,11 +2,13 @@ package config_test
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/config"
@@ -175,13 +177,14 @@ func TestEnvFileInLatin1KeepsItsValues(t *testing.T) {
 func TestUnknownEnvironmentWarnsOnce(t *testing.T) {
 	noStage(t)
 	out := envLog(t)
-	t.Setenv("APP_ENV", "Stagging")
+	name := fmt.Sprint("Stagging", time.Now().UnixNano()) // (the warning comes once per process, and a test may run twice)
+	t.Setenv("APP_ENV", name)
 	for range 3 {
 		if !lyn.IsProduction() {
 			t.Fatal("a name nobody knows runs as in development")
 		}
 	}
-	if n := strings.Count(out.String(), "APP_ENV=Stagging counts as production"); n != 1 {
+	if n := strings.Count(out.String(), "APP_ENV="+name+" counts as production"); n != 1 {
 		t.Fatalf("%d warnings: %q", n, out)
 	}
 	t.Setenv("APP_ENV", "prod")

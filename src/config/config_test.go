@@ -14,6 +14,7 @@ import (
 
 func TestParseEnvAndConfig(t *testing.T) {
 	t.Setenv("LYN_OS_ONLY", "from-os")
+	t.Setenv("APP_NAME", "") // (one that another test has loaded would count)
 	t.Setenv("LYN_EMPTY_IN_FILE", "from-os-fallback")
 
 	src := "# leading comment\r\n" +
