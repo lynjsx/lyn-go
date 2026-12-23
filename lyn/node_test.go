@@ -110,6 +110,11 @@ func TestElementAndAttrs(t *testing.T) {
 	if got := lyn.Render(ta); got != `<textarea name="bio">&lt;b&gt;hi&lt;/b&gt;</textarea>` {
 		t.Errorf("textarea = %q", got)
 	}
+	for _, text := range []string{"\nsecond", "\r\nsecond"} { // (browsers drop the first line break)
+		if got := lyn.Render(lyn.Element("textarea", []lyn.Attr{{Name: "value", Value: text}})); got != "<textarea>\n"+text+"</textarea>" {
+			t.Errorf("textarea with a line break first = %q", got)
+		}
+	}
 	taNil := lyn.Element("textarea", []lyn.Attr{{Name: "value", Value: nil}})
 	if got := lyn.Render(taNil); got != `<textarea></textarea>` {
 		t.Errorf("textarea nil = %q", got)

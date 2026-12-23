@@ -82,3 +82,9 @@ func TestALongStatementIsShownInPart(t *testing.T) {
 		}
 	}
 }
+
+func TestAParameterNameThatCannotBeDecoded(t *testing.T) {
+	if !holdsSecret("/reset?%zz_token=abc") || holdsSecret("/list?%zz_page=2") {
+		t.Error("the name is read as it is written")
+	}
+}
