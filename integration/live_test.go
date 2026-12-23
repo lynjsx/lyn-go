@@ -170,7 +170,7 @@ func TestLiveEventsOfAnotherConnection(t *testing.T) {
 func TestLiveEventsOfAUserWithoutTheCreateRight(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine) {
 		if e.name != "postgres" {
-			t.Skip("roles are PostgreSQL's here")
+			return // (the test makes a role as PostgreSQL does)
 		}
 		ctx := ctxT(t, 30*time.Second)
 		owner := e.open(t)

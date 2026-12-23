@@ -45,12 +45,16 @@ func Watch(r *http.Request) *Body {
 	return b
 }
 
-// Discard reads the rest of the body, for a limited time and size.
+// Discard reads the rest of the body, for a limited time and size. A body with a Deadline of its own gets no more time
+// than that.
 func (b *Body) Discard(w http.ResponseWriter, r *http.Request) {
 	if b == nil || b.ended.Load() || !b.begun.Load() && strings.EqualFold(r.Header.Get("Expect"), "100-continue") { // (it waits to be asked for the body)
 		return
 	}
 	end := time.Now().Add(maxTime)
+	if own, ok := b.ReadCloser.(interface{ Deadline() time.Time }); ok && own.Deadline().Before(end) {
+		end = own.Deadline()
+	}
 	_ = http.NewResponseController(w).SetReadDeadline(end)
 	piece := make([]byte, pieceBytes)
 	for left := maxBytes; left > 0 && !b.ended.Load() && time.Now().Before(end); {

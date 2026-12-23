@@ -68,9 +68,11 @@ type pacedBody struct {
 	done  bool
 }
 
-func (b *pacedBody) extend() {
-	allowed := bodyGrace + time.Duration(float64(b.read)/float64(bodyMinRate)*float64(time.Second))
-	_ = b.rc.SetReadDeadline(b.start.Add(allowed))
+func (b *pacedBody) extend() { _ = b.rc.SetReadDeadline(b.Deadline()) }
+
+// Deadline is when the next part of the body must have come.
+func (b *pacedBody) Deadline() time.Time {
+	return b.start.Add(bodyGrace + time.Duration(float64(b.read)/float64(bodyMinRate)*float64(time.Second)))
 }
 
 func (b *pacedBody) Read(p []byte) (int, error) {

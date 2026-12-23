@@ -121,6 +121,7 @@ jobs:
       LYN_TEST_REDIS_ADDR: 127.0.0.1:6379
     defaults:
       run:
+        shell: bash # with pipefail; the workflow's own defaults don't count beside these
         working-directory: integration
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

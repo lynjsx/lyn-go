@@ -254,13 +254,24 @@ func TestStudioQueueAndCacheOnARealDatabase(t *testing.T) {
 			}
 		}
 		// The six that expired sort first; they must not use up the limit
-		waitFor(t, 10*time.Second, "the expired entries to leave the listing", func() bool {
-			got, err := store.Entries(ctx, 2)
-			if err != nil {
+		var got []cache.Entry
+		live := func(e cache.Entry) bool { return strings.HasPrefix(e.Key, "z") && e.Bytes == 5 && e.ExpiresAt == nil }
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			var err error
+			if got, err = store.Entries(ctx, 2); err != nil {
 				t.Fatal(err)
 			}
-			return len(got) == 2 && got[0].Key == "z it's \"mine\" 😀" && got[0].Bytes == 5 && got[0].ExpiresAt == nil && got[1].Key == "z2"
-		})
+			if len(got) == 2 && live(got[0]) && live(got[1]) {
+				break
+			}
+		}
+		if len(got) != 2 || !live(got[0]) || !live(got[1]) {
+			t.Errorf("two entries, after some expired: %+v", got)
+		}
+		// (whether a space comes before a digit is the database's own order)
+		if got, err := store.Entries(ctx, 5); err != nil || len(got) != 3 || !slices.ContainsFunc(got, func(e cache.Entry) bool { return e.Key == "z it's \"mine\" 😀" && live(e) }) {
+			t.Errorf("all that are left: %+v %v", got, err)
+		}
 	})
 }
 

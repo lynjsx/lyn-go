@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type endless struct{ read int }
@@ -45,6 +46,15 @@ func TestWatchAndDiscard(t *testing.T) {
 		t.Errorf("read %d bytes", body.read)
 	}
 
+	// A body whose own time is over gets no more
+	text = strings.NewReader("aaa")
+	r = post(text)
+	r.Body = late{io.NopCloser(text)}
+	Watch(r).Discard(httptest.NewRecorder(), r)
+	if text.Len() != 3 {
+		t.Errorf("read on after the deadline: %d bytes left", text.Len())
+	}
+
 	// A visitor who waits to be asked for the body isn't asked, but one who was goes on sending
 	for begun, want := range map[bool]int{false: 100, true: 0} {
 		text := strings.NewReader(strings.Repeat("a", 100))
@@ -68,6 +78,10 @@ func TestWatchAndDiscard(t *testing.T) {
 		t.Error("goes on after an error")
 	}
 }
+
+type late struct{ io.ReadCloser }
+
+func (late) Deadline() time.Time { return time.Now().Add(-time.Second) }
 
 type failing struct{}
 
