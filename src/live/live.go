@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/commitbatch"
 	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/broadcast"
@@ -262,7 +263,14 @@ func (m *Manager) handleWrite(ctx context.Context, ev db.WriteEvent) {
 			if ch = strings.TrimSpace(ch); ch == "" {
 				continue
 			}
-			if _, err := m.Publish(ctx, ch, payload, ev.Action); err != nil {
+			each, once := commitbatch.Take(ctx, ch)
+			var told any = payload
+			if once { // (null: anything on the channel may have changed)
+				told = nil
+			} else if !each {
+				continue
+			}
+			if _, err := m.Publish(ctx, ch, told, ev.Action); err != nil {
 				m.complain("telling pages about a change failed", err)
 			}
 		}

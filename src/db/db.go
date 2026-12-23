@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
-	"github.com/lynjsx/lyn-go/lyn"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/lynjsx/lyn-go/internal/commitbatch"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Dialect represents the SQL dialect for identifier quoting and bind placeholders.
@@ -482,6 +484,9 @@ func runAfterEnd(ctx context.Context, st *txState) {
 	fns := st.afterEnd
 	st.afterEnd = nil
 	st.mu.Unlock()
+	if len(fns) > 0 {
+		ctx = commitbatch.With(ctx)
+	}
 	for _, fn := range fns {
 		fn(ctx)
 	}
@@ -495,7 +500,11 @@ func (c *Connection) withTx(ctx context.Context, exec sqlExecutor, depth int) (c
 
 // runAfterCommit runs the callbacks of a committed top-level transaction.
 func runAfterCommit(ctx context.Context, st *txState) {
-	for _, fn := range st.takeAfterCommit() {
+	fns := st.takeAfterCommit()
+	if len(fns) > 0 {
+		ctx = commitbatch.With(ctx)
+	}
+	for _, fn := range fns {
 		fn(ctx)
 	}
 }
