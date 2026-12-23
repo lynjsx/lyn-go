@@ -21,7 +21,7 @@ import (
 // RedisTransport is a zero-dependency pure-Go RESP2 Redis transport for live.Manager.
 //
 // Wire layout (all written atomically by one EVAL Lua script per publish):
-//   - Monotonic cursor: INCR <prefix>:seq
+//   - Monotonic cursor: INCR <prefix>:seq, or the clock's milliseconds when those are more (a Redis that lost its data)
 //   - Rolling per-channel sorted-set buffer: ZADD + ZREMRANGEBYRANK + EXPIRE on <prefix>:ch:<channel>
 //   - Instant Pub/Sub broadcast: PUBLISH <prefix>:pubsub:<channel> <json>
 type RedisTransport struct {
@@ -88,9 +88,13 @@ func (r *RedisTransport) WithHub(hubURL, secret string) *RedisTransport {
 // become visible first, so a poller advancing its cursor past it silently lost the lower id.
 //
 // KEYS[1]=seq key, KEYS[2]=channel zset, KEYS[3]=pubsub channel
-// ARGV[1]=event JSON without id (must start with '{'), ARGV[2]=maxEvents, ARGV[3]=ttl seconds (0=none)
+// ARGV[1]=event JSON without id (must start with '{'), ARGV[2]=maxEvents, ARGV[3]=ttl seconds (0=none), ARGV[4]=clock in ms
 const redisPublishScript = `local id = redis.call('INCR', KEYS[1])
-local member = '{"id":' .. id .. ',' .. string.sub(ARGV[1], 2)
+if id < tonumber(ARGV[4]) then
+  id = tonumber(ARGV[4])
+  redis.call('SET', KEYS[1], ARGV[4])
+end
+local member = '{"id":' .. string.format('%.0f', id) .. ',' .. string.sub(ARGV[1], 2)
 redis.call('ZADD', KEYS[2], id, member)
 redis.call('ZREMRANGEBYRANK', KEYS[2], 0, -(tonumber(ARGV[2]) + 1))
 if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[2], ARGV[3]) end
@@ -116,7 +120,8 @@ func (r *RedisTransport) Publish(ctx context.Context, channel, event string, pay
 	}
 	idVal, err := r.cmd(ctx, "EVAL", redisPublishScript, "3",
 		r.prefix+":seq", r.prefix+":ch:"+channel, r.prefix+":pubsub:"+channel,
-		string(raw), strconv.Itoa(r.maxEvents), strconv.FormatInt(ttlSecs, 10))
+		string(raw), strconv.Itoa(r.maxEvents), strconv.FormatInt(ttlSecs, 10),
+		strconv.FormatInt(r.now().UnixMilli(), 10))
 	if err != nil {
 		return 0, err
 	}
@@ -134,9 +139,18 @@ func (r *RedisTransport) EventsSince(ctx context.Context, channels []string, sin
 	minScore := "(" + strconv.FormatInt(since, 10)
 	limitStr := strconv.Itoa(defaultSinceLimit)
 
+	// The newest number first, and nothing above it: an event published while the channels are read one after the other
+	// would else move the page past an earlier one, on a channel that was read before that one came.
+	newest, err := r.LatestCursor(ctx)
+	if err != nil {
+		return nil, since, err
+	}
+	newest = max(newest, since)
+
 	var events []Event
+	cut := false
 	for _, ch := range channels {
-		res, err := r.cmd(ctx, "ZRANGEBYSCORE", r.prefix+":ch:"+ch, minScore, "+inf", "LIMIT", "0", limitStr)
+		res, err := r.cmd(ctx, "ZRANGEBYSCORE", r.prefix+":ch:"+ch, minScore, strconv.FormatInt(newest, 10), "LIMIT", "0", limitStr)
 		if err != nil {
 			return nil, since, err
 		}
@@ -144,6 +158,7 @@ func (r *RedisTransport) EventsSince(ctx context.Context, channels []string, sin
 		if !ok {
 			continue
 		}
+		cut = cut || len(arr) >= defaultSinceLimit
 		for _, item := range arr {
 			s, ok := item.(string)
 			if !ok {
@@ -158,16 +173,12 @@ func (r *RedisTransport) EventsSince(ctx context.Context, channels []string, sin
 
 	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
 	if len(events) > defaultSinceLimit {
-		events = events[:defaultSinceLimit]
+		events, cut = events[:defaultSinceLimit], true
 	}
-
-	cursor := since
-	for _, ev := range events {
-		if ev.ID > cursor {
-			cursor = ev.ID
-		}
+	if cut && len(events) > 0 {
+		return events, events[len(events)-1].ID, nil
 	}
-	return events, cursor, nil
+	return events, newest, nil
 }
 
 func (r *RedisTransport) Prune(_ context.Context, _ time.Duration) (int64, error) {

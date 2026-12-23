@@ -109,6 +109,8 @@ var lynExports = map[string]bool{
 	"Live":                       true,
 	"LiveBinding":                true,
 	"LiveChannel":                true,
+	"LiveCursor":                 true,
+	"LiveFrom":                   true,
 	"LiveTrackResult":            true,
 	"LiveTracker":                true,
 	"Map":                        true,

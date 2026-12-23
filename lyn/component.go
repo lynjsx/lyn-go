@@ -83,6 +83,7 @@ type RenderSession struct {
 	usedComponents []string
 	usedSet        map[string]bool
 	hasLive        bool
+	liveFrom       *int64 // the number of the newest live event before the page's live values were read (BeginLive)
 	hasPermissions bool
 	hideSource     bool // the visitor isn't the developer: no source maps, which hold the .lyng files
 	Page           *PageState
@@ -152,6 +153,25 @@ func (s *RenderSession) UsedComponents() []string {
 // MarkLive records that at least one component on the current page registered a live subscription.
 func (s *RenderSession) MarkLive() {
 	s.hasLive = true
+}
+
+// BeginLive takes the number of the newest live event, once per page: the compiler calls it at the start of a component
+// that has live values, before the component's own code. The page then asks for every event after that number, so that a
+// change made while its values were read isn't missed. (An older number is always right, a newer one isn't.)
+func (rc *RenderContext) BeginLive() {
+	if rc == nil || rc.Session == nil || rc.Session.liveFrom != nil {
+		return
+	}
+	var from int64
+	if LiveCursor != nil {
+		from = LiveCursor(rc.PageContext())
+	}
+	rc.Session.liveFrom = &from
+	ctx := rc.Session.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rc.Session.Ctx = context.WithValue(ctx, liveFromKey{}, from)
 }
 
 // HasLive reports whether any component rendered during this session registered a live subscription.
@@ -264,6 +284,9 @@ func RenderLive[T any](rc *RenderContext, varName string, channels []string, rpc
 			binding := LiveBinding{
 				Channels: clean,
 				Cursor:   cursor,
+			}
+			if rc.Session != nil && rc.Session.liveFrom != nil {
+				binding.Cursor = *rc.Session.liveFrom
 			}
 			if rpc != "" {
 				binding.RPC = rpc

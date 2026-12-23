@@ -397,6 +397,7 @@ type txState struct {
 
 	mu          sync.Mutex
 	afterCommit []func(ctx context.Context) // AfterCommit callbacks registered at this level
+	afterEnd    []func(ctx context.Context) // AfterTransaction callbacks, of an outermost transaction
 }
 
 func (st *txState) addAfterCommit(fns ...func(ctx context.Context)) {
@@ -456,6 +457,36 @@ func (c *Connection) AfterCommit(ctx context.Context, fn func(ctx context.Contex
 	fn(ctx)
 }
 
+// AfterTransaction runs fn once no transaction of c that ctx carries is open any more, whether it committed or was
+// rolled back, with the context the outermost one was started with. Without such a transaction, fn runs now. It is for
+// work that needs a connection of its own and isn't part of the transaction.
+func (c *Connection) AfterTransaction(ctx context.Context, fn func(ctx context.Context)) {
+	st := c.txFor(ctx)
+	if st == nil {
+		fn(ctx)
+		return
+	}
+	for outer := st.parent; outer != nil; outer = outer.parent {
+		if outer.exec != nil && c.owns(outer) {
+			st = outer
+		}
+	}
+	st.mu.Lock()
+	st.afterEnd = append(st.afterEnd, fn)
+	st.mu.Unlock()
+}
+
+// runAfterEnd runs the AfterTransaction callbacks of a transaction that is over.
+func runAfterEnd(ctx context.Context, st *txState) {
+	st.mu.Lock()
+	fns := st.afterEnd
+	st.afterEnd = nil
+	st.mu.Unlock()
+	for _, fn := range fns {
+		fn(ctx)
+	}
+}
+
 func (c *Connection) withTx(ctx context.Context, exec sqlExecutor, depth int) (context.Context, *txState) {
 	parent, _ := ctx.Value(txCtxKey{}).(*txState)
 	st := &txState{owner: c, exec: exec, depth: depth, parent: parent}
@@ -493,6 +524,8 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 	if err != nil {
 		return err
 	}
+	txCtx, st := c.withTx(ctx, tx, 0)
+	defer runAfterEnd(ctx, st)
 	if conn != nil {
 		defer conn.Close()
 	}
@@ -502,7 +535,6 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 			_ = tx.Rollback()
 		}
 	}()
-	txCtx, st := c.withTx(ctx, tx, 0)
 	err = fn(txCtx)
 	finished = true
 	if err != nil {
@@ -588,6 +620,8 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 	if err != nil {
 		return err
 	}
+	txCtx, st := c.withTx(ctx, sqlConn, 0)
+	defer runAfterEnd(ctx, st)
 	defer sqlConn.Close()
 	cleanCtx := context.WithoutCancel(ctx)
 	rollback := func() {
@@ -601,7 +635,6 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 			rollback()
 		}
 	}()
-	txCtx, st := c.withTx(ctx, sqlConn, 0)
 	err = fn(txCtx)
 	finished = true
 	if err != nil {

@@ -675,6 +675,9 @@ func (e *goFileEmitter) emitComponent(comp *ComponentInfo) (string, error) {
 			out.WriteString(fmt.Sprintf("\tif !__lyn.IsAllowed(%q) {\n\t\treturn nil\n\t}\n", perm.Key))
 		}
 	}
+	if len(comp.Lives) > 0 {
+		out.WriteString("\t" + fnMark + "__lyn.BeginLive()\n")
+	}
 	if st.isIsland {
 		out.WriteString(fmt.Sprintf("\t%s__lyn = __lyn.BeginIsland(%q)\n", fnMark, comp.FQN))
 	}

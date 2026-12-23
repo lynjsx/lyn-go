@@ -590,7 +590,7 @@ Mercure and external push hubs are under [Publishing manually & scaling transpor
 ```bash
 # One JSON answer with every event after id 0:
 curl 'http://127.0.0.1:8080/_lyn/live?channels=votes&since=0'
-# {"cursor":2,"events":[{"id":1,"channel":"votes","event":"change","payload":1,"createdAt":1797395467}, ...]}
+# {"cursor":1797395467013,"events":[{"id":1797395467008,"channel":"votes","event":"change","payload":1,"createdAt":1797395467}, ...]}
 
 # A stream that stays open and prints each event as it happens (SSE):
 curl -N 'http://127.0.0.1:8080/_lyn/live?channels=votes&stream=1'
@@ -827,7 +827,7 @@ func VerifyJWT(token, secret string) (map[string]any, error)
 Details:
 
 - **`Channel(pattern, guard, autoWatch...)`**: `{name}` placeholders match one segment without `/` or `:`; the guard receives them in `params`. Registering the same pattern again replaces its guard. The first matching pattern wins.
-- **`Publish(ctx, channel, payload, event...)`**: the event name defaults to `"change"`. It returns the new event id (the cursor). Channel names must be 1–191 bytes without control characters. Publishing also prunes events older than the retention, at most once a minute.
+- **`Publish(ctx, channel, payload, event...)`**: the event name defaults to `"change"`. It returns the new event's number (its `id`, the cursor). With `UseDatabase`, an event published in a transaction of that database belongs to it: it is stored after the `COMMIT`, dropped by a rollback, and `Publish` returns 0. Channel names must be 1–191 bytes without control characters. Publishing also prunes events older than the retention, at most once a minute.
 - **`Watch(table, mapper...)`**: without a mapper, a write publishes `{"table":..., "action":"insert"|"update"|"upsert"|"delete", "id":...}` to `"<table>"`, and to `"<table>:<id>"` when a matching row pattern is registered. With a mapper, only the channels it returns get the event.
 - **`NewMemoryTransport()`** keeps the last 2000 events in memory (one process only). Every built-in transport returns at most 200 events per poll; the browser fetches the rest on its next poll.
 - **`SetRetention(d)`**: default 1 hour; 0 turns automatic pruning off.
@@ -849,6 +849,10 @@ Details:
   - If a slow stream's in-process buffer overflows, the stream refetches from the transport (slightly behind its cursor, de-duplicated by event id) instead of silently skipping events; if the transport is unavailable it emits `event: resync`.
 
 ### Writes inside transactions
+
+The events are stored on the live events' own connection, also when the write went to another database.
+
+**Numbers never start over.** An event's number is one more than the last, or the clock in milliseconds when that is more; so a page that stays open while the app restarts, Redis loses its data or the database is made anew hears of the next change. (PostgreSQL and MySQL count on from the clock's number of the moment in which Lyn made the table.) A page begins with the number from before its first live value was read. When events that a page missed are no longer in memory, it gets one event without a payload per channel and loads its values again; a stream that missed more than about 1,000 events gets those and then one such event per channel.
 
 A write to a watched table inside `conn.Transaction` (or `TransactionWithOptions`, nested savepoints included) publishes after the outermost `COMMIT`, once per write; a rollback publishes nothing. Changing the transport (`UseTransport`, `UseDatabase`, ...) drops the cached cursor, which belonged to the old event store.
 

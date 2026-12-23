@@ -49,7 +49,7 @@ type liveSQLState struct {
 	rows     []liveSQLRow
 	failExec func(q string) error
 	failQry  func(q string) error
-	zeroID   bool
+	made     bool // the table of the events
 }
 
 var (
@@ -126,23 +126,27 @@ func (c *liveSQLConn) ExecContext(_ context.Context, query string, named []drive
 	for i, nv := range named {
 		args[i] = nv.Value
 	}
-	if strings.HasPrefix(query, `INSERT INTO "_lyn_live_events"`) && len(args) == 4 {
-		// Sorted columns: channel, created_at, event, payload
+	if strings.HasPrefix(query, `CREATE TABLE`) && strings.Contains(query, EventsTable) {
+		c.st.made = true
+	}
+	if strings.HasPrefix(query, `INSERT INTO "_lyn_live_events"`) {
+		if !c.st.made {
+			return nil, errors.New("no such table: _lyn_live_events")
+		}
+		first := 0
+		if strings.Contains(query, "sqlite_sequence") { // SQLite: the clock's number is the first value
+			first = 1
+			c.st.nextID = max(c.st.nextID, toInt64(args[0])-1)
+		}
 		c.st.nextID++
-		id := c.st.nextID
-		row := liveSQLRow{
-			id:        id,
-			channel:   fmt.Sprint(args[0]),
-			createdAt: toInt64(args[1]),
-			event:     fmt.Sprint(args[2]),
-			payload:   args[3],
-		}
-		c.st.rows = append(c.st.rows, row)
-		retID := id
-		if c.st.zeroID {
-			retID = 0
-		}
-		return liveSQLRes{lastID: retID, affected: 1}, nil
+		c.st.rows = append(c.st.rows, liveSQLRow{
+			id:        c.st.nextID,
+			channel:   fmt.Sprint(args[first]),
+			event:     fmt.Sprint(args[first+1]),
+			payload:   args[first+2],
+			createdAt: toInt64(args[first+3]),
+		})
+		return liveSQLRes{lastID: c.st.nextID, affected: 1}, nil
 	}
 	if strings.HasPrefix(query, `DELETE FROM "_lyn_live_events"`) && len(args) == 1 {
 		cutoff := toInt64(args[0])
@@ -178,6 +182,9 @@ func (c *liveSQLConn) QueryContext(_ context.Context, query string, named []driv
 		args[i] = nv.Value
 	}
 	if strings.Contains(query, `"_lyn_live_events"`) {
+		if !c.st.made {
+			return nil, errors.New("no such table: _lyn_live_events")
+		}
 		if m := reNewest.FindStringSubmatch(query); m != nil {
 			most, _ := strconv.Atoi(m[2])
 			var data [][]driver.Value
@@ -228,7 +235,10 @@ func (c *liveSQLConn) QueryContext(_ context.Context, query string, named []driv
 			data: data,
 		}, nil
 	}
-	if strings.Contains(query, "sqlite_master") && len(c.st.rows) > 0 {
+	if strings.Contains(query, "sqlite_master") && !c.st.made {
+		return &liveSQLRows{cols: []string{"name"}}, nil
+	}
+	if strings.Contains(query, "sqlite_master") {
 		return &liveSQLRows{cols: []string{"name"}, data: [][]driver.Value{{EventsTable}}}, nil
 	}
 	return &liveSQLRows{
@@ -342,7 +352,7 @@ func (s *mockRedisServer) handleConn(conn net.Conn) {
 			s.mu.Unlock()
 			return
 		}
-		if s.rawReply != "" {
+		if s.rawReply != "" && verb != "GET" { // (EventsSince asks for the newest number first)
 			raw := s.rawReply
 			s.rawReply = ""
 			s.mu.Unlock()
@@ -415,7 +425,8 @@ func (s *mockRedisServer) handleConn(conn net.Conn) {
 			// Emulates redisPublishScript atomically (the mock handles one command at a time).
 			chKey, pubKey, rawJSON := cmdArgs[4], cmdArgs[5], cmdArgs[6]
 			maxEv, _ := strconv.Atoi(cmdArgs[7])
-			s.seq++
+			clock, _ := strconv.ParseInt(cmdArgs[9], 10, 64)
+			s.seq = max(s.seq+1, clock)
 			member := fmt.Sprintf(`{"id":%d,`, s.seq) + rawJSON[1:]
 			s.zsets[chKey] = append(s.zsets[chKey], zsetItem{score: s.seq, member: member})
 			if items := s.zsets[chKey]; len(items) > maxEv {
@@ -492,6 +503,8 @@ func TestMemoryTransportAndConcurrency(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	mt := NewMemoryTransport(3)
 	mt.now = func() time.Time { return now }
+	const base = int64(1) << 50 // a number that the clock hasn't reached
+	mt.seq, mt.floor = base, base
 
 	if mt.HubConnectionFor([]string{"a"}, time.Minute) != nil {
 		t.Fatal("MemoryTransport.HubConnectionFor must return nil")
@@ -499,7 +512,7 @@ func TestMemoryTransportAndConcurrency(t *testing.T) {
 	if evs, cur, err := mt.EventsSince(ctx, nil, -5); err != nil || cur != 0 || len(evs) != 0 {
 		t.Fatalf("empty channels EventsSince: %v %d %v", evs, cur, err)
 	}
-	if cur, err := mt.LatestCursor(ctx); err != nil || cur != 0 {
+	if cur, err := mt.LatestCursor(ctx); err != nil || cur != base {
 		t.Fatalf("expected cursor 0, got %d %v", cur, err)
 	}
 
@@ -507,23 +520,23 @@ func TestMemoryTransportAndConcurrency(t *testing.T) {
 	for i := 1; i <= 4; i++ {
 		now = now.Add(10 * time.Second)
 		id, err := mt.Publish(ctx, "orders", "change", map[string]any{"n": i})
-		if err != nil || id != int64(i) {
+		if err != nil || id != base+int64(i) {
 			t.Fatalf("Publish %d: id=%d err=%v", i, id, err)
 		}
 	}
-	if cur, _ := mt.LatestCursor(ctx); cur != 4 {
+	if cur, _ := mt.LatestCursor(ctx); cur != base+4 {
 		t.Fatalf("expected LatestCursor 4, got %d", cur)
 	}
 
 	// Fast O(1) skip when since >= channel cursor
-	evs, cur, err := mt.EventsSince(ctx, []string{"orders"}, 4)
-	if err != nil || cur != 4 || len(evs) != 0 {
+	evs, cur, err := mt.EventsSince(ctx, []string{"orders"}, base+4)
+	if err != nil || cur != base+4 || len(evs) != 0 {
 		t.Fatalf("expected empty fast-path result, got %+v cur=%d err=%v", evs, cur, err)
 	}
 
 	// Fetch retained events (2, 3, 4)
 	evs, cur, err = mt.EventsSince(ctx, []string{"orders", "other"}, 0)
-	if err != nil || cur != 4 || len(evs) != 3 || evs[0].ID != 2 {
+	if err != nil || cur != base+4 || len(evs) != 3 || evs[0].ID != base+2 {
 		t.Fatalf("unexpected retained events: %+v cur=%d err=%v", evs, cur, err)
 	}
 
@@ -573,39 +586,30 @@ func TestDatabaseTransportLifecycleAndErrors(t *testing.T) {
 		t.Fatalf("expected initial cursor 0, got %d %v", cur, err)
 	}
 
+	const first = 1700001000 * 1000 // the clock's milliseconds
 	id1, err := dt.Publish(ctx, "orders", "insert", map[string]any{"id": 10})
-	if err != nil || id1 != 1 {
+	if err != nil || id1 != first {
 		t.Fatalf("Publish 1 failed: %d %v", id1, err)
 	}
 	now = now.Add(30 * time.Second)
 	id2, err := dt.Publish(ctx, "orders", "update", nil)
-	if err != nil || id2 != 2 {
+	if err != nil || id2 != first+30_000 {
 		t.Fatalf("Publish 2 failed: %d %v", id2, err)
 	}
 
-	// Fallback sequence when driver returns LastInsertId == 0
-	st.mu.Lock()
-	st.zeroID = true
-	st.mu.Unlock()
-	id3, err := dt.Publish(ctx, "alerts", "ping", "hi")
-	if err != nil || id3 != 1 {
-		t.Fatalf("Publish fallback seq failed: %d %v", id3, err)
+	id3, err := dt.Publish(ctx, "alerts", "ping", "hi") // in the same millisecond
+	if err != nil || id3 != id2+1 {
+		t.Fatalf("Publish 3 failed: %d %v", id3, err)
 	}
-	st.mu.Lock()
-	st.zeroID = false
-	st.mu.Unlock()
 
 	evs, cur, err := dt.EventsSince(ctx, []string{"orders"}, 0)
-	if err != nil || cur != 2 || len(evs) != 2 || evs[0].Event != "insert" || evs[1].Payload != nil {
+	if err != nil || cur != id2 || len(evs) != 2 || evs[0].Event != "insert" || evs[1].Payload != nil {
 		t.Fatalf("unexpected DatabaseTransport EventsSince: %+v cur=%d err=%v", evs, cur, err)
 	}
 
-	// LatestCursor cached and fresh instance querying DB
-	if c, err := dt.LatestCursor(ctx); err != nil || c != 2 {
-		t.Fatalf("expected cached LatestCursor 2, got %d %v", c, err)
-	}
+	// Whichever process stored the event
 	dtFresh := NewDatabaseTransport(conn)
-	if c, err := dtFresh.LatestCursor(ctx); err != nil || c != 3 {
+	if c, err := dtFresh.LatestCursor(ctx); err != nil || c != id3 {
 		t.Fatalf("expected queried LatestCursor 3, got %d %v", c, err)
 	}
 
@@ -632,14 +636,11 @@ func TestDatabaseTransportLifecycleAndErrors(t *testing.T) {
 	if _, err := dtErr.Publish(ctx, "orders", "e", nil); err == nil {
 		t.Fatal("expected ensureTable error on Publish")
 	}
-	if _, _, err := dtErr.EventsSince(ctx, []string{"orders"}, 0); err == nil {
-		t.Fatal("expected ensureTable error on EventsSince")
-	}
 	if _, err := dtErr.Prune(ctx, time.Minute); err == nil {
-		t.Fatal("expected ensureTable error on Prune")
+		t.Fatal("expected an error on Prune")
 	}
-	if _, err := dtErr.LatestCursor(ctx); err == nil {
-		t.Fatal("expected ensureTable error on LatestCursor")
+	if _, _, err := dtErr.EventsSince(ctx, []string{"orders"}, 0); err != nil {
+		t.Fatalf("reading makes no table: %v", err)
 	}
 
 	// After table is ensured, fail DML/SELECT
@@ -789,6 +790,9 @@ func TestChannelAuthWatchAndTrackReads(t *testing.T) {
 	}
 
 	// Writes on unwatched table or _lyn_live_events produce nothing
+	if err := NewDatabaseTransport(conn).ensureTable(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.Table("sessions").Insert(ctx, map[string]any{"sid": "x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -958,10 +962,10 @@ func TestHubTokensAndNotifyHub(t *testing.T) {
 	m.SetRetention(-time.Second) // clamps to 0
 	m.SetRetention(time.Hour)
 	id, err := m.Publish(ctx, "orders", map[string]any{"k": "v"})
-	if err != nil || id != 1 {
+	if err != nil || id < 1_700_000_000_000 {
 		t.Fatalf("Publish failed: %d %v", id, err)
 	}
-	if gotSecret != "top-secret" || gotEvent.Channel != "orders" || gotEvent.ID != 1 {
+	if gotSecret != "top-secret" || gotEvent.Channel != "orders" || gotEvent.ID != id {
 		t.Fatalf("hub did not receive expected push: secret=%q ev=%+v", gotSecret, gotEvent)
 	}
 
@@ -1049,7 +1053,8 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
 	etag := rec.Header().Get("ETag")
-	if !strings.HasPrefix(etag, `W/"0-`) {
+	start := m.LatestCursor(context.Background())
+	if !strings.HasPrefix(etag, fmt.Sprintf(`W/"%d-`, start)) {
 		t.Fatalf("unexpected ETag: %q", etag)
 	}
 
@@ -1064,7 +1069,8 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	}
 
 	// Publish event -> 200 with events & new ETag; Last-Event-ID respected
-	if _, err := m.Publish(ctx, "orders", map[string]any{"total": 50}, "created"); err != nil {
+	created, err := m.Publish(ctx, "orders", map[string]any{"total": 50}, "created")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Publish(ctx, "orders", map[string]any{"total": 75}, "updated"); err != nil {
@@ -1072,7 +1078,7 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	}
 	reqLastID := httptest.NewRequest(http.MethodGet, "/_lyn/live?channels=orders", nil)
 	reqLastID.Header.Set("X-Allow", "1")
-	reqLastID.Header.Set("Last-Event-ID", "1")
+	reqLastID.Header.Set("Last-Event-ID", strconv.FormatInt(created, 10))
 	rec = httptest.NewRecorder()
 	m.ServeHTTP(rec, reqLastID)
 	if rec.Code != http.StatusOK {
@@ -1085,7 +1091,7 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &pollBody); err != nil {
 		t.Fatal(err)
 	}
-	if pollBody.Cursor != 2 || len(pollBody.Events) != 1 || pollBody.Events[0].ID != 2 {
+	if pollBody.Cursor <= created || len(pollBody.Events) != 1 || pollBody.Events[0].ID != pollBody.Cursor {
 		t.Fatalf("unexpected Last-Event-ID poll response: %+v", pollBody)
 	}
 
@@ -1125,7 +1131,7 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	// Test 1: SSE with backlog (since=1 -> gets event 2 immediately) + live event 3 + keepalive
 	sseCtx, sseCancel := context.WithTimeout(ctx, 2*time.Second)
 	defer sseCancel()
-	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, srv.URL+"/_lyn/live?channels=orders&since=1&stream=1", nil)
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, srv.URL+"/_lyn/live?channels=orders&since="+strconv.FormatInt(created, 10)+"&stream=1", nil)
 	sseReq.Header.Set("X-Allow", "1")
 	resp, err := srv.Client().Do(sseReq)
 	if err != nil {
@@ -1150,18 +1156,18 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	sawKeepalive := false
 	publishedLive := false
 	for line := range linesCh {
-		if strings.Contains(line, `"id":2`) {
+		if strings.Contains(line, `"total":75`) {
 			sawBacklog = true
 			if !publishedLive {
 				publishedLive = true
 				go func() {
 					// Send a stale event (ID <= cursor) directly to subscriber to cover dedup guard, then live event
-					m.notifySubscribers(Event{ID: 1, Channel: "orders", Event: "dup"})
+					m.notifySubscribers(Event{ID: created + 1, Channel: "orders", Event: "dup"})
 					_, _ = m.Publish(ctx, "orders", map[string]any{"live": true}, "pushed")
 				}()
 			}
 		}
-		if strings.Contains(line, `"id":4`) {
+		if strings.Contains(line, `"live":true`) {
 			sawLive = true
 		}
 		if line == ": keepalive" {
@@ -1177,11 +1183,12 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 		t.Fatalf("SSE missing frames: backlog=%v live=%v keepalive=%v", sawBacklog, sawLive, sawKeepalive)
 	}
 
-	// Test 2: SSE via Accept: text/event-stream header with no backlog & default keepalive (<=0) -> emits `: cursor 4`
+	newest := m.LatestCursor(ctx)
+	// Test 2: SSE via Accept: text/event-stream header with no backlog & default keepalive (<=0) -> emits `: cursor <newest>`
 	m.sseKeepalive = 0
 	sseCtx2, sseCancel2 := context.WithTimeout(ctx, 2*time.Second)
 	defer sseCancel2()
-	sseReq2, _ := http.NewRequestWithContext(sseCtx2, http.MethodGet, srv.URL+"/_lyn/live?channels=orders&since=4", nil)
+	sseReq2, _ := http.NewRequestWithContext(sseCtx2, http.MethodGet, srv.URL+"/_lyn/live?channels=orders&since="+strconv.FormatInt(newest, 10), nil)
 	sseReq2.Header.Set("X-Allow", "1")
 	sseReq2.Header.Set("Accept", "text/event-stream")
 	resp2, err := srv.Client().Do(sseReq2)
@@ -1191,7 +1198,7 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	sc2 := bufio.NewScanner(resp2.Body)
 	sawCursorComment := false
 	for sc2.Scan() {
-		if sc2.Text() == ": cursor 4" {
+		if sc2.Text() == fmt.Sprintf(": cursor %d", newest) {
 			sawCursorComment = true
 			sseCancel2()
 			break
@@ -1199,7 +1206,7 @@ func TestServeHTTPJSONPollETagAndSSE(t *testing.T) {
 	}
 	_ = resp2.Body.Close()
 	if !sawCursorComment {
-		t.Fatal("expected `: cursor 4` comment on empty SSE backlog")
+		t.Fatal("expected `: cursor <newest>` comment on empty SSE backlog")
 	}
 
 	// Transport error -> 500 in both JSON and SSE modes
@@ -1255,6 +1262,7 @@ func TestRedisTransportWithMockRESP2Server(t *testing.T) {
 	}
 
 	rt := NewRedisTransport(srv.addr(), "s3cr3t", 2, "app:live", 2, 500*time.Millisecond)
+	rt.now = func() time.Time { return time.Unix(0, 0) } // the numbers begin at 1
 	defer rt.Close()
 
 	// Empty channels EventsSince
@@ -1359,6 +1367,7 @@ func TestRedisTransportWithMockRESP2Server(t *testing.T) {
 	}
 	// Populate >200 events across two channels to exercise defaultSinceLimit slice cap
 	srv.mu.Lock()
+	srv.seq = 409
 	for i := 100; i < 210; i++ {
 		raw1, _ := json.Marshal(Event{ID: int64(i), Channel: "capA", Event: "e"})
 		raw2, _ := json.Marshal(Event{ID: int64(i + 200), Channel: "capB", Event: "e"})
@@ -1662,7 +1671,7 @@ func TestPackageLevelWrappersAndStats(t *testing.T) {
 	}
 	_ = UseHub("", "")
 
-	if id, err := Publish(ctx, "items", map[string]any{"x": 1}); err != nil || id != 1 {
+	if id, err := Publish(ctx, "items", map[string]any{"x": 1}); err != nil || id < 1_700_000_000_000 {
 		t.Fatalf("Publish failed: %d %v", id, err)
 	}
 	if _, err := Prune(ctx, 0); err != nil {
@@ -1682,7 +1691,7 @@ func TestPackageLevelWrappersAndStats(t *testing.T) {
 	chs, cur := TrackReads(ctx, func() {
 		_, _ = conn.Table("items").Get(ctx)
 	})
-	if len(chs) != 1 || chs[0] != "items" || cur != 1 {
+	if len(chs) != 1 || chs[0] != "items" || cur != Default.LatestCursor(ctx) {
 		t.Fatalf("unexpected TrackReads wrapper result: chs=%v cur=%d", chs, cur)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/broadcast"
 	"github.com/lynjsx/lyn-go/src/db"
@@ -87,6 +88,7 @@ type Manager struct {
 
 	publishedCount atomic.Int64
 	lastCursor     atomic.Int64
+	complained     atomic.Int64 // when the log last heard of an error, in seconds
 	now            func() time.Time
 }
 
@@ -94,6 +96,7 @@ type Manager struct {
 var Default = NewManager()
 
 func init() {
+	lyn.LiveCursor = func(ctx context.Context) int64 { return Default.LatestCursor(ctx) }
 	lyn.LiveTracker = func(ctx context.Context, fn func(ctx context.Context)) lyn.LiveTrackResult {
 		if fn == nil {
 			fn = func(context.Context) {}
@@ -254,16 +257,52 @@ func (m *Manager) handleWrite(ctx context.Context, ev db.WriteEvent) {
 		payload["id"] = ev.ID
 	}
 
-	for _, ch := range targets {
-		ch = strings.TrimSpace(ch)
-		if ch != "" {
-			_, _ = m.Publish(ctx, ch, payload, ev.Action)
+	publish := func(ctx context.Context) {
+		for _, ch := range targets {
+			if ch = strings.TrimSpace(ch); ch == "" {
+				continue
+			}
+			if _, err := m.Publish(ctx, ch, payload, ev.Action); err != nil {
+				m.complain("telling pages about a change failed", err)
+			}
 		}
 	}
+	// The write is committed. When the events are kept in another database, in which a transaction is open, they
+	// aren't part of that one: they go in after it, even if it is rolled back.
+	if c := m.database(); c != nil {
+		c.AfterTransaction(ctx, publish)
+		return
+	}
+	publish(ctx)
+}
+
+// database returns the connection that the events are kept in, or nil when they aren't kept in one.
+func (m *Manager) database() *db.Connection {
+	m.mu.RLock()
+	d, ok := m.transport.(*DatabaseTransport)
+	m.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	c, _ := d.resolveConn()
+	return c
+}
+
+// complain writes an error to the log, at most once a minute: a store that is down would fill it with each page.
+func (m *Manager) complain(what string, err error) {
+	now := m.now().Unix()
+	last := m.complained.Load()
+	if now-last < 60 || !m.complained.CompareAndSwap(last, now) {
+		return
+	}
+	log.Printf("lyn/live: %s: %s", what, mask.Message(err.Error()))
 }
 
 // Publish emits an event onto channel through the active transport, notifies in-process SSE
-// subscribers, and pushes to an optional external hub.
+// subscribers, and pushes to an optional external hub. It returns the event's number.
+//
+// Events that are kept in a database (UseDatabase) belong to the transaction of that database which ctx carries: they are
+// stored after its COMMIT and dropped by its ROLLBACK. Publish returns 0 then, and an error comes to the log.
 func (m *Manager) Publish(ctx context.Context, channel string, payload any, event ...string) (int64, error) {
 	clean, err := validateChannelName(channel)
 	if err != nil {
@@ -272,6 +311,15 @@ func (m *Manager) Publish(ctx context.Context, channel string, payload any, even
 	evName := "change"
 	if len(event) > 0 && strings.TrimSpace(event[0]) != "" {
 		evName = strings.TrimSpace(event[0])
+	}
+
+	if c := m.database(); c != nil && c.InTransaction(ctx) {
+		c.AfterCommit(ctx, func(ctx context.Context) {
+			if _, err := m.Publish(ctx, clean, payload, evName); err != nil {
+				m.complain("publishing after the transaction failed", err)
+			}
+		})
+		return 0, nil
 	}
 
 	m.mu.RLock()
@@ -309,7 +357,9 @@ func (m *Manager) Publish(ctx context.Context, channel string, payload any, even
 		}
 		m.mu.Unlock()
 		if shouldPrune {
-			_, _ = tr.Prune(ctx, retention)
+			if _, err := tr.Prune(ctx, retention); err != nil { // (the event is stored: this never fails the caller)
+				m.complain("removing old events failed", err)
+			}
 		}
 	}
 
@@ -525,12 +575,15 @@ func (m *Manager) LatestCursor(ctx context.Context) int64 {
 	m.mu.RUnlock()
 
 	if cp, ok := tr.(cursorProvider); ok {
-		if cur, err := cp.LatestCursor(ctx); err == nil {
+		cur, err := cp.LatestCursor(ctx)
+		if err == nil {
 			if cur > m.lastCursor.Load() {
 				m.recordCursor(cur)
 			}
 			return cur
 		}
+		// (a page still renders: an older number is always right)
+		m.complain("reading the newest event's number failed", err)
 	}
 	return m.lastCursor.Load()
 }
@@ -571,6 +624,11 @@ func (m *Manager) TrackReadsContext(ctx context.Context, fn func(ctx context.Con
 		m.trackMu.Unlock()
 	}()
 
+	// The number from before the values are read: a change made in between would never be heard of otherwise
+	cursor, taken := lyn.LiveFrom(ctx)
+	if !taken {
+		cursor = m.LatestCursor(ctx)
+	}
 	fn(context.WithValue(ctx, trackerCtxKey{m}, tr))
 
 	m.trackMu.Lock()
@@ -600,7 +658,7 @@ func (m *Manager) TrackReadsContext(ctx context.Context, fn func(ctx context.Con
 	}
 	m.mu.RUnlock()
 
-	return channels, m.LatestCursor(ctx)
+	return channels, cursor
 }
 
 func (m *Manager) handleRead(rctx context.Context, ev db.ReadEvent) {
@@ -737,12 +795,9 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			since = n
 		}
 	}
-	if since == 0 {
-		if rawLast := strings.TrimSpace(r.Header.Get("Last-Event-ID")); rawLast != "" {
-			if n, err := strconv.ParseInt(rawLast, 10, 64); err == nil && n > 0 {
-				since = n
-			}
-		}
+	// An EventSource that connects again keeps its address, with the since of its beginning: this is how far it came
+	if n, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get("Last-Event-ID")), 10, 64); err == nil && n > since {
+		since = n
 	}
 
 	wantsSSE := r.URL.Query().Get("stream") == "1" ||
@@ -813,17 +868,24 @@ const sseResyncWindow = 256
 
 // sentIDs is a bounded set of recently delivered event ids for one SSE stream.
 type sentIDs struct {
-	seen  map[int64]struct{}
-	order []int64
+	seen  map[sentID]struct{}
+	order []sentID
 	limit int
 }
 
-func newSentIDs(limit int) *sentIDs {
-	return &sentIDs{seen: make(map[int64]struct{}, limit), limit: limit}
+// One number may stand for a change on several channels (events that are no longer kept).
+type sentID struct {
+	id      int64
+	channel string
 }
 
-// add records id and reports whether it was new.
-func (s *sentIDs) add(id int64) bool {
+func newSentIDs(limit int) *sentIDs {
+	return &sentIDs{seen: make(map[sentID]struct{}, limit), limit: limit}
+}
+
+// add records the event and reports whether it was new.
+func (s *sentIDs) add(ev Event) bool {
+	id := sentID{ev.ID, ev.Channel}
 	if _, ok := s.seen[id]; ok {
 		return false
 	}
@@ -840,7 +902,7 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 	subID, sub := m.subscribe(channels)
 	defer m.unsubscribe(subID)
 
-	events, cursor, err := tr.EventsSince(r.Context(), channels, since)
+	events, cursor, err := m.missed(r.Context(), tr, channels, since)
 	if err != nil {
 		log.Printf("lyn/live: reading events: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Live updates are unavailable"})
@@ -855,7 +917,7 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 	out := broadcast.NewStreamWriter(w, sseWriteTimeout)
 	sent := newSentIDs(4 * sseResyncWindow)
 	deliver := func(ev Event) {
-		if !sent.add(ev.ID) {
+		if !sent.add(ev) {
 			return
 		}
 		writeSSEEvent(out, ev)
@@ -926,6 +988,33 @@ func (m *Manager) serveSSE(w http.ResponseWriter, r *http.Request, tr Transport,
 		}
 		if out.Flush() != nil {
 			return
+		}
+	}
+}
+
+// maxMissed is how many events a stream begins with, about: the visitor chooses since.
+const maxMissed = 1000
+
+// missed lists what a stream that begins after since has missed. When that is more than maxMissed, the rest is one event
+// without a payload for each channel: the page loads its values anew.
+func (m *Manager) missed(ctx context.Context, tr Transport, channels []string, since int64) ([]Event, int64, error) {
+	var all []Event
+	for from := since; ; {
+		events, cursor, err := tr.EventsSince(ctx, channels, from)
+		if err != nil {
+			return nil, since, err
+		}
+		all = append(all, events...)
+		if len(events) < defaultSinceLimit || cursor <= from {
+			return all, cursor, nil
+		}
+		from = cursor
+		if len(all) >= maxMissed {
+			newest := max(cursor, m.LatestCursor(ctx))
+			for _, ch := range channels {
+				all = append(all, Event{ID: newest, Channel: ch, Event: "change", CreatedAt: m.now().Unix()})
+			}
+			return all, newest, nil
 		}
 	}
 }
