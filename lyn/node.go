@@ -920,9 +920,21 @@ func Float(v any) float64 {
 	}
 }
 
-// Int parses any numeric or string value into int (0 on invalid input).
+// Int parses any numeric or string value into int (0 on invalid input). A whole number keeps all its digits, such as an
+// id beyond 2^53.
 // Compiled to __pe.go.intval(v) in the browser.
 func Int(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case bool, float32, float64:
+		return int(Float(v))
+	}
+	if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil {
+		return int(n)
+	}
 	return int(Float(v))
 }
 

@@ -572,9 +572,9 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 		return !f.Required && f.Type != "boolean" && f.Type != "integer" && f.Type != "float" && f.Type != "datetime"
 	})
 
-	id := struct{ typ, zero, read, isSet, none string }{"int64", "0", `int64(lyn.Int(r["id"]))`, "> 0", "ID 0"}
+	id := struct{ typ, zero, read, isSet, none, key string }{"RowID", "0", `RowID(lyn.Int(r["id"]))`, "!= 0", "ID 0", "int64(%s)"}
 	if c.textID {
-		id = struct{ typ, zero, read, isSet, none string }{"string", `""`, `lyn.Str(r["id"])`, `!= ""`, "no ID"}
+		id = struct{ typ, zero, read, isSet, none, key string }{"string", `""`, `lyn.Str(r["id"])`, `!= ""`, "no ID", "%s"}
 	}
 
 	var b strings.Builder
@@ -594,7 +594,11 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 		}
 		w("\t%s %s `json:%q%s`\n", f.goName(), typ, f.Name, rules)
 	}
-	w("}\n\n// Page is one page of rows.\ntype Page struct {\n\tRows []Row `json:\"rows\"`\n\tTotal int `json:\"total\"`\n\tPage int `json:\"page\"`\n\tPages int `json:\"pages\"`\n}\n\n")
+	w("}\n\n")
+	if !c.textID {
+		w("%s", crudRowID)
+	}
+	w("// Page is one page of rows.\ntype Page struct {\n\tRows []Row `json:\"rows\"`\n\tTotal int `json:\"total\"`\n\tPage int `json:\"page\"`\n\tPages int `json:\"pages\"`\n}\n\n")
 
 	// List
 	live := ""
@@ -712,7 +716,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	}
 `, strings.Join(defaults, ", "), id.zero)
 	}
-	w("\tvar res sql.Result\n\tvar err error\n\tif row.ID %s {\n\t\tres, err = conn.Table(%q).WhereEq(\"id\", row.ID)%s.Update(ctx, values)\n\t} else {\n", id.isSet, c.table, live)
+	w("\tvar res sql.Result\n\tvar err error\n\tif row.ID %s {\n\t\tres, err = conn.Table(%q).WhereEq(\"id\", %s)%s.Update(ctx, values)\n\t} else {\n", id.isSet, c.table, fmt.Sprintf(id.key, "row.ID"), live)
 	if c.makesID {
 		w("\t\tvalues[\"id\"] = newID()\n")
 	}
@@ -727,9 +731,9 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	// Delete
 	w("// Delete deletes one row.\n//\n%s%sfunc Delete(ctx context.Context, id %s) (bool, error) {\n", guard, limit, id.typ)
 	if c.deleted {
-		w("\tconn := db.Default()\n\tres, err := conn.Table(%q).WhereEq(\"id\", id).WhereNull(\"deleted_at\").Update(ctx, map[string]any{\"deleted_at\": conn.TimeValue(time.Now())})\n", c.table)
+		w("\tconn := db.Default()\n\tres, err := conn.Table(%q).WhereEq(\"id\", %s).WhereNull(\"deleted_at\").Update(ctx, map[string]any{\"deleted_at\": conn.TimeValue(time.Now())})\n", c.table, fmt.Sprintf(id.key, "id"))
 	} else {
-		w("\tres, err := db.Default().Table(%q).WhereEq(\"id\", id).Delete(ctx)\n", c.table)
+		w("\tres, err := db.Default().Table(%q).WhereEq(\"id\", %s).Delete(ctx)\n", c.table, fmt.Sprintf(id.key, "id"))
 	}
 	w("\tif err == nil {\n\t\terr = written(ctx, res, %s)\n\t}\n\treturn err == nil, err\n}\n\n", id.zero)
 	w(`// written is an error when a statement wrote no row: somebody deleted it meanwhile, or a rule of the database left it out.
@@ -738,14 +742,14 @@ func written(ctx context.Context, res sql.Result, id %s) error {
 		return nil
 	}
 	if conn := db.Default(); conn.Dialect == db.DialectMySQL && id %s { // it doesn't count a row that had these values already
-		if row, err := conn.Table(%q).Select("id").WhereEq("id", id).First(ctx); err != nil || row != nil {
+		if row, err := conn.Table(%q).Select("id").WhereEq("id", %s).First(ctx); err != nil || row != nil {
 			return err
 		}
 	}
 	return lyn.NewRpcError("Nothing was changed: the row is gone, or the database refused it.", http.StatusConflict)
 }
 
-`, id.typ, id.isSet, c.table)
+`, id.typ, id.isSet, c.table, fmt.Sprintf(id.key, "id"))
 	w("%s", c.helpers(nullable))
 
 	// The part before the page itself is plain Go: give it its imports (only those it uses) and gofmt it.
@@ -772,7 +776,7 @@ func written(ctx context.Context, res sql.Result, id %s) error {
 
 	// The page itself
 	w("//lyn:route %s\n%sfunc Index() lyn.Node {\n", route, pageGuard)
-	w("%s", strings.NewReplacer("__TITLE__", c.title, "__NOUN__", c.noun, "__NO_ID__", map[bool]string{false: "int64(0)", true: `""`}[c.textID]).Replace(crudBody))
+	w("%s", strings.NewReplacer("__TITLE__", c.title, "__NOUN__", c.noun, "__NO_ID__", map[bool]string{false: "RowID(0)", true: `""`}[c.textID]).Replace(crudBody))
 	w("\treturn (\n\t\t<section class=\"crud\">\n\t\t\t<style>{styles}</style>\n\t\t\t<header>\n\t\t\t\t<h1>%s</h1>\n", c.title)
 	if len(text) > 0 {
 		w("\t\t\t\t<input type=\"search\" placeholder=\"Search\" aria-label=\"Search\" value={search} onInput={(e) => { search = e.target.value; load(1) }} />\n")
@@ -1028,6 +1032,28 @@ func crudInput(f CrudField) string {
 	}
 	return fmt.Sprintf(`<input type="%s" name=%q %s %s />`, typ, f.Name, value, set("Input", "value"))
 }
+
+// crudRowID is the type of an id that is a whole number.
+const crudRowID = `// RowID is a row's id. Beyond 2^53, where a number in a browser is rounded to another row's, it goes there and comes back as text.
+type RowID int64
+
+func (id RowID) MarshalJSON() ([]byte, error) {
+	text := strconv.FormatInt(int64(id), 10)
+	if id > 1<<53-1 || id < -(1<<53-1) {
+		text = strconv.Quote(text)
+	}
+	return []byte(text), nil
+}
+
+func (id *RowID) UnmarshalJSON(b []byte) error {
+	n, err := strconv.ParseInt(strings.Trim(string(b), "\""), 10, 64)
+	if err == nil {
+		*id = RowID(n)
+	}
+	return err
+}
+
+`
 
 const crudBody = `	lyn.PageTitle("__TITLE__")
 	first, err := List(lyn.PageContext(), "", "id", "desc", 1)

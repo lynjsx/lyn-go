@@ -228,7 +228,7 @@ func TestCrudWithTextIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(res.Page); strings.Contains(string(b), "newID") || !strings.Contains(string(b), "id int64) (bool, error)") {
+	if b, _ := os.ReadFile(res.Page); strings.Contains(string(b), "newID") || !strings.Contains(string(b), "id RowID) (bool, error)") {
 		t.Errorf("a new table:\n%s", b)
 	}
 }

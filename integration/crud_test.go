@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/lynjsx/lyn-go/src/db"
+	"github.com/lynjsx/lyn-go/src/lyntest"
 	"github.com/lynjsx/lyn-go/src/scaffold"
 )
 
@@ -172,13 +175,12 @@ func TestCrudPageOfAnUnusualTable(t *testing.T) {
 		r := rows[0]
 		return fmt.Sprintf("%q %v %v %v %v %q %.10v", r["group"], r["amount"], r["price"], r["status"], r["visits"], r["note"], r["due_on"])
 	}
-	// A row that is saved as it came stays as it was
+	// A row that is saved as it came stays as it was. An id beyond 2^53 is a text, which every browser keeps
 	rows := p.list(t, "", "id")
-	if len(rows) != 2 {
+	if len(rows) != 2 || rows[1]["id"] != big || rows[1]["amount"] != big {
 		t.Fatal(rows)
 	}
 	before := stored(big)
-	rows[1]["id"] = big // (as the browser sends it: an integer beyond 2^53 is a string there)
 	p.save(t, http.StatusOK, rows[1])
 	if after := stored(big); after != before || !strings.Contains(before, `"  a  " `+big) {
 		t.Errorf("saved without a change: %s, before %s", after, before)
@@ -209,6 +211,90 @@ func TestCrudPageOfAnUnusualTable(t *testing.T) {
 	if rows := p.list(t, "", "id"); len(rows) != 2 || rows[0]["group"] != "its neighbour" || rows[1]["visits"] != "5" {
 		t.Errorf("left: %v", rows)
 	}
+}
+
+// More columns, with longer names, than anybody would type: each value is in its own column. A table whose name has a space in it is refused.
+func TestCrudPageOfATableWithALongForm(t *testing.T) {
+	a := newApp(t, nil)
+	conn := a.database(t)
+	var names []string
+	for i := range 120 {
+		names = append(names, fmt.Sprintf("column_%03d%s", i, strings.Repeat("_long", 9)))
+	}
+	run(t, conn, `CREATE TABLE my_orders (id INTEGER PRIMARY KEY, `+strings.Join(names, " TEXT, ")+` TEXT)`)
+	run(t, conn, `INSERT INTO my_orders (id) SELECT value FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 40) SELECT value FROM n)`)
+	pkg, _ := makeCrud(t, a, conn, "MyOrder", "my_orders")
+	if _, err := scaffold.Crud(a.dir, "Other", scaffold.CrudOptions{Table: "My Orders", Columns: []db.ColumnInfo{{Name: "id", Type: "INTEGER"}}}); err == nil || !strings.Contains(err.Error(), `table name "My Orders" must be letters`) {
+		t.Errorf("a name with a space: %v", err)
+	}
+	a.build(t)
+	p := crudPage{a.start(t), pkg, func(string, string) {}}
+	row := map[string]any{"id": 3}
+	for i, name := range names {
+		row[name] = fmt.Sprint("value ", i)
+	}
+	p.save(t, http.StatusOK, row)
+	rows := p.list(t, "", "id")
+	if len(rows) != 15 {
+		t.Fatalf("%d rows on the first page", len(rows))
+	}
+	for i, name := range names {
+		if want := fmt.Sprint("value ", i); rows[2][name] != want || rows[1][name] != "" {
+			t.Fatalf("%s: %v, want %s", name, rows[2][name], want)
+		}
+	}
+	p.remove(t, http.StatusOK, 3)
+	p.remove(t, http.StatusConflict, 3)
+}
+
+// The page in a browser: the row that is shown is the one that is changed and deleted, also when its id is one that a number in
+// JavaScript is rounded from. An id below that stays a number.
+func TestCrudPageInABrowser(t *testing.T) {
+	a := newApp(t, nil)
+	conn := a.database(t)
+	run(t, conn, `CREATE TABLE parcels (id INTEGER PRIMARY KEY, title TEXT NOT NULL, amount BIGINT)`)
+	for id, title := range map[string]string{"9007199254740992": "neighbour", "9007199254740993": "this one", "-9007199254740993": "below zero", "7": "small"} {
+		run(t, conn, `INSERT INTO parcels (id, title, amount) VALUES (`+id+`, ?, `+id+`)`, title)
+	}
+	pkg, _ := makeCrud(t, a, conn, "Parcel", "parcels")
+	a.build(t)
+	p := crudPage{a.start(t), pkg, func(string, string) {}}
+	left := func(want string) {
+		t.Helper()
+		rows, err := conn.QueryRows(context.Background(), "SELECT id, title, amount FROM parcels ORDER BY id")
+		got := ""
+		for _, r := range rows {
+			got += fmt.Sprintf("%v %v %v; ", r["id"], r["title"], r["amount"])
+		}
+		if err != nil || got != want {
+			t.Errorf("%v: the table has %s\nwant %s", err, got, want)
+		}
+	}
+	for _, id := range []string{`"9007199254740993"`, `"9007199254740992"`, `"-9007199254740993"`, `7`} {
+		if _, body := p.call(t, pkg+".List", "", "id", "asc", 1); !strings.Contains(body, `"id":`+id+`,`) {
+			t.Errorf("no id %s in %s", id, body)
+		}
+	}
+	to, err := url.Parse(p.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// (the rows are sorted by id, the highest first, or by title; each click is on the first such button)
+	open := func() *lyntest.BrowserSession {
+		return lyntest.New(t, httputil.NewSingleHostReverseProxy(to)).Browser("/parcels")
+	}
+	open().ClickText("Edit", "button").AssertSee("Edit parcel #9007199254740993").Type("form input", "changed").Click("form button.main").AssertSee("changed").AssertNoErrors().RunJS()
+	left("-9007199254740993 below zero -9007199254740993; 7 small 7; 9007199254740992 neighbour 9007199254740992; 9007199254740993 changed 9007199254740993; ")
+	open().ClickText("Delete", "button").AssertSee("Really delete?").ClickText("Really delete?", "button").AssertSee("3 in all").AssertNoErrors().RunJS()
+	left("-9007199254740993 below zero -9007199254740993; 7 small 7; 9007199254740992 neighbour 9007199254740992; ")
+	open().ClickText("Title", "button").AssertSee("Title ▲").ClickText("Edit", "button").AssertSee("Edit parcel #-9007199254740993").Click("form button.main").AssertDontSee("Edit parcel").AssertNoErrors().RunJS()
+	left("-9007199254740993 below zero -9007199254740993; 7 small 7; 9007199254740992 neighbour 9007199254740992; ")
+	// As text or as a number; an id that is gone is told
+	p.remove(t, http.StatusOK, "7")
+	p.remove(t, http.StatusConflict, 7)
+	p.remove(t, http.StatusBadRequest, "seven")
+	open().ClickText("Title", "button").AssertSee("Title ▲").ClickText("Delete", "button").ClickText("Really delete?", "button").AssertSee("1 in all").AssertNoErrors().RunJS()
+	left("9007199254740992 neighbour 9007199254740992; ")
 }
 
 // What a generated page sends for a number is text, so that it keeps its digits: each database takes it.
