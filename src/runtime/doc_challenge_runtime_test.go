@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -104,7 +105,9 @@ assert.strictEqual(errors.length, 0, String(errors));
 
 // dcShop must stay what the compiler writes for dcSource, or the tests below test something else.
 func TestDocChallengeServerMarkupMatchesCompiledGo(t *testing.T) {
-	code := dcCompile(t).GoCode
+	code := regexp.MustCompile(` /\*line [^*]*\*/ ,|/\*line [^*]*\*/ ?`).ReplaceAllStringFunc(dcCompile(t).GoCode, func(c string) string {
+		return strings.Repeat(",", strings.Count(c[len(c)-1:], ",")) // (without the comments that say the .lyng line)
+	})
 	for _, want := range []string{
 		`__lyn.ReactiveBlock(0, func() lyn.Node {`, `__lyn.ReactiveBlock(1, lyn.Map(list, func(r Row) lyn.Node {`,
 		`lyn.Element("span", nil, lyn.Text(fmt.Sprintf("%.2f", r.Price)))`, `lyn.Attr{Name: "srcset", Value: link}`,

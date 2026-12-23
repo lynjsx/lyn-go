@@ -465,7 +465,9 @@ An attribute's value is escaped, and the server and the browser render it the sa
 | a `map[string]string` on `style` | declarations: `style={map[string]string{"color": color}}` gives `style="color:red"`. A `;`, `{` or `}` in a value is escaped, so it can't add another declaration; a style given as one string is written as it is |
 | anything else | its text, as `fmt.Sprint` would write it |
 
-`className` and `htmlFor` are accepted as `class` and `for`. On `<select>`, `value={role}` marks the matching `<option>` as selected in the server's HTML. On `<textarea>`, `value={text}` becomes its content.
+`className` and `htmlFor` are accepted as `class` and `for`. On `<select>`, `value={role}` marks the matching `<option>` as selected in the server's HTML. On `<textarea>`, `value={text}` becomes its content. `value={true}` is the text `true`.
+
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's JavaScript ran, or what the browser filled in after a reload, stays when the page starts, if the server wrote the field for the same value. A handler (`onInput`, `onChange`) sees it with the next event; the next re-render of the block shows the state again.
 
 **`aria-*` and other "true"/"false" attributes.** `aria-expanded={open}` writes a bare `aria-expanded` when true and nothing when false, which screen readers don't read as "true"/"false". Pass the word: `aria-expanded={lyn.Str(open)}` gives `aria-expanded="true"` or `"false"`. The same goes for `spellcheck`, `draggable` and `contenteditable`.
 

@@ -389,6 +389,31 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     return v.tag === 'select' || v.tag === 'SELECT';
   }
 
+  /** Whether v is a <textarea value={...}>: its value is its text, as on the server, and children don't count. */
+  function isFilledTextarea(v) {
+    return (v.tag === 'textarea' || v.tag === 'TEXTAREA') && v.attrs && 'value' in v.attrs;
+  }
+
+  /** What value={val} shows (see applyAttr in lyn.js). */
+  function valueText(val) {
+    return val === null || val === undefined || val === false ? '' : php.strval(val);
+  }
+
+  /**
+   * Whether the server wrote this <input> for the same value (or checked) as val: then it stays as it is, with what
+   * a visitor typed or chose before this, or the browser filled in after a reload.
+   */
+  function servedInput(node, name, val) {
+    if (node.tagName !== 'INPUT') return false;
+    if (name === 'checked') return node.defaultChecked === php.bool(val);
+    return name === 'value' && !hasChoice(node) && node.defaultValue === valueText(val);
+  }
+
+  /** Whether an <input> is a checkbox or a radio button: a visitor changes its checked, not its value. */
+  function hasChoice(node) {
+    return node.type === 'checkbox' || node.type === 'radio';
+  }
+
   function create(v, mounts) {
     if (v.tag === null) return (v.el = document.createTextNode(v.text));
     if (v.tag === '#tpl') return createTpl(v, mounts);
@@ -410,7 +435,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       }
     }
     const children = v.children;
-    if (children.length > 0 && !VOID_TAGS.has(tag.toLowerCase())) {
+    if (children.length > 0 && !VOID_TAGS.has(tag.toLowerCase()) && !isFilledTextarea(v)) {
       const outer = svgNs;
       svgNs = svg && tag !== 'foreignObject';
       for (let i = 0; i < children.length; i++) el.appendChild(create(children[i], mounts));
@@ -476,6 +501,9 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       // (data-pe-html: the server's mark of html={...}, as applyAttr makes it)
       if (!(name in attrs) && !(name === 'data-pe-html' && 'html' in attrs)) node.removeAttribute(name);
     }
+    // The text of a filled <textarea> is its value until something sets one: it stays, and so does what a visitor
+    // typed before this, when the server wrote the text for the same value
+    const filled = isFilledTextarea(v);
     let selectValue;
     for (const name in attrs) {
       const val = attrs[name];
@@ -484,15 +512,18 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         setHandler(node, name, val, v.ctx);
       } else if (name === 'value' && isSelect(v)) {
         selectValue = val;
+      } else if (name === 'value' && filled) {
+        node.__lynAttr_value = true;
+        if (node.defaultValue !== valueText(val).replace(/\r\n?/g, '\n')) applyAttr(node, name, val);
       } else if (name === 'html') {
-        node.__lynHtml = val === null || val === undefined || val === false ? '' : php.strval(val); // the server put it in
+        node.__lynHtml = valueText(val); // the server put it in
       } else {
         // The server writes value and checked as attributes: keep those in step on later patches too
         if ((name === 'value' || name === 'checked') && node.hasAttribute(name)) node['__lynAttr_' + name] = true;
-        applyAttr(node, name, val);
+        if (!servedInput(node, name, val)) applyAttr(node, name, val);
       }
     }
-    if (attrs.html === undefined && !VOID_TAGS.has(v.tag.toLowerCase())) {
+    if (attrs.html === undefined && !filled && !VOID_TAGS.has(v.tag.toLowerCase())) {
       adoptChildren(node, null, null, v.children, mounts);
     }
     if (selectValue !== undefined) applyAttr(node, 'value', selectValue);
@@ -512,7 +543,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         const next = cur.nextSibling;
         const focus = focusPath(cur);
         const el = createIn(parent, v, mounts);
-        keepServerText(cur, el); // (a compiled template is built anew: it keeps the server's text, see adopt)
+        keepServed([cur], [el]); // (a compiled template is built anew: it keeps the server's text, see adopt)
         parent.replaceChild(el, cur);
         unmount(cur);
         if (focus) refocus(el, focus);
@@ -535,6 +566,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (a.tag === '#node') return a.el === b.el;
     if (a.tag === '#tpl') return a.tpl.src === b.tpl.src; // b's may be built for elsewhere (see createTpl)
     if (a.tag === '#comp') return a.tpl.name === b.tpl.name; // (a hot reload brings new code for the same one)
+    // What a <textarea> shows once a value was set isn't its children any more: without value={...} it is another one
+    if (!isFilledTextarea(a) !== !isFilledTextarea(b)) return false;
     const ta = a.attrs && a.attrs.type !== undefined ? a.attrs.type : undefined;
     const tb = b.attrs && b.attrs.type !== undefined ? b.attrs.type : undefined;
     return ta === tb;
@@ -586,15 +619,19 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       }
     }
     // With html={...} the string is the content; without it (again), the children are
-    if (!(b && b.html !== undefined)) patchChildren(el, old.children, v.children, null, null, mounts);
+    if (!(b && b.html !== undefined) && !isFilledTextarea(v)) patchChildren(el, old.children, v.children, null, null, mounts);
     if (props) {
       if (selectValue !== undefined) {
         applyAttr(el, 'value', selectValue);
       } else if ('value' in b) {
         applyAttr(el, 'value', b.value);
         if (el.__lynAttr_value) {
-          const next = b.value === null || b.value === undefined || b.value === false ? '' : php.strval(b.value);
-          if (el.getAttribute('value') !== next) el.setAttribute('value', next);
+          const next = valueText(b.value);
+          if (isFilledTextarea(v)) {
+            if (el.defaultValue !== next) el.defaultValue = next; // what a form's reset brings back
+          } else if (el.getAttribute('value') !== next) {
+            el.setAttribute('value', next);
+          }
         }
       }
       if ('checked' in b) {
@@ -1269,21 +1306,58 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     if (slot.start.nextSibling !== slot.end) clearBetween(parent, slot.start, slot.end, null);
     if (items.length > 0) fillNewList(parent, slot, tpl, items, list.keyFn, list.fillFn, mounts);
     // Hydration keeps the server's text (see adopt): each new row takes the text of the server's row it replaces
-    if (slot.els) for (let i = 0; i < slot.els.length && i < serverRows.length; i++) keepServerText(serverRows[i], slot.els[i]);
+    if (slot.els) keepServed(serverRows, slot.els);
     if (focus) refocus(slot.els[focusRow], focus); // (nothing to focus when the row is gone)
   }
 
+  /** Copies what the server's nodes show, and what a visitor typed or chose in them, into their copies (see adopt). */
+  function keepServed(served, copies) {
+    const radios = []; // [server's radio button, its copy]
+    for (let i = 0; i < served.length && i < copies.length; i++) keepServerText(served[i], copies[i], radios);
+    // Checking one unchecks the others: only in a group the server wrote for the same choice, else the state's counts
+    const changed = new Set();
+    for (const [from, to] of radios) if (from.defaultChecked !== to.checked) changed.add(to.name);
+    for (const [from, to] of radios) if (!changed.has(to.name)) to.checked = from.checked;
+  }
+
+  /** The same for an <input>, of the same value or checked. Radio buttons are left to keepServed(). */
+  function keepInput(from, to, radios) {
+    if (from.type !== to.type || from.type === 'file') return; // (a script can't choose a file)
+    if (from.type === 'radio') {
+      radios.push([from, to]);
+    } else if (hasChoice(from)) {
+      if (from.defaultChecked === to.checked) to.checked = from.checked;
+    } else {
+      const untouched = from.cloneNode(false);
+      untouched.value = from.defaultValue; // as this type shows it: a range without a value is in the middle
+      if (untouched.value === to.value) to.value = from.value;
+    }
+  }
+
   /** Copies the server's text into the same places of a row built in the browser, where both have the same shape. */
-  function keepServerText(server, built) {
+  function keepServerText(server, built, radios) {
     if (!server || !built) return;
     if (server.nodeType === 3 && built.nodeType === 3) {
       if (server.nodeValue !== built.nodeValue) built.nodeValue = server.nodeValue;
       return;
     }
     if (server.nodeType !== 1 || built.nodeType !== 1 || server.tagName !== built.tagName) return;
+    if (server.tagName === 'TEXTAREA') {
+      // Of the same value: also what a visitor typed before this, and the text a form's reset brings back (see adopt)
+      if (server.defaultValue === built.value) {
+        built.__lynAttr_value = true;
+        if (built.defaultValue !== server.defaultValue) built.defaultValue = server.defaultValue;
+        if (server.value !== built.value) built.value = server.value;
+      }
+      return;
+    }
+    if (server.tagName === 'INPUT') {
+      keepInput(server, built, radios);
+      return;
+    }
     const a = server.childNodes, b = built.childNodes;
     if (a.length !== b.length) return;
-    for (let i = 0; i < a.length; i++) keepServerText(a[i], b[i]);
+    for (let i = 0; i < a.length; i++) keepServerText(a[i], b[i], radios);
   }
 
   function patchList(parent, slot, list, mounts) {

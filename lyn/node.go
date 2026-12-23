@@ -230,6 +230,9 @@ func (e elementNode) renderLyn(b *strings.Builder) {
 	if hasTrustedHTML {
 		b.WriteString(trustedHTML)
 	} else if hasTextareaVal {
+		if textareaVal != "" && (textareaVal[0] == '\n' || textareaVal[0] == '\r') {
+			b.WriteByte('\n') // (browsers drop the first line break behind <textarea>)
+		}
 		b.WriteString(Escape(textareaVal))
 	} else if hasSelectVal {
 		var inner strings.Builder
@@ -398,7 +401,7 @@ func writeAttr(b *strings.Builder, lowerTag, name string, val any) {
 	if val == nil || val == false {
 		return
 	}
-	if val == true {
+	if val == true && lower != "value" { // (a value is a text: "true", as the browser shows it)
 		b.WriteByte(' ')
 		b.WriteString(name)
 		return
