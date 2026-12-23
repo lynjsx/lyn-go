@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // textDriver is a stand-in for a SQLite driver: a connection keeps a file open and writes each statement into it, a
@@ -277,5 +278,47 @@ func TestConnectionsThatCantBeToldApart(t *testing.T) {
 	f.note(conn, nil)
 	if len(f.files) != 1 || !f.has(conn) {
 		t.Errorf("%d kept", len(f.files))
+	}
+}
+
+// Statements that still run in the old file get a moment to end: they would delete the journal of the new one.
+func TestANewFileIsLeftAloneForAMoment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.sqlite")
+	put := func(text string) {
+		t.Helper()
+		if err := errors.Join(os.WriteFile(path+".next", []byte(text), 0o600), os.Rename(path+".next", path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, ctx := &sqliteFile{path: path}, context.Background()
+	took := func() time.Duration {
+		t.Helper()
+		start := time.Now()
+		if err := f.settle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	settled := func() bool { return f.settled.IsZero() }
+	if took(); !settled() { // (no file yet)
+		t.Error("waited for a file that isn't there")
+	}
+	put("one")
+	if took(); !settled() {
+		t.Error("waited for the first file")
+	}
+	put("two")
+	if d := took(); d < settleTime-20*time.Millisecond {
+		t.Errorf("another file is opened after %v", d)
+	}
+	until := f.settled
+	if took(); f.settled != until {
+		t.Error("waited twice for the same file")
+	}
+	put("three")
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := f.settle(ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("a request that went away: %v", err)
 	}
 }

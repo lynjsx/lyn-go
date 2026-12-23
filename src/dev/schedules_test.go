@@ -458,6 +458,7 @@ func TestRunNowTakesOnlyItsOwnIDs(t *testing.T) {
 // goes on while the app is built anew neither holds that up nor ends.
 func TestActivityOfARealApp(t *testing.T) {
 	dir := makeMinimalBuildableApp(t)
+	t.Setenv("TMPDIR", t.TempDir()) // (a server that a build replaces leaves the folder of its last run)
 	main := `package main
 
 import (

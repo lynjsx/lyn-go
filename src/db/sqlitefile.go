@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A pooled SQLite connection keeps the file it opened. When that file is replaced (a copy is put back with mv) or
@@ -23,6 +24,9 @@ type sqliteFile struct {
 	files map[uintptr]os.FileInfo // the file each driver connection has open, by the connection's address
 	wal   os.FileInfo             // the write-ahead log as this process last saw it, with its salts
 	salts string
+
+	last    os.FileInfo // the file at the path when a connection was opened last
+	settled time.Time   // from when on a file that was put there is opened
 }
 
 // maxKnownConns bounds files: closed connections stay in it until their address is used again.
@@ -92,6 +96,9 @@ type fileConnector struct {
 
 // Connect opens a connection, notes which file it has, and turns foreign keys on: SQLite does that per connection.
 func (c *fileConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if err := c.file.settle(ctx); err != nil {
+		return nil, err
+	}
 	c.file.dropOldLog()
 	before, _ := os.Stat(c.file.path)
 	conn, err := c.Connector.Connect(ctx)
@@ -150,6 +157,32 @@ func (f *sqliteFile) noteLog() {
 	f.mu.Lock()
 	f.wal, f.salts = info, salts
 	f.mu.Unlock()
+}
+
+// settleTime is how long nobody opens a file that took the place of another one. SQLite's journal has a name made of the
+// file's: a statement that still runs in the old file, in this process or another, deletes the journal of the new one.
+const settleTime = 150 * time.Millisecond
+
+func (f *sqliteFile) settle(ctx context.Context) error {
+	now, err := os.Stat(f.path)
+	f.mu.Lock()
+	if err == nil {
+		if f.last != nil && !os.SameFile(f.last, now) {
+			f.settled = time.Now().Add(settleTime)
+		}
+		f.last = now
+	}
+	wait := time.Until(f.settled)
+	f.mu.Unlock()
+	if wait <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(wait):
+		return nil
+	}
 }
 
 // dropOldLog deletes the log that a replaced file left behind: SQLite would play it into the new file. It must be the
