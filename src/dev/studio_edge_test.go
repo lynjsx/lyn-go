@@ -185,7 +185,7 @@ func TestStudioOddTableNames(t *testing.T) {
 				}
 			}
 			for _, stmt := range unknown {
-				if !strings.HasPrefix(stmt, "PRAGMA foreign_keys") {
+				if !strings.HasPrefix(stmt, "PRAGMA foreign_keys") && !strings.HasPrefix(stmt, "PRAGMA busy_timeout") {
 					t.Errorf("ran %s", stmt)
 				}
 			}

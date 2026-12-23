@@ -80,7 +80,7 @@ func openPool(driverName, dsn string) (*sql.DB, *sqliteFile, error) {
 	}
 	_ = pool.Close() // (it opened nothing yet)
 	f := &sqliteFile{path: path, files: map[uintptr]os.FileInfo{}}
-	return sql.OpenDB(&fileConnector{open, f}), f, nil
+	return sql.OpenDB(&fileConnector{open, f, !strings.Contains(strings.ToLower(dsn), "busy_timeout")}), f, nil
 }
 
 type dsnConnector struct {
@@ -94,9 +94,11 @@ func (c dsnConnector) Driver() driver.Driver                        { return c.d
 type fileConnector struct {
 	driver.Connector
 	file *sqliteFile
+	wait bool // the DSN doesn't say how long to wait for another writer
 }
 
-// Connect opens a connection, notes which file it has, and turns foreign keys on: SQLite does that per connection.
+// Connect opens a connection, notes which file it has, and says what SQLite wants to hear per connection: to wait up to
+// 5 seconds while another process (a queue worker, say) writes, where it would fail at once, and to enforce foreign keys.
 func (c *fileConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := c.file.settle(ctx); err != nil {
 		return nil, err
@@ -108,6 +110,9 @@ func (c *fileConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, err
 	}
 	if x, ok := conn.(driver.ExecerContext); ok {
+		if c.wait {
+			_, _ = x.ExecContext(ctx, "PRAGMA busy_timeout = 5000", nil)
+		}
 		_, _ = x.ExecContext(ctx, "PRAGMA foreign_keys = ON", nil)
 	}
 	after, _ := os.Stat(c.file.path)

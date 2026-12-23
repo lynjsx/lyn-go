@@ -33,7 +33,7 @@ func TestReadsCreateNothing(t *testing.T) {
 			return []string{"name"}, nil, nil
 		case word == "SELECT":
 			return nil, nil, errors.New("no such table")
-		case word != "PRAGMA" || strings.Contains(q, "=") && q != "PRAGMA foreign_keys = ON": // (what db.Connect sets)
+		case word != "PRAGMA" || strings.Contains(q, "=") && q != "PRAGMA foreign_keys = ON" && q != "PRAGMA busy_timeout = 5000": // (what db.Connect sets)
 			mu.Lock()
 			wrote = append(wrote, q)
 			mu.Unlock()

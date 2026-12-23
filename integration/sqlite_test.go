@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -318,5 +319,43 @@ func TestSQLiteForeignKeysOnEveryConnection(t *testing.T) {
 		if err := c.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on); err != nil || on != 1 {
 			t.Errorf("foreign keys %d %v", on, err)
 		}
+	}
+}
+
+// Two processes write to the same file, a web server and a queue worker say: the second one waits for the first, also when
+// the DSN is just the file's path, as lyn.json's "database" is.
+func TestSQLiteWaitsForAnotherWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.sqlite")
+	ctx := ctxT(t, time.Minute)
+	conn := openFile(t, path, "")
+	if _, err := conn.Exec(ctx, "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", path) // as another process has it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	other.SetMaxOpenConns(1)
+	if _, err := other.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_, err := other.Exec("COMMIT")
+		ended <- err
+	}()
+	if _, err := conn.Exec(ctx, "INSERT INTO notes (title) VALUES ('waited')"); err != nil {
+		t.Errorf("a write while another process writes: %v", err)
+	}
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+
+	// What the DSN says stays
+	var ms int
+	if err := openFile(t, path, "?_pragma=busy_timeout(1234)").DB.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&ms); err != nil || ms != 1234 {
+		t.Errorf("busy_timeout from the DSN: %d, %v", ms, err)
 	}
 }
