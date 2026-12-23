@@ -33,6 +33,8 @@ type CrudField struct {
 	Type     string // one of crudTypes
 	Required bool
 	Options  []string // enum
+	// The table isn't content with nothing here, and gives a new row a value of its own (NOT NULL DEFAULT ...).
+	hasDefault bool
 }
 
 var (
@@ -49,8 +51,8 @@ var (
 
 	crudAutomatic = []string{"id", "created_at", "updated_at", "deleted_at"}
 	// Left out of a page made from a table: secrets, and what decides who may do what. --fields can name them.
-	crudSensitive = regexp.MustCompile(`password|passwd|pwd|pass_?phrase|pass_?code|^pass$|secret|token|(api|access|private)_?key|salt|otp|signature|credential|` +
-		`session|cvv|cvc|^ssn$|^pin$|credit_?card|card_?number|two_?factor|recovery_?code|` +
+	crudSensitive = regexp.MustCompile(`password|passwd|pwd|pass_?phrase|pass_?code|^pass$|secret|token|(api|access|private)_?key|_key$|(^|_)hash$|salt|otp|signature|credential|` +
+		`(^|_)auth(_|$)|authorization|cookie|[cx]srf|session|cvv|cvc|^ssn$|^pin$|credit_?card|card_?number|two_?factor|recovery_?code|` +
 		`^(user_)?roles?$|^is_(admin|staff|superuser)$|^admin$|permissions?$`)
 )
 
@@ -427,6 +429,10 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 		f.Required = col.Required && f.Type != "boolean"
 		c.fields = append(c.fields, f)
 	}
+	defaults := map[string]bool{}
+	for _, col := range c.opt.Columns {
+		defaults[col.Name] = !col.Nullable && col.Default != nil
+	}
 	if len(c.opt.Fields) > 0 {
 		c.fields, c.needed, res.LeftOut = c.opt.Fields, nil, nil
 		for _, f := range c.fields {
@@ -434,6 +440,11 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 				return fmt.Errorf("table %s has no column %s", c.table, f.Name)
 			}
 		}
+		c.fields = slices.Clone(c.fields)
+	}
+	for i := range c.fields {
+		f := &c.fields[i]
+		f.hasDefault = defaults[f.Name] && !f.Required && f.Type != "boolean"
 	}
 	switch {
 	case len(c.opt.Columns) == 0:
@@ -666,6 +677,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	conn := db.Default()
 	values := map[string]any{
 `)
+	var defaults []string
 	for _, f := range c.fields {
 		v := "row." + f.goName()
 		switch {
@@ -676,17 +688,31 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 			v = "number(" + v + ")"
 		case f.Type == "datetime":
 			v = "moment(conn, " + v + ")"
-		case f.Required:
-			v = "strings.TrimSpace(" + v + ")"
+		case f.Required || f.hasDefault && f.Type != "date":
 		default:
 			v = "text(" + v + ")"
 		}
 		w("\t\t%q: %s,\n", f.Name, v)
+		if f.hasDefault {
+			defaults = append(defaults, strconv.Quote(f.Name))
+		}
 	}
 	if c.updated {
 		w("\t\t\"updated_at\": conn.TimeValue(time.Now()),\n")
 	}
-	w("\t}\n\tvar err error\n\tif row.ID %s {\n\t\t_, err = conn.Table(%q).WhereEq(\"id\", row.ID)%s.Update(ctx, values)\n\t} else {\n", id.isSet, c.table, live)
+	w("\t}\n")
+	if len(defaults) > 0 {
+		w(`	// A new row without a value here gets the table's own one
+	for _, column := range []string{%s} {
+		if row.ID == %s && (values[column] == nil || values[column] == "") {
+			delete(values, column)
+		} else if values[column] == nil {
+			return map[string]string{column: "This field can't be empty."}, nil
+		}
+	}
+`, strings.Join(defaults, ", "), id.zero)
+	}
+	w("\tvar res sql.Result\n\tvar err error\n\tif row.ID %s {\n\t\tres, err = conn.Table(%q).WhereEq(\"id\", row.ID)%s.Update(ctx, values)\n\t} else {\n", id.isSet, c.table, live)
 	if c.makesID {
 		w("\t\tvalues[\"id\"] = newID()\n")
 	}
@@ -696,16 +722,30 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	if len(c.needed) > 0 {
 		w("\t\t// The table refuses a new row without a value for %s, which the page leaves out as a secret or a right:\n\t\t// set it here, or give the column a default.\n", strings.Join(c.needed, ", "))
 	}
-	w("\t\t_, err = conn.Table(%q).Insert(ctx, values)\n\t}\n\treturn map[string]string{}, err\n}\n\n", c.table)
+	w("\t\tres, err = conn.Table(%q).Insert(ctx, values)\n\t}\n\tif err == nil {\n\t\terr = written(ctx, res, row.ID)\n\t}\n\treturn map[string]string{}, err\n}\n\n", c.table)
 
 	// Delete
 	w("// Delete deletes one row.\n//\n%s%sfunc Delete(ctx context.Context, id %s) (bool, error) {\n", guard, limit, id.typ)
 	if c.deleted {
-		w("\tconn := db.Default()\n\t_, err := conn.Table(%q).WhereEq(\"id\", id).Update(ctx, map[string]any{\"deleted_at\": conn.TimeValue(time.Now())})\n", c.table)
+		w("\tconn := db.Default()\n\tres, err := conn.Table(%q).WhereEq(\"id\", id).WhereNull(\"deleted_at\").Update(ctx, map[string]any{\"deleted_at\": conn.TimeValue(time.Now())})\n", c.table)
 	} else {
-		w("\t_, err := db.Default().Table(%q).WhereEq(\"id\", id).Delete(ctx)\n", c.table)
+		w("\tres, err := db.Default().Table(%q).WhereEq(\"id\", id).Delete(ctx)\n", c.table)
 	}
-	w("\treturn err == nil, err\n}\n\n")
+	w("\tif err == nil {\n\t\terr = written(ctx, res, %s)\n\t}\n\treturn err == nil, err\n}\n\n", id.zero)
+	w(`// written is an error when a statement wrote no row: somebody deleted it meanwhile, or a rule of the database left it out.
+func written(ctx context.Context, res sql.Result, id %s) error {
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return nil
+	}
+	if conn := db.Default(); conn.Dialect == db.DialectMySQL && id %s { // it doesn't count a row that had these values already
+		if row, err := conn.Table(%q).Select("id").WhereEq("id", id).First(ctx); err != nil || row != nil {
+			return err
+		}
+	}
+	return lyn.NewRpcError("Nothing was changed: the row is gone, or the database refused it.", http.StatusConflict)
+}
+
+`, id.typ, id.isSet, c.table)
 	w("%s", c.helpers(nullable))
 
 	// The part before the page itself is plain Go: give it its imports (only those it uses) and gofmt it.
@@ -713,7 +753,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	b.Reset()
 	w("// %s: list, create, edit and delete the rows of the %s table.\n", c.title, c.table)
 	w("// Written by `lyn make:crud %s`. It is your file now: change it as you like.\npackage %s\n\nimport (\n", c.model, pkg)
-	for _, i := range []string{"context", "crypto/rand", "errors", "fmt", "log", "net/http", "slices", "strconv", "strings", "time"} {
+	for _, i := range []string{"context", "crypto/rand", "database/sql", "errors", "fmt", "log", "net/http", "slices", "strconv", "strings", "time"} {
 		if strings.Contains(code, path.Base(i)+".") {
 			w("\t%q\n", i)
 		}
@@ -860,7 +900,7 @@ func newID() string {
 	if nullable {
 		b.WriteString(`// text is NULL for an empty field.
 func text(s string) any {
-	if s = strings.TrimSpace(s); s == "" {
+	if s == "" {
 		return nil
 	}
 	return s
@@ -880,12 +920,17 @@ func whole(s string) any {
 `)
 	}
 	if c.has("float") {
-		b.WriteString(`// number is NULL for an empty field.
+		b.WriteString(`// number is NULL for an empty field. It stays text, so that a price keeps all of its digits.
 func number(s string) any {
-	if n, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+	s = strings.TrimSpace(s)
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return nil
+	}
+	if strings.ContainsAny(s, "xX") { // 0x1p3, as Go writes numbers and databases don't
 		return n
 	}
-	return nil
+	return s
 }
 
 `)

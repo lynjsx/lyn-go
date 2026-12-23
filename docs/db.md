@@ -554,7 +554,8 @@ The page and its three server functions [ask for sign-in](auth.md) unless you pa
 `float`, `boolean`, `email`, `date`, `datetime` and `enum(a|b)`.
 
 A table you already have needs an `id` column of whole numbers or text. When the ids are text and the column has no
-default, the page gives a new row a UUID.
+default, the page gives a new row a UUID. A column that is `NOT NULL` and has a default may stay empty in a new row: the
+table fills it in. Saving or deleting a row that is gone meanwhile, or that a trigger refuses, shows an error.
 
 [Lyn Studio](dev.md) has the same as a form: **UI & Generator → CRUD Generator**.
 

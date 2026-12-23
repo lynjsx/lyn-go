@@ -622,6 +622,51 @@ func TestInvalidBodyError(t *testing.T) {
 	}
 }
 
+// The browser holds an integer beyond 2^53 as a decimal string and sends it as one, also inside a struct, a list or a map.
+func TestDecodeArgIntegersInside(t *testing.T) {
+	type place struct {
+		Shelf *int64 `json:"shelf"`
+	}
+	type own struct{ json.RawMessage }
+	type row struct {
+		place
+		ID    int64             `json:"id"`
+		Total uint64            `json:"total"`
+		Code  string            `json:"code"`
+		Seen  []int64           `json:"seen"`
+		Stock map[string]int    `json:"stock"`
+		Text  map[string]string `json:"text"`
+		Next  *row              `json:"next"`
+		Raw   json.RawMessage   `json:"raw"`
+		Small int32             `json:"small"`
+	}
+	const big = "9007199254740993"
+	in := `{"id":"` + big + `","total":"18446744073709551615","code":"` + big + `","seen":[1,"-` + big + `"],"stock":{"b":"` + big + `","a":2},` +
+		`"text":{"x":"` + big + `"},"next":{"ID":"` + big + `","shelf":"` + big + `"},"raw":{"b":"` + big + `","a":1},"small":7}`
+	var got row
+	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(in)}, nil, 0, "row", &got); err != nil {
+		t.Fatal(err)
+	}
+	const n = 9007199254740993
+	if got.ID != n || got.Total != math.MaxUint64 || got.Code != big || len(got.Seen) != 2 || got.Seen[0] != 1 || got.Seen[1] != -n || got.Stock["b"] != n || got.Stock["a"] != 2 ||
+		got.Text["x"] != big || got.Next == nil || got.Next.ID != n || got.Next.Shelf == nil || *got.Next.Shelf != n || string(got.Raw) != `{"b":"`+big+`","a":1}` || got.Small != 7 {
+		t.Errorf("%+v", got)
+	}
+	var list []row
+	if err := lyn.DecodeArg(nil, map[string]json.RawMessage{"rows": json.RawMessage(`[{"id":1},{"id":"` + big + `"}]`)}, 0, "rows", &list); err != nil || len(list) != 2 || list[1].ID != n {
+		t.Errorf("%v %+v", err, list)
+	}
+	// What the browser doesn't send stays an error
+	for _, in := range []string{`{"id":"5"}`, `{"id":"x"}`, `{"id":"99999999999999999999"}`, `{"id":"` + big + `","small":"` + big + `"}`, `{"id":"` + big + `","seen":5}`, `[]`, `{"id":"` + big + `","stock":[1]}`} {
+		if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(in)}, nil, 0, "row", new(row)); err == nil {
+			t.Errorf("%s is accepted", in)
+		}
+	}
+	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(`"` + big + `"`)}, nil, 0, "own", new(own)); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestDecodeArgStringIntegers(t *testing.T) {
 	pos := []json.RawMessage{json.RawMessage(`"9007199254740993"`), json.RawMessage(`"18446744073709551615"`), json.RawMessage(`"abc"`), json.RawMessage(`" 42 "`)}
 	var i64 int64
