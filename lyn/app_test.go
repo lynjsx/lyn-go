@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 	lynrt "github.com/lynjsx/lyn-go/src/runtime"
