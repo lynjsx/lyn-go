@@ -259,6 +259,8 @@ func (m *Manager) handleWrite(ctx context.Context, ev db.WriteEvent) {
 	}
 
 	publish := func(ctx context.Context) {
+		ctx, done := stored(ctx)
+		defer done()
 		for _, ch := range targets {
 			if ch = strings.TrimSpace(ch); ch == "" {
 				continue
@@ -282,6 +284,15 @@ func (m *Manager) handleWrite(ctx context.Context, ev db.WriteEvent) {
 		return
 	}
 	publish(ctx)
+}
+
+// tellTime is how long telling the other pages of a stored change may take.
+const tellTime = 10 * time.Second
+
+// stored returns a context for telling of a change that is stored: also when the visitor who made it is gone by now, for
+// a limited time.
+func stored(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), tellTime)
 }
 
 // database returns the connection that the events are kept in, or nil when they aren't kept in one.
@@ -323,6 +334,8 @@ func (m *Manager) Publish(ctx context.Context, channel string, payload any, even
 
 	if c := m.database(); c != nil && c.InTransaction(ctx) {
 		c.AfterCommit(ctx, func(ctx context.Context) {
+			ctx, done := stored(ctx)
+			defer done()
 			if _, err := m.Publish(ctx, clean, payload, evName); err != nil {
 				m.complain("publishing after the transaction failed", err)
 			}

@@ -417,3 +417,35 @@ func TestTheDatabaseGivesTheNumber(t *testing.T) {
 		}
 	}
 }
+
+// A visitor who saves and closes the page at once ends the request: the other pages hear of the change all the same.
+func TestAChangeIsToldWhenItsVisitorHasLeft(t *testing.T) {
+	conn, _ := newTestDB(t)
+	m := NewManager()
+	m.UseDatabase(conn)
+	m.Watch("orders")
+	t.Cleanup(func() { db.SetWriteHook(nil) })
+	told := func(what string, want int) {
+		t.Helper()
+		if events, _ := since(t, NewDatabaseTransport(conn), 0, "orders"); len(events) != want {
+			t.Errorf("%s: %d events are stored, want %d", what, len(events), want)
+		}
+	}
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	m.handleWrite(gone, db.WriteEvent{Table: "orders", Action: "insert", ID: 1})
+	told("a write", 1)
+
+	request, leave := context.WithCancel(context.Background())
+	defer leave()
+	err := conn.Transaction(request, func(ctx context.Context) error {
+		conn.AfterCommit(ctx, func(context.Context) { leave() })
+		m.handleWrite(ctx, db.WriteEvent{Table: "orders", Action: "update", ID: 1}) // (after the end of the transaction)
+		_, err := m.Publish(ctx, "orders", "the app's own")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	told("a transaction", 3)
+}
