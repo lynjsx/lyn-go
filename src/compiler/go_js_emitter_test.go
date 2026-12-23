@@ -330,12 +330,13 @@ func TestGoEmitterInternalHelpers(t *testing.T) {
 	// Missing JSX tree ID inside plain func and component
 	u, err := ParseUnit("missing.lyng", "p", `package p
 import "github.com/lynjsx/lyn-go/lyn"
-func Helper() any { return __lyn_jsx(999) }
-func Comp() lyn.Node { return __lyn_jsx(999) }
+func Helper() any { return <b>x</b> }
+func Comp() lyn.Node { return <b>x</b> }
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
+	clear(u.Extracted.Trees)
 	cf, err := CompileUnit(u, nil, nil)
 	if err != nil || !strings.Contains(cf.GoCode, "return nil") {
 		t.Fatalf("expected nil fallback for missing JSX ID, got err=%v code:\n%s", err, cf.GoCode)

@@ -199,8 +199,14 @@ func F() {
 	if !isComponentTag("pkg.Widget") || isComponentTag("pkg.span") {
 		t.Fatal("unexpected dotted isComponentTag results")
 	}
-	if !isCommentOnly("/* hello */") || isCommentOnly("/* a */ + /* b */") {
-		t.Fatal("unexpected isCommentOnly results")
+	for in, want := range map[string]string{
+		"/* hello */": "", "// one\n// two\n": "", "/* a */ + /* b */": "/* a */ +", " n // how many\n": "n", "n /* a */ // b": "n",
+		`"http://x" // y`: `"http://x"`, "a + // more\n b": "a + // more\n b", "`a // b`": "`a // b`", "`a\r\n` /* c */": "`a\r\n`",
+		"x // c\n ? y : z // d": "x // c\n ? y : z",
+	} {
+		if got := withoutLastComments(in); got != want {
+			t.Errorf("withoutLastComments(%q) = %q, want %q", in, got, want)
+		}
 	}
 
 	// looksLikeJSXStart edge cases: '<' at EOF and '<div' at EOF

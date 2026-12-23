@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"path/filepath"
@@ -20,18 +22,27 @@ import (
 // rewrites and gofmt, and applyLineMarkers then turns the markers into directives after formatting,
 // writing one only where the line mapping actually changes.
 
-var reLineMarker = regexp.MustCompile(`/\*lyn@(\d+|gen)\*/ ?`)
+// Each process has marks of its own, so that a source with /*lyn@5*/ in a text or a comment keeps it.
+var lineMark = "/*lyn@" + markSecret() + ":"
+
+func markSecret() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+var reLineMarker = regexp.MustCompile(regexp.QuoteMeta(lineMark) + `(\d+|gen)\*/ ?`)
 
 // reTrailingLineMarker matches a marker at the end of emitted text (just before a `return`).
-var reTrailingLineMarker = regexp.MustCompile(`/\*lyn@\d+\*/[ \t]*$`)
+var reTrailingLineMarker = regexp.MustCompile(regexp.QuoteMeta(lineMark) + `\d+\*/[ \t]*$`)
 
 // reInlineDirective matches a directive within a line; it always names the .lyng file.
 var reInlineDirective = regexp.MustCompile(`/\*line [^*]*:(\d+)\*/`)
 
-const genLineMarker = "/*lyn@gen*/"
+var genLineMarker = lineMark + "gen*/"
 
 func srcLineMarker(line int) string {
-	return "/*lyn@" + strconv.Itoa(line) + "*/"
+	return lineMark + strconv.Itoa(line) + "*/"
 }
 
 // exprMarker is the marker of an expression in markup that starts at off (or after the spaces there). Markup of many lines
@@ -125,7 +136,7 @@ func markNodeFuncBodies(expr string, line int) string {
 	for _, loc := range locs {
 		b.WriteString(expr[last:loc[1]])
 		last = loc[1]
-		if !strings.HasPrefix(strings.TrimLeft(expr[last:], " "), "/*lyn@") {
+		if !strings.HasPrefix(strings.TrimLeft(expr[last:], " "), lineMark) {
 			b.WriteString(" " + srcLineMarker(line))
 		}
 	}
@@ -189,7 +200,7 @@ func insertLineMarkers(src string, base int, marks map[int]int) string {
 // applyLineMarkers replaces the markers in formatted Go with `//line` directives. srcName is the
 // `.lyng` file and genName the generated file, both relative to the generated file's directory.
 func applyLineMarkers(code, srcName, genName string) string {
-	if !strings.Contains(code, "/*lyn@") {
+	if !strings.Contains(code, lineMark) {
 		return code
 	}
 	lines := strings.Split(code, "\n")

@@ -2,6 +2,8 @@ package compiler
 
 import (
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"html"
 	"strings"
 	"unicode"
@@ -11,6 +13,12 @@ import (
 // and substitutes each top-level JSX tree with a `__lyn_jsx(id)` placeholder for `go/parser`. The
 // placeholder is shorter than the tree, so diagnostics map GoSource offsets back with MapOffset.
 func ExtractJSX(file, src string) (*ExtractedSource, error) {
+	for _, own := range []string{"__lyn_jsx(", "\x0e"} {
+		if at := strings.Index(src, own); at >= 0 {
+			return nil, NewError(file, src, at, fmt.Sprintf("%q is a mark of the compiler, which a source can't have, also not in a text or a comment", own),
+				`Write a text with it in two parts, or with an escape (\x5f for the first _).`)
+		}
+	}
 	p := &jsxScanner{
 		file:  file,
 		src:   src,
@@ -413,7 +421,7 @@ func (p *jsxScanner) parseElement(start, end int) (*JsxElementNode, int, error) 
 			if err != nil {
 				return nil, exprStart, err
 			}
-			trimmed := strings.TrimSpace(exprStr)
+			trimmed := withoutLastComments(exprStr)
 			if trimmed == "" {
 				return nil, exprStart, NewError(p.file, p.src, exprStart, fmt.Sprintf("empty expression for attribute %q", attrName))
 			}
@@ -524,8 +532,8 @@ func (p *jsxScanner) parseChildren(start, end int, openTag string) ([]*JsxChildN
 			if err != nil {
 				return nil, i, err
 			}
-			trimmed := strings.TrimSpace(exprStr)
-			if trimmed != "" && !isCommentOnly(trimmed) {
+			trimmed := withoutLastComments(exprStr)
+			if trimmed != "" {
 				children = append(children, &JsxChildNode{
 					Kind:   JsxChildExpr,
 					Expr:   trimmed,
@@ -576,12 +584,33 @@ func normalizeJSXText(raw string) string {
 	return strings.Join(kept, " ")
 }
 
-func isCommentOnly(s string) bool {
-	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "/*") && strings.HasSuffix(s, "*/") && strings.Index(s[2:], "*/") == len(s)-4 {
-		return true
+// withoutLastComments is an expression of markup without the spaces around it and the comments behind it: more Go
+// follows on the same line, which a // comment would swallow. Only comments are no expression at all.
+func withoutLastComments(expr string) string {
+	expr = strings.TrimSpace(expr)
+	if !strings.Contains(expr, "//") && !strings.Contains(expr, "/*") {
+		return expr
 	}
-	return false
+	var s scanner.Scanner
+	file := token.NewFileSet().AddFile("", -1, len(expr))
+	s.Init(file, []byte(expr), nil, scanner.ScanComments)
+	comments := -1 // where the comments behind the last token start
+	for {
+		pos, tok, lit := s.Scan()
+		switch {
+		case tok == token.EOF:
+			if comments >= 0 {
+				expr = strings.TrimSpace(expr[:comments])
+			}
+			return expr
+		case tok == token.COMMENT:
+			if comments < 0 {
+				comments = file.Offset(pos)
+			}
+		case tok != token.SEMICOLON || lit == ";": // (or the end of a line)
+			comments = -1
+		}
+	}
 }
 
 func isComponentTag(tag string) bool {

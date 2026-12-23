@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// marks writes the marks of a test as this process does.
+func marks(code string) string { return strings.ReplaceAll(code, "/*lyn@", lineMark) }
+
 func TestApplyLineMarkers(t *testing.T) {
 	cases := []struct{ name, in, want string }{
 		{"no markers", "package p\n", "package p\n"},
@@ -43,28 +46,28 @@ func TestApplyLineMarkers(t *testing.T) {
 		},
 	}
 	for _, c := range cases {
-		if got := applyLineMarkers(c.in, "a.lyng", "a_lyn.go"); got != c.want {
+		if got := applyLineMarkers(marks(c.in), "a.lyng", "a_lyn.go"); got != c.want {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
 		}
 	}
 }
 
 func TestLineMarkerHelpers(t *testing.T) {
-	if p, m := moveTrailingLineMarker("\tx()\n\t/*lyn@4*/ "); p != "\tx()\n\t" || m != "/*lyn@4*/" {
+	if p, m := moveTrailingLineMarker(marks("\tx()\n\t/*lyn@4*/ ")); p != "\tx()\n\t" || m != marks("/*lyn@4*/") {
 		t.Errorf("moveTrailingLineMarker = %q, %q", p, m)
 	}
 	if p, m := moveTrailingLineMarker("\tx()\n\t"); p != "\tx()\n\t" || m != "" {
 		t.Errorf("moveTrailingLineMarker without marker = %q, %q", p, m)
 	}
-	got := markNodeFuncBodies("lyn.Map(xs, func(x T) lyn.Node { /*lyn@3*/ return f(func() lyn.Node { return nil }) })", 7)
-	want := "lyn.Map(xs, func(x T) lyn.Node { /*lyn@3*/ return f(func() lyn.Node { /*lyn@7*/ return nil }) })"
+	got := markNodeFuncBodies(marks("lyn.Map(xs, func(x T) lyn.Node { /*lyn@3*/ return f(func() lyn.Node { return nil }) })"), 7)
+	want := marks("lyn.Map(xs, func(x T) lyn.Node { /*lyn@3*/ return f(func() lyn.Node { /*lyn@7*/ return nil }) })")
 	if got != want {
 		t.Errorf("markNodeFuncBodies:\n got %q\nwant %q", got, want)
 	}
 	if got := markNodeFuncBodies("x + 1", 7); got != "x + 1" {
 		t.Errorf("markNodeFuncBodies without bodies = %q", got)
 	}
-	if got := stripLineMarkers("/*lyn@3*/ x := 1 /*lyn@gen*/"); got != "x := 1 " {
+	if got := stripLineMarkers(marks("/*lyn@3*/ x := 1 /*lyn@gen*/")); got != "x := 1 " {
 		t.Errorf("stripLineMarkers = %q", got)
 	}
 	code := "package p\n\n//line a.lyng:3\nfunc F() {}\n\n//line a_lyn.go:7\nfunc init() {}\n"
@@ -90,7 +93,7 @@ func TestMarkUserNodeBodies(t *testing.T) {
 	u := &SourceUnit{Original: orig}
 	expr := strings.TrimSpace(orig[1 : len(orig)-1])
 	goExpr := "lyn.Map(xs, func(x int) lyn.Node {\n\ty := x\n\treturn lyn.Element(\"li\", nil)\n})"
-	want := "lyn.Map(xs, func(x int) lyn.Node { /*lyn@2*/\n\ty := x\n\treturn lyn.Element(\"li\", nil)\n})"
+	want := marks("lyn.Map(xs, func(x int) lyn.Node { /*lyn@2*/\n\ty := x\n\treturn lyn.Element(\"li\", nil)\n})")
 	if got := u.markUserNodeBodies(goExpr, expr, 1); got != want {
 		t.Errorf("callback:\n got %q\nwant %q", got, want)
 	}
