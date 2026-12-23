@@ -133,9 +133,9 @@ func TestStudioWriteLeavesNoTransactionOpen(t *testing.T) {
 		sql, says string
 		status    int
 	}{
-		{"BEGIN", "it was rolled back", 422},
-		{"BEGIN IMMEDIATE; INSERT INTO notes VALUES (1)", "it was rolled back", 422},
-		{"SAVEPOINT s; INSERT INTO notes VALUES (1)", "it was rolled back", 422},
+		{"BEGIN", "what it did since then was rolled back", 422},
+		{"BEGIN IMMEDIATE; INSERT INTO notes VALUES (1)", "what it did since then was rolled back", 422},
+		{"SAVEPOINT s; INSERT INTO notes VALUES (1)", "what it did since then was rolled back", 422},
 		{"BEGIN; INSERT INTO notes VALUES (1); INSERT INTO notes VALUES (1)", "UNIQUE", 500},
 		{"INSERT INTO notes VALUES (2)", `"affected":1`, 200},
 		{"BEGIN; INSERT INTO notes VALUES (3); COMMIT", "statement", 200},
