@@ -174,3 +174,16 @@ func Counter() lyn.Node {
 		}
 	}
 }
+
+func TestQuoteWords(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{role:{type:select,options:[admin,lead]}}`: `{"role":{"type":"select","options":["admin","lead"]}}`,
+		`{"role":{"min":1,required:true,x:null}}`:   `{"role":{"min":1,"required":true,"x":null}}`,
+		`{a:{label:"b, \"c\": {",help:two words}}`:  `{"a":{"label":"b, \"c\": {","help":"two words"}}`,
+		`{a`: `{"a"`, `"open`: `"open`, `"a\`: `"a\`, ``: ``,
+	} {
+		if got := quoteWords(raw); got != want {
+			t.Errorf("%s: %s, want %s", raw, got, want)
+		}
+	}
+}

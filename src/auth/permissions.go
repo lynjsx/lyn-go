@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/lynjsx/lyn-go/internal/mask"
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/db"
 )
@@ -892,8 +893,8 @@ func (pm *PermissionManager) DiscoverInDir(ctx context.Context, rootDir string) 
 					return nil
 				}
 				name := entry.Name()
-				isLyng := strings.HasSuffix(name, ".lyng")
-				isGo := strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") && !strings.HasSuffix(name, "_lyn.go") && name != "lyn_app_gen.go"
+				isLyng := source.Is(name)
+				isGo := strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") && !source.IsGenerated(name)
 				if !isLyng && !isGo {
 					return nil
 				}

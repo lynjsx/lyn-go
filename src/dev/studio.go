@@ -627,7 +627,7 @@ func (s *Studio) apiOverview(ctx context.Context) map[string]any {
 		"lastCompile":                last,
 		"refreshMs":                  refreshMs,
 		"env":                        config.PartlyMaskedEnv(),
-		"framework":                  portFramework(),
+		"framework":                  portFramework(configOf(s.App)),
 		"features":                   studioFeatures(),
 		"text":                       studioText(),
 		"live":                       live.Default.Stats(), // lyn-go's own

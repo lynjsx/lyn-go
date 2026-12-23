@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/dev"
@@ -83,16 +84,22 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	switch cmd {
 	case "new":
 		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
-			fmt.Fprintln(stderr, "Usage: lyn new <dir> [--minimal|--api|--saas]")
+			fmt.Fprintln(stderr, "Usage: lyn new <dir> [--minimal|--api|--saas] [--ext=lyng|lgo]")
 			return 1
 		}
 		dir := rest[0]
-		preset := "default"
+		preset, ext := "default", ""
 		force := false
 		for i := 1; i < len(rest); i++ {
 			if v, next, ok := parseFlagValue(rest, i, "--preset"); ok {
 				preset = v
 				i = next
+				continue
+			}
+			if v, next, ok := parseFlagValue(rest, i, "--ext"); ok {
+				if ext, i = v, next; ext == "" {
+					ext = "." // (no extension is wrong too, not the default)
+				}
 				continue
 			}
 			switch rest[i] {
@@ -106,7 +113,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				force = true
 			}
 		}
-		if err := ScaffoldApp(dir, preset, ScaffoldOptions{Force: force}); err != nil {
+		if err := ScaffoldApp(dir, preset, ScaffoldOptions{Force: force, Extension: ext}); err != nil {
 			fmt.Fprintf(stderr, "Error: %v\n", err)
 			return 1
 		}
@@ -202,7 +209,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "Error: %v\n", err)
 				return 1
 			}
-			fmt.Fprintf(stdout, "Compiled %d .lyng file(s) into %s\n", len(res.Compiled), res.OverlayPath)
+			fmt.Fprintf(stdout, "Compiled %d source file(s) into %s\n", len(res.Compiled), res.OverlayPath)
 			return 0
 		}
 		b, err := os.ReadFile(target)
@@ -280,7 +287,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "go build failed: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Built single binary: %s (%d .lyng file(s))\n", outBin, len(res.Compiled))
+		fmt.Fprintf(stdout, "Built single binary: %s (%d source file(s))\n", outBin, len(res.Compiled))
 		return 0
 
 	case "debug":
@@ -370,7 +377,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				removed++
 				return filepath.SkipDir
 			}
-			if !d.IsDir() && (strings.HasSuffix(d.Name(), "_lyn.go") || d.Name() == "lyn_app_gen.go") {
+			if !d.IsDir() && source.IsGenerated(d.Name()) {
 				_ = os.Remove(p)
 				removed++
 			}
@@ -650,8 +657,9 @@ func printUsage(w io.Writer) {
 
 Usage:
   lyn version                                 Print the Lyn-Go version (also --version, -v)
-  lyn new <dir> [--minimal|--api|--saas] [--force]
-                                              Scaffold a new Lyn-Go project (never overwrites without --force)
+  lyn new <dir> [--minimal|--api|--saas] [--ext=lgo] [--force]
+                                              Scaffold a new Lyn-Go project (never overwrites without --force);
+                                              --ext=lgo names its source files .lgo instead of .lyng
   lyn serve [target] [--host=] [--port=] [--reuse] [--split] [--replicas=N] [--service=name]
                                               Dev server with live HMR, split cluster & Lyn Studio (/_lyn/studio)
   lyn split:plan [target] [--replicas=N] [--port=P] [--json]

@@ -66,6 +66,7 @@ func appFiles(folder, modName, preset string) map[string]string {
   },
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lyng",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",

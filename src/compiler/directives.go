@@ -369,10 +369,47 @@ func applyAdminArgs(m *lyn.AdminMeta, args []string) []string {
 	return unknown
 }
 
+// quoteWords puts the bare words of a JSON-like text between quotes: {role:{options:[a,b]}} is
+// {"role":{"options":["a","b"]}}. The console's own guide showed fields= that way. Numbers, true, false and null stay.
+func quoteWords(raw string) string {
+	var out strings.Builder
+	for len(raw) > 0 {
+		if raw[0] == '"' {
+			end := 1
+			for end < len(raw) && raw[end] != '"' {
+				if raw[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			end = min(end+1, len(raw))
+			out.WriteString(raw[:end])
+			raw = raw[end:]
+			continue
+		}
+		end := strings.IndexAny(raw, `{}[]:,"`)
+		if end < 0 {
+			end = len(raw)
+		}
+		if word := strings.TrimSpace(raw[:end]); word != "" && !json.Valid([]byte(word)) {
+			quoted, _ := json.Marshal(word)
+			out.Write(quoted)
+		} else {
+			out.WriteString(word)
+		}
+		if end < len(raw) && raw[end] != '"' {
+			out.WriteByte(raw[end])
+			end++
+		}
+		raw = raw[end:]
+	}
+	return out.String()
+}
+
 // parseAdminFieldsJSON returns false when raw isn't an object of objects.
 func parseAdminFieldsJSON(m *lyn.AdminMeta, raw string) bool {
 	var parsed map[string]map[string]any
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+	if json.Unmarshal([]byte(raw), &parsed) != nil && json.Unmarshal([]byte(quoteWords(raw)), &parsed) != nil {
 		return false
 	}
 	if m.Fields == nil {

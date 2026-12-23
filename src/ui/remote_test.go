@@ -394,6 +394,28 @@ func readLockFile(t *testing.T, dir string) (map[string]map[string]any, string) 
 	return lock.Components, string(b)
 }
 
+// The project's extension counts for what is installed, not the repository's.
+func TestRemoteInstallWritesTheProjectsExtension(t *testing.T) {
+	raw := "raw.githubusercontent.com/acme/kit/" + testSHA + "/"
+	fakeGitHub(t, map[string][]answer{raw + "Badge.lyng": okAnswer(testSource), raw + "Chip.lgo": okAnswer(testSource), raw + "Chip.lgo.txt": okAnswer(testSource)})
+	for config, ext := range map[string]string{`{}`: ".lyng", `{"extension":"lgo"}`: ".lgo", `{"extension":"php"}`: ".lyng"} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "lyn.json"), []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(root, "ui", "components")
+		for file, name := range map[string]string{"Badge.lyng": "badge", "Chip.lgo": "chip"} {
+			inst, err := InstallRemotePinned(context.Background(), file, dest, "acme/kit", "main", testSHA, false)
+			if err != nil || inst.Path != filepath.Join(dest, name+ext) || !Installed(dest, name) {
+				t.Errorf("%s with %s: %+v %v", file, config, inst, err)
+			}
+		}
+		if _, err := InstallRemotePinned(context.Background(), "Chip.lgo.txt", dest, "acme/kit", "main", testSHA, true); err == nil {
+			t.Error("a file that is no source was installed")
+		}
+	}
+}
+
 // An install writes the component and its lock entry; the entry says nothing about this machine.
 func TestRemoteInstallAndLockFile(t *testing.T) {
 	bundle, _ := json.Marshal(Bundle{Schema: BundleSchema, Name: "StatusBadge", Version: "2.0.0", Source: testSource})

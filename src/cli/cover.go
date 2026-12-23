@@ -19,6 +19,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
@@ -297,8 +298,8 @@ func locateFiles(files []*coverFile, overlay string) error {
 		if _, err := os.Stat(p); err == nil {
 			f.path = p
 		}
-		if strings.HasSuffix(f.name, ".lyng") {
-			gen := filepath.Join(dir, strings.TrimSuffix(path.Base(f.name), ".lyng")+"_lyn.go")
+		if source.Is(f.name) {
+			gen := filepath.Join(dir, source.GoFile(path.Base(f.name)))
 			if actual, ok := repl[gen]; ok {
 				gen = actual
 			}
@@ -375,7 +376,7 @@ func coverFuncs(f *coverFile) ([]compiler.FuncSpan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasSuffix(f.path, ".lyng") {
+	if source.Is(f.path) {
 		return compiler.LyngFuncs(f.path, string(src))
 	}
 	fset := token.NewFileSet()

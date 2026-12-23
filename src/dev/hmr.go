@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/src/broadcast"
 )
 
@@ -147,10 +148,10 @@ func FingerprintFiles(dir string, exts []string) (string, map[string]time.Time) 
 		}
 		name := d.Name()
 		// Ignore generated *_lyn.go and lyn_app_gen.go so rebuilds don't self-trigger
-		if strings.HasSuffix(name, "_lyn.go") || name == "lyn_app_gen.go" {
+		if source.IsGenerated(name) {
 			return nil
 		}
-		if extSet[filepath.Ext(name)] || name == "lyn.json" {
+		if extSet[filepath.Ext(name)] && !strings.HasPrefix(name, ".") || name == "lyn.json" {
 			paths = append(paths, p)
 			if info, err := d.Info(); err == nil {
 				mtimes[p] = info.ModTime()

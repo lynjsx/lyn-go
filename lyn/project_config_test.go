@@ -222,3 +222,23 @@ func TestReadProjectConfigNamesWrongKeys(t *testing.T) {
 		t.Errorf("json.Unmarshal: %+v %v", cfg, err)
 	}
 }
+
+func TestProjectConfigExtension(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lyn.json")
+	for value, want := range map[string]string{`"lyng"`: ".lyng", `"lgo"`: ".lgo", `null`: ".lyng"} {
+		_ = os.WriteFile(path, []byte(`{"extension": `+value+`}`), 0o644)
+		if cfg, err := ReadProjectConfig(path); err != nil || cfg.FileExt() != want {
+			t.Errorf("%s: %q %v", value, cfg.FileExt(), err)
+		}
+	}
+	if (ProjectConfig{}).FileExt() != ".lyng" {
+		t.Error("without lyn.json")
+	}
+	for _, wrong := range []string{`"php"`, `".lgo"`, `"LGO"`, `7`, `["lgo"]`, `"../lgo"`} {
+		_ = os.WriteFile(path, []byte(`{"extension": `+wrong+`, "port": 9000}`), 0o644)
+		cfg, err := ReadProjectConfig(path)
+		if err == nil || strings.Count(err.Error(), `"extension" must be "lyng" or "lgo"`) != 1 || cfg.FileExt() != ".lyng" || cfg.Port != 9000 {
+			t.Errorf("%s: %+v %v", wrong, cfg, err)
+		}
+	}
+}

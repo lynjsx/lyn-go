@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 )
 
@@ -82,11 +83,7 @@ func compileUnit(unit *SourceUnit, symbols SymbolLookup, extraRPCFuncs map[strin
 		return res, fmt.Errorf("failed to parse %s", unit.File)
 	}
 
-	if strings.HasSuffix(unit.File, ".lyng") {
-		res.OutputGoFile = strings.TrimSuffix(unit.File, ".lyng") + "_lyn.go"
-	} else {
-		res.OutputGoFile = unit.File + "_lyn.go"
-	}
+	res.OutputGoFile = source.GoFile(unit.File)
 
 	e := &goFileEmitter{
 		unit:          unit,

@@ -249,7 +249,7 @@ func TestH45AdminLoginIsLimitedPerAccount(t *testing.T) {
 // H-51: without configured authentication the console is for this machine only. A forged
 // "Host: localhost" must not be enough to reach its login and sign in as an ordinary user.
 func TestH51UnconfiguredConsoleRefusesRemoteClientsWithAForgedHost(t *testing.T) {
-	t.Setenv("APP_ENV", "staging")
+	t.Setenv("APP_ENV", "test") // (in production the console isn't mounted at all without a sign-in of its own)
 	a, _ := r2Console(t, AdminOptions{AllowLoopbackDev: lyn.BoolPtr(false)}, &auth.User{ID: "7", Email: "customer@example.com", Role: "customer"})
 	r := mkAdminReq(http.MethodPost, a.Prefix()+"/api/login", map[string]any{"email": "customer@example.com", "password": r2Password}, true)
 	r.Host = "localhost"

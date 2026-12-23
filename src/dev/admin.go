@@ -1175,7 +1175,7 @@ func (a *Admin) apiSchema(w http.ResponseWriter, r *http.Request) {
 		"ok":             true,
 		"title":          a.Title,
 		"prefix":         lyn.URL(a.prefix),
-		"framework":      portFramework(),
+		"framework":      portFramework(configOf(a.App)),
 		"features":       AdminFeatures,
 		"text":           adminText(),
 		"rpcPath":        lyn.URL(a.RPCPath),

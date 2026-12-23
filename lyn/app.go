@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
+	"github.com/lynjsx/lyn-go/internal/source"
 )
 
 // ProjectConfig mirrors `lyn.json` in a Lyn Go project.
@@ -34,6 +35,7 @@ type ProjectConfig struct {
 	Sources    SourceDirs `json:"sources"`
 	Pages      string     `json:"pages,omitempty"`
 	Components string     `json:"components,omitempty"` // defaults to "ui/components"
+	Extension  string     `json:"extension,omitempty"`  // of files that generators write: "lyng" (the default) or "lgo"
 	PublicDir  string     `json:"public,omitempty"`     // defaults to "public"
 	Cache      string     `json:"cache,omitempty"`
 	Navigation string     `json:"navigation,omitempty"` // "spa", or "mpa" (also "ssr")
@@ -95,6 +97,11 @@ func (c *ProjectConfig) read(b []byte) (problems []string, err error) {
 		take("pages", "a folder, or false", &c.Pages)
 	}
 	take("components", "a folder", &c.Components)
+	take("extension", `"lyng" or "lgo"`, &c.Extension)
+	if e := c.Extension; e != "" && !slices.Contains(source.Extensions, "."+e) {
+		problems = append(problems, fmt.Sprintf(`"extension" must be "lyng" or "lgo", not %q`, e))
+		c.Extension = ""
+	}
 	take("public", "a folder", &c.PublicDir)
 	take("cache", "a folder", &c.Cache)
 	take("navigation", `"spa" or "mpa"`, &c.Navigation)
@@ -163,6 +170,15 @@ func ReadProjectConfig(path string) (ProjectConfig, error) {
 		configNotice(`lyn.json: "navigation": "ssr" is now "mpa" (both work)`)
 	}
 	return cfg, err
+}
+
+// FileExt is the ending of the source files that the generators write, with its dot: ".lyng", or ".lgo" when lyn.json's
+// "extension" says so. Both are read, whatever it says.
+func (c ProjectConfig) FileExt() string {
+	if c.Extension == "" {
+		return source.Lyng
+	}
+	return "." + c.Extension
 }
 
 // IsMPA reports whether lyn.json asks for whole-page navigation ("mpa", or its old name "ssr").

@@ -27,6 +27,7 @@ import (
 
 	"github.com/lynjsx/lyn-go/internal/activity"
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/service"
@@ -169,7 +170,7 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 	}
 	defer opts.Listener.Close()
 
-	codeHash, _ := FingerprintFiles(projDir, []string{".lyng", ".go"})
+	codeHash, _ := FingerprintFiles(projDir, append([]string{".go"}, source.Extensions...))
 	cssHash, _ := FingerprintFiles(projDir, []string{".css"})
 
 	ds := &DevServer{
@@ -288,7 +289,7 @@ func (ds *DevServer) watchLoop(ctx context.Context, lastCode, lastCSS string) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			codeHash, _ := FingerprintFiles(ds.projectDir, []string{".lyng", ".go"})
+			codeHash, _ := FingerprintFiles(ds.projectDir, append([]string{".go"}, source.Extensions...))
 			cssHash, _ := FingerprintFiles(ds.projectDir, []string{".css"})
 
 			if codeHash == lastCode && cssHash == lastCSS {
@@ -297,7 +298,7 @@ func (ds *DevServer) watchLoop(ctx context.Context, lastCode, lastCSS string) {
 
 			// 30ms settle debounce for multi-file editor saves
 			time.Sleep(30 * time.Millisecond)
-			codeHash, _ = FingerprintFiles(ds.projectDir, []string{".lyng", ".go"})
+			codeHash, _ = FingerprintFiles(ds.projectDir, append([]string{".go"}, source.Extensions...))
 			cssHash, _ = FingerprintFiles(ds.projectDir, []string{".css"})
 
 			if codeHash != lastCode {

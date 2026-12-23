@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 )
@@ -176,7 +177,12 @@ func PackageOf(dir string) string {
 }
 
 // ComponentFile is the file a component named name is installed as: data_table.lyng for DataTable.
-func ComponentFile(name string) string { return toSnakeName(name) + ".lyng" }
+func ComponentFile(name string) string { return toSnakeName(name) + source.Lyng }
+
+// Installed reports whether dir has the file of a component named name: data_table.lyng or data_table.lgo.
+func Installed(dir, name string) bool {
+	return source.Existing(filepath.Join(dir, ComponentFile(name))) != ""
+}
 
 func validateAndWriteComponent(name, src, projectDir string, force bool) (string, error) {
 	return InstallSource(name, src, ComponentsDir(projectDir), force)
@@ -194,7 +200,8 @@ func InstallSource(name, src, destDir string, force bool) (string, error) {
 	} else {
 		src = "package " + pkg + "\n\n" + src
 	}
-	fileName := ComponentFile(name)
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(projectRoot(destDir), "lyn.json"))
+	fileName := toSnakeName(name) + cfg.FileExt()
 	// Compile-check before touching user disk
 	if _, err := compiler.CompileSingleFile(fileName, pkg, src); err != nil {
 		return "", fmt.Errorf("ui: component %q failed compilation: %w", name, err)
@@ -203,6 +210,9 @@ func InstallSource(name, src, destDir string, force bool) (string, error) {
 		return "", err
 	}
 	dest := filepath.Join(destDir, fileName)
+	if there := source.Existing(dest); there != "" {
+		dest = there // whichever ending it has: never a second file with the same component
+	}
 	if force {
 		// Write a regular file even if a symbolic link took its place.
 		if fi, err := os.Lstat(dest); err == nil && fi.Mode()&os.ModeSymlink != 0 {

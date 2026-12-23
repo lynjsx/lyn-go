@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lynjsx/lyn-go/internal/mask"
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/ui"
 )
@@ -277,7 +278,7 @@ func Index() lyn.Node {
 
 func componentName(file string) string {
 	base := filepath.Base(file)
-	base = strings.TrimSuffix(strings.TrimSuffix(base, ".lyn-ui.json"), ".lyng")
+	base = source.Trim(strings.TrimSuffix(base, ".lyn-ui.json"))
 	return base
 }
 

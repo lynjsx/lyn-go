@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/lynjsx/lyn-go/internal/activity"
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/src/scaffold"
 	"github.com/lynjsx/lyn-go/src/ui"
 )
@@ -36,7 +37,7 @@ func (s *Studio) apiUiCatalog(ctx context.Context) (any, error) {
 	for _, e := range ui.Catalog() {
 		catalog = append(catalog, map[string]any{
 			"name": e.Name, "version": e.Version, "category": e.Category, "description": e.Description,
-			"tags": e.Tags, "installed": fileExists(filepath.Join(dir, ui.ComponentFile(e.Name))),
+			"tags": e.Tags, "installed": ui.Installed(dir, e.Name),
 		})
 	}
 	tables := []string{}
@@ -85,7 +86,7 @@ func (s *Studio) apiUiRemote(r *http.Request) (any, error) {
 	}
 	dir, pkg := s.componentsTarget()
 	for i := range list.Items {
-		list.Items[i].Installed = fileExists(filepath.Join(dir, ui.ComponentFile(list.Items[i].Name)))
+		list.Items[i].Installed = ui.Installed(dir, list.Items[i].Name)
 	}
 	return map[string]any{
 		"repo": list.Repo, "branch": list.Branch, "commit": list.Commit, "source": list.Source, "empty": list.Empty,
@@ -195,7 +196,7 @@ func (s *Studio) apiUiExport(r *http.Request) (any, error) {
 	}
 	rel := strings.TrimLeft(strings.TrimSpace(req.File), `/\`)
 	if rel == "" || strings.Contains(rel, "..") {
-		return nil, errStatus(http.StatusBadRequest, "Valid project .lyng file is required")
+		return nil, errStatus(http.StatusBadRequest, "A .lyng or .lgo file of the project is required")
 	}
 	// Only a .lyng file the project compiles: never any other file on the disk
 	known := false
@@ -211,15 +212,15 @@ func (s *Studio) apiUiExport(r *http.Request) (any, error) {
 	if known && !filepath.IsAbs(abs) {
 		abs = filepath.Join(s.RootDir, abs)
 	}
-	if !known || !strings.HasSuffix(abs, ".lyng") {
-		return nil, errStatus(http.StatusNotFound, "Only .lyng files inside the project's sources can be exported")
+	if !known || !source.Is(abs) {
+		return nil, errStatus(http.StatusNotFound, "Only .lyng and .lgo files inside the project's sources can be exported")
 	}
 	if fi, err := os.Lstat(abs); err != nil || !fi.Mode().IsRegular() {
-		return nil, errStatus(http.StatusNotFound, "Only .lyng files inside the project's sources can be exported")
+		return nil, errStatus(http.StatusNotFound, "Only .lyng and .lgo files inside the project's sources can be exported")
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		name = camelName(strings.TrimSuffix(filepath.Base(abs), ".lyng"))
+		name = camelName(source.Trim(filepath.Base(abs)))
 	}
 	b, err := ui.ExportBundle(abs, ui.Bundle{
 		Name: name, Version: strings.TrimSpace(req.Version), Author: strings.TrimSpace(req.Author),

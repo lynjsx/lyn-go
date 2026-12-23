@@ -5,10 +5,12 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/scaffold"
 )
@@ -17,6 +19,8 @@ import (
 type ScaffoldOptions struct {
 	// Force overwrites existing files instead of failing with ErrFileExists.
 	Force bool
+	// Extension is the ending of the app's source files (ScaffoldApp), without its dot: "lyng" (the default) or "lgo".
+	Extension string
 }
 
 // ErrFileExists is returned (wrapped) when a scaffold target already exists and Force is off.
@@ -59,7 +63,23 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 	if !validPreset(preset) {
 		return fmt.Errorf("unknown preset %q: use default, minimal, api or saas", preset)
 	}
-	files := appFiles(appName, modName, preset)
+	ext := source.Lyng
+	for _, o := range opts {
+		if o.Extension != "" {
+			ext = "." + o.Extension
+		}
+	}
+	if !slices.Contains(source.Extensions, ext) {
+		return fmt.Errorf("unknown extension %q: Lyn Go's source files end in .lyng or .lgo", ext[1:])
+	}
+	files := map[string]string{}
+	for rel, content := range appFiles(appName, modName, preset) {
+		if source.Is(rel) {
+			rel = source.Trim(rel) + ext
+		}
+		files[rel] = strings.ReplaceAll(content, source.Lyng+"</code>", ext+"</code>")
+	}
+	files["lyn.json"] = strings.Replace(files["lyn.json"], `"extension": "lyng"`, `"extension": "`+ext[1:]+`"`, 1)
 	for rel, content := range map[string]string{
 		"dev":     devScript,
 		"dev.cmd": strings.ReplaceAll(devScriptWindows, "\n", "\r\n"), // cmd.exe needs CRLF to find labels reliably
@@ -199,10 +219,16 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 			if _, err := os.Lstat(full); err == nil {
 				return fmt.Errorf("%s: %w", full, ErrFileExists)
 			}
+			if there := source.Existing(full); source.Is(full) && there != "" {
+				return fmt.Errorf("%s: %w", there, ErrFileExists)
+			}
 		}
 	}
 	for _, rel := range rels {
 		full := filepath.Join(abs, filepath.FromSlash(rel))
+		if there := source.Existing(full); source.Is(full) && there != "" {
+			full = there // never a second file with the same page
+		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
@@ -301,7 +327,8 @@ func ScaffoldComponent(projectDir, namePath string, island bool, opts ...Scaffol
 	if token.IsKeyword(pkg) {
 		return "", fmt.Errorf("a package can't be called %s, which is a word of Go: choose another folder name", pkg)
 	}
-	fileName := strings.ToLower(compName) + ".lyng"
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(projectDir, "lyn.json"))
+	fileName := strings.ToLower(compName) + cfg.FileExt()
 	outDir, err := confinedPath(projectDir, compRoot, subDir)
 	if err != nil {
 		return "", err
@@ -310,6 +337,9 @@ func ScaffoldComponent(projectDir, namePath string, island bool, opts ...Scaffol
 		return "", err
 	}
 	outPath := filepath.Join(outDir, fileName)
+	if there := source.Existing(outPath); there != "" {
+		outPath = there // whichever ending it has: never a second file with the same component
+	}
 
 	var content string
 	if island {

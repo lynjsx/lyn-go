@@ -40,14 +40,22 @@ func studioFeatures() []string {
 // AdminFeatures lists every Admin Console feature; the page hides the tabs of the ones a port leaves out.
 var AdminFeatures = []string{"groups", "login", "devLogin", "rbac", "rbac.inspect", "docs", "csv.import", "csv.export"}
 
-// portFramework is the `framework` object of Studio's overview and the Admin schema.
-func portFramework() map[string]any {
+// configOf is lyn.json as app read it; without an app, its defaults.
+func configOf(app *lyn.App) lyn.ProjectConfig {
+	if app == nil {
+		return lyn.ProjectConfig{}
+	}
+	return app.Config
+}
+
+// portFramework is, for a project with cfg, the `framework` object of Studio's overview and the Admin schema.
+func portFramework(cfg lyn.ProjectConfig) map[string]any {
 	return map[string]any{
 		"name":           "Lyn Go",
 		"id":             "lyn-go",
 		"lang":           "go",
 		"version":        lyn.Version,
-		"fileExt":        ".lyng",
+		"fileExt":        cfg.FileExt(),
 		"runtime":        "Go",
 		"runtimeVersion": runtime.Version(),
 		"componentsRepo": ui.DefaultRemoteRepo,
@@ -81,7 +89,7 @@ func studioText() map[string]string {
 func adminText() map[string]string {
 	return map[string]string{
 		"emptyTitle": "Quickstart — Annotate Endpoints &amp; Server Functions with //lyn:admin",
-		"emptyIntro": "No admin endpoints or server functions were discovered yet. Add <code>//lyn:admin ...</code> above any <code>//lyn:route</code> endpoint, server function, or plain <code>.lyng</code> function (or create routes under <code>/api/admin/*</code>):",
+		"emptyIntro": "No admin endpoints or server functions were discovered yet. Add <code>//lyn:admin ...</code> above any <code>//lyn:route</code> endpoint, server function, or plain <code>.lyng</code> or <code>.lgo</code> function (or create routes under <code>/api/admin/*</code>):",
 		"emptyCode": `package api
 
 import "github.com/lynjsx/lyn-go/lyn"

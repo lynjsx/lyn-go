@@ -19,6 +19,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 )
 
@@ -359,7 +360,7 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 			seen[f] = true
 		}
 		for ovPath := range overrides {
-			if strings.HasSuffix(ovPath, ".lyng") && !seen[ovPath] {
+			if source.Is(ovPath) && !seen[ovPath] {
 				lynFiles = append(lynFiles, ovPath)
 				seen[ovPath] = true
 			}
@@ -411,6 +412,7 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 		}
 	}
 	res.Hash = hex.EncodeToString(h.Sum(nil))[:16]
+	res.checkDeclaredTwice()
 	reparseLynDotImports(res, symTable)
 
 	// Pass 2a: Compile each file to discover cross-file RPC calls
@@ -660,7 +662,9 @@ func discoverRoutes(res *ProjectResult) {
 					"Use string, int, int64, float64 or bool, and parse anything else in the page (query values: lyn.Query, lyn.QueryInt)."))
 			}
 
-			if prev, dup := seenPagePatterns[pattern]; dup {
+			if prev, dup := seenPagePatterns[pattern]; dup && prev.FQN == comp.FQN {
+				continue // the same component in two files: checkDeclaredTwice has said so
+			} else if dup {
 				res.Errors = append(res.Errors, NewError(comp.File, u.Original, comp.Offset,
 					fmt.Sprintf("duplicate page route %q (already handled by %s)", pattern, prev.FQN)))
 			} else {
@@ -1224,6 +1228,33 @@ func readModulePath(dir string) string {
 	return ""
 }
 
+// checkDeclaredTwice reports a component or function that two source files of a package declare, such as card.lyng and
+// card.lgo after a copy instead of a rename. Go would say so too, but only once the app is built.
+func (res *ProjectResult) checkDeclaredTwice() {
+	type decl struct{ pkg, name string }
+	first := map[decl]string{}
+	check := func(u *SourceUnit, name string, offset int) {
+		if name == "init" || name == "_" {
+			return
+		}
+		d := decl{u.PkgImport, name}
+		if other, ok := first[d]; ok && other != u.File {
+			res.Errors = append(res.Errors, NewError(u.File, u.Original, offset,
+				fmt.Sprintf("%s is already declared in %s.", name, other), "Rename one of them, or delete the file you don't need."))
+			return
+		}
+		first[d] = u.File
+	}
+	for _, u := range res.Units {
+		for _, c := range u.Components {
+			check(u, c.Name, c.Offset)
+		}
+		for _, f := range u.Functions {
+			check(u, f.Name, f.Offset)
+		}
+	}
+}
+
 func discoverLynFiles(root string, cfg lyn.ProjectConfig) ([]string, error) {
 	seen := make(map[string]bool)
 	var files []string
@@ -1250,7 +1281,7 @@ func discoverLynFiles(root string, cfg lyn.ProjectConfig) ([]string, error) {
 				}
 				return nil
 			}
-			if strings.HasSuffix(entry.Name(), ".lyng") && !seen[p] {
+			if source.Is(entry.Name()) && !seen[p] {
 				seen[p] = true
 				files = append(files, p)
 			}

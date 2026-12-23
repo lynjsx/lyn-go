@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/lynjsx/lyn-go/internal/source"
 )
 
 // The Online Explorer of Lyn Studio: components shared in a GitHub repository (default lynjsx/go-components),
@@ -127,7 +129,7 @@ func safeRemotePath(file string) bool {
 
 // IsRemoteComponentFile reports whether file may be installed: a .lyng component or a .lyn-ui.json bundle.
 func IsRemoteComponentFile(file string) bool {
-	return safeRemotePath(file) && (strings.HasSuffix(file, ".lyng") || strings.HasSuffix(file, ".lyn-ui.json"))
+	return safeRemotePath(file) && (source.Is(file) || strings.HasSuffix(file, ".lyn-ui.json"))
 }
 
 func isRemoteAssetFile(file string) bool {
@@ -628,7 +630,7 @@ var rePackageLine = regexp.MustCompile(`(?m)^package\s+[A-Za-z_][A-Za-z0-9_]*`)
 func InstallRemotePinned(ctx context.Context, file, destDir, repo, branch, commit string, force bool) (*RemoteInstall, error) {
 	file = strings.TrimLeft(file, "/")
 	if !IsRemoteComponentFile(file) {
-		return nil, fmt.Errorf("ui: only .lyng or .lyn-ui.json component files can be installed: %q", file)
+		return nil, fmt.Errorf("ui: only .lyng, .lgo or .lyn-ui.json component files can be installed: %q", file)
 	}
 	if commit != "" && !reCommitSHA.MatchString(commit) {
 		return nil, fmt.Errorf("ui: not a commit SHA: %q", commit)

@@ -31,9 +31,23 @@ lyn-go also writes `go.mod` (with `go.sum`, so the app builds at once), the `dev
 start the app with the lyn-go version in `go.mod`, and `.vscode/` launch settings.
 
 Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
-`.lyng` file under a source folder belongs to the project. Go code that isn't UI lives in ordinary Go
+`.lyng` or `.lgo` file under a source folder belongs to the project. Go code that isn't UI lives in ordinary Go
 packages (`app/`, `models/`, `jobs/`, a `store/` of your own) and is imported by its module path
 (`my-app/app`).
+
+## File extensions
+
+A source file ends in `.lyng` or in `.lgo`: `card.lyng` and `card.lgo` are the same kind of file. Use the one you
+like, or both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the
+files: nothing in them changes, and addresses stay the same. The endings are exact: `card.LGO` and `card.lgo.txt` are
+no sources.
+
+`"extension"` in lyn.json says which one the generators write (`lyn make`, `lyn make:crud`, `lyn ui:add`, Studio's
+UI kit). `lyn new my-app --ext=lgo` starts an app with it. A component can't be in two files, so having both
+`card.lyng` and `card.lgo` declare `Card` is an error that names both files; the generators replace or refuse the
+file that is there, whichever ending it has.
+
+Every Lyn port has two endings: its own `.lyn…` one, and `l` with the language's (`.lphp`, `.lpy`, `.lrs`).
 
 ## lyn.json
 
@@ -43,6 +57,7 @@ packages (`app/`, `models/`, `jobs/`, a `store/` of your own) and is imported by
     "sources": { "ui": "" },
     "pages": "ui/pages",
     "components": "ui/components",
+    "extension": "lyng",
     "public": "public",
     "cache": ".lyn-cache",
     "navigation": "spa",
@@ -59,9 +74,10 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |
-| `sources` | The source folders. lyn-go reads the `.lyng` files under each one; the value of each folder is unused (Go files say their package themselves), so `{"ui": ""}` and the list `["ui"]` mean the same | `{"ui": ""}` |
+| `sources` | The source folders. lyn-go reads the `.lyng` and `.lgo` files under each one; the value of each folder is unused (Go files say their package themselves), so `{"ui": ""}` and the list `["ui"]` mean the same | `{"ui": ""}` |
 | `pages` | The pages folder: a component in it is a page at the URL its name gives (`PriceCalc` is `/price-calc`). `false` for none: only `//lyn:route` makes a page or an endpoint | `pages` (or `Pages`) in each source folder |
 | `components` | The components folder: where `lyn make`, `lyn ui:add`, Studio's UI kit and the generators put components | `ui/components` |
+| `extension` | What the files that the generators write end in: `lyng` or `lgo` ([above](#file-extensions)). Both are always read | `lyng` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Compiled files (`.lyn-cache/gen`, the build overlay) | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |

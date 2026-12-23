@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/db"
@@ -188,7 +189,8 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 	if err != nil {
 		return nil, err
 	}
-	pagesDir, migrationsDir, err := folders(absDir)
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(absDir, "lyn.json"))
+	pagesDir, migrationsDir, err := folders(absDir, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +198,12 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 	if token.IsKeyword(pkg) {
 		pkg += "page"
 	}
-	res.Page, err = ConfinedPath(absDir, filepath.FromSlash(pagesDir), pkg, "index.lyng")
+	res.Page, err = ConfinedPath(absDir, filepath.FromSlash(pagesDir), pkg, "index"+cfg.FileExt())
 	if err != nil {
 		return nil, err
+	}
+	if there := source.Existing(res.Page); there != "" {
+		res.Page = there // whichever ending it has: never a second page beside it
 	}
 	if _, err := os.Stat(res.Page); err == nil && !opt.Force {
 		return nil, fmt.Errorf("%s: %w", res.Page, ErrFileExists)
@@ -272,8 +277,7 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 
 // folders returns the pages and the migrations folder of the project, relative to it and with slashes: lyn.json's,
 // else the standard ones. (db.MigrationsDir is an absolute path in an app that called db.UseProject.)
-func folders(absDir string) (pages, migrations string, err error) {
-	cfg, _ := lyn.ReadProjectConfig(filepath.Join(absDir, "lyn.json"))
+func folders(absDir string, cfg lyn.ProjectConfig) (pages, migrations string, err error) {
 	pages, migrations = cfg.Pages, cfg.Migrations
 	if pages == "" {
 		pages = "ui/pages"
