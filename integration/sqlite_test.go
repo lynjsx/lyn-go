@@ -130,6 +130,70 @@ func TestSQLiteFileReplacedWhileRunning(t *testing.T) {
 	}
 }
 
+// A process that opens the copy before the one that wrote to the old file has noticed, or after that one was killed: the log
+// that is still there is the old file's. SQLite would play it into the copy.
+func TestSQLiteFileReplacedForAnotherProcess(t *testing.T) {
+	const options = "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)"
+	for _, known := range []bool{false, true} { // (whether the second one has read the old file)
+		dir := t.TempDir()
+		live, backup := filepath.Join(dir, "app.sqlite"), filepath.Join(dir, "backup.sqlite")
+		noteFile(t, live, "old")
+		noteFile(t, backup, "copy")
+		writer := openFile(t, live, options)
+		run(t, writer, "INSERT INTO notes (text) VALUES ('more')")
+		second, err := db.Connect("sqlite", live+options, "second_"+t.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer second.DB.Close()
+		if known {
+			_ = notes(t, second)
+		}
+		if err := os.Rename(backup, live); err != nil {
+			t.Fatal(err)
+		}
+		if got := notes(t, second); got != "copy " {
+			t.Errorf("known %v: the second process reads %q", known, got)
+			continue
+		}
+		run(t, second, "INSERT INTO notes (text) VALUES ('new')")
+		run(t, writer, "INSERT INTO notes (text) VALUES ('newer')")
+		if a, b := notes(t, writer), notes(t, second); a != "copy new newer " || b != a {
+			t.Errorf("known %v: %q and %q", known, a, b)
+		}
+		if rows, err := writer.QueryRows(context.Background(), "PRAGMA integrity_check"); err != nil || rows[0]["integrity_check"] != "ok" {
+			t.Errorf("known %v: %v %v", known, rows, err)
+		}
+	}
+}
+
+// A folder that is copied with the log in it, or moved, keeps what is in the log.
+func TestSQLiteFolderCopiedWithItsLog(t *testing.T) {
+	const options = "?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)"
+	root := t.TempDir()
+	from, to, moved := filepath.Join(root, "a"), filepath.Join(root, "b"), filepath.Join(root, "c")
+	if err := os.Mkdir(from, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noteFile(t, filepath.Join(from, "app.sqlite"), "old")
+	conn := openFile(t, filepath.Join(from, "app.sqlite"), options)
+	run(t, conn, "INSERT INTO notes (text) VALUES ('more')")
+	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(root, "d"), os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "d"), moved); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{to, moved} {
+		if got := notes(t, openFile(t, filepath.Join(dir, "app.sqlite"), options)); got != "old more " {
+			t.Errorf("%s: %q", filepath.Base(dir), got)
+		}
+	}
+}
+
 // A file that is deleted is made anew; nothing is written into the one that is gone.
 func TestSQLiteFileDeletedWhileRunning(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.sqlite")

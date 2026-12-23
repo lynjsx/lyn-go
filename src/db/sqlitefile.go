@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ type sqliteFile struct {
 	files map[uintptr]os.FileInfo // the file each driver connection has open, by the connection's address
 	wal   os.FileInfo             // the write-ahead log as this process last saw it, with its salts
 	salts string
+	noted string // what this process wrote last to the note about the log (logNote)
 
 	last    os.FileInfo // the file at the path when a connection was opened last
 	settled time.Time   // from when on a file that was put there is opened
@@ -155,8 +157,44 @@ func (f *sqliteFile) noteLog() {
 	}
 	salts := walSalts(f.path + "-wal")
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.wal, f.salts = info, salts
-	f.mu.Unlock()
+	if now, err := os.Stat(f.path); err != nil || f.last == nil || !os.SameFile(f.last, now) {
+		return // replaced since the statement: the log isn't of the file that is there now
+	}
+	if note := logNote(f.last, info, salts); note != "" && note != f.noted && os.WriteFile(f.path+noteEnding, []byte(note), 0o600) == nil {
+		f.noted = note
+	}
+}
+
+// noteEnding is the ending of a small file next to a database with a write-ahead log. It says which file the log belongs
+// to, for a process that opens the database after a copy was moved to its place, and before the others noticed or after they
+// were killed: SQLite finds the log by its name alone and would play it into the copy.
+const noteEnding = "-lyn"
+
+// logNote is the content of that file, "" where files have no number (Windows, which doesn't replace an open file).
+func logNote(file, log os.FileInfo, salts string) string {
+	of, its := fileNumber(file), fileNumber(log)
+	if of == "" || its == "" || salts == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s\n%s %x\n", of, its, salts)
+}
+
+// foreignLog reports whether the log next to now, the file at the path, is noted as another file's. A log or a database that
+// was copied has a number of its own: then nothing is known.
+func (f *sqliteFile) foreignLog(now os.FileInfo) bool {
+	text, err := os.ReadFile(f.path + noteEnding)
+	if err != nil {
+		return false
+	}
+	log, err := os.Stat(f.path + "-wal")
+	if err != nil {
+		return false
+	}
+	of, its, _ := strings.Cut(string(text), "\n")
+	own, itsNow, ok := strings.Cut(logNote(now, log, walSalts(f.path+"-wal")), "\n")
+	return ok && its == itsNow && of != own
 }
 
 // settleTime is how long nobody opens a file that took the place of another one. SQLite's journal has a name made of the
@@ -186,14 +224,19 @@ func (f *sqliteFile) settle(ctx context.Context) error {
 }
 
 // dropOldLog deletes the log that a replaced file left behind: SQLite would play it into the new file. It must be the
-// very log this process wrote to; one that came with the new file, or that another process has begun since, stays.
+// very log that this process or, by the note, another one wrote to; one that came with the new file, or that another process
+// has begun since, stays.
 func (f *sqliteFile) dropOldLog() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now, err := os.Stat(f.path)
+	if err == nil && f.foreignLog(now) {
+		_ = os.Remove(f.path + "-shm") // (first: a log without it is read from its beginning)
+		_ = os.Remove(f.path + "-wal")
+	}
 	if f.wal == nil {
 		return
 	}
-	now, err := os.Stat(f.path)
 	for _, info := range f.files {
 		if err == nil && info != nil && os.SameFile(info, now) {
 			return // the file is the one the log belongs to

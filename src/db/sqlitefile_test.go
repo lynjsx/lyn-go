@@ -258,6 +258,33 @@ func TestTheLogOfAReplacedFile(t *testing.T) {
 	if _ = textLines(t, c); !there() {
 		t.Error("the new file's log was deleted")
 	}
+	// The next process: what it knows is in the note
+	fresh := func() {
+		t.Helper()
+		again, err := Connect("sqlitetext", path, "fresh_"+t.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer again.DB.Close()
+		_ = textLines(t, again)
+	}
+	write(log, "salts--4")
+	_, _ = c.Exec(ctx, "write d")
+	if fresh(); !there() {
+		t.Error("the log of the file that is there was deleted")
+	}
+	replace("copy\n")
+	write(log, "salts--5")
+	if fresh(); !there() {
+		t.Error("a log that the note doesn't name was deleted")
+	}
+	write(log, "salts--4")
+	if fresh(); there() {
+		t.Error("the replaced file's log was kept")
+	}
+	if fresh(); there() {
+		t.Error("a log out of nothing")
+	}
 	if walSalts(path+"-none") != "" || walSalts(path) != "" {
 		t.Error("numbers of a file without them")
 	}
