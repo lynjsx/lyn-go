@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -100,16 +101,17 @@ func consoleRetry(ctx context.Context, args []string, stdout, stderr io.Writer) 
 			fmt.Fprintf(stderr, "Error: %v\n", err)
 			return 1
 		}
-		count := 0
+		count, code := 0, 0
 		for _, fj := range failed {
-			if err := drv.RetryFailed(ctx, fj.ID); err != nil {
+			if err := drv.RetryFailed(ctx, fj.ID); err != nil { // the others go back all the same
 				fmt.Fprintf(stderr, "Error retrying %s: %v\n", fj.ID, err)
-				return 1
+				code = 1
+				continue
 			}
 			count++
 		}
 		fmt.Fprintf(stdout, "Re-queued %d failed job(s).\n", count)
-		return 0
+		return code
 	}
 
 	if err := drv.RetryFailed(ctx, targetID); err != nil {
@@ -143,6 +145,10 @@ func consoleWork(ctx context.Context, args []string, stdout, stderr io.Writer) i
 
 	if *stopWhenEmpty {
 		processed, code := 0, 0
+		var ends sync.WaitGroup // of jobs whose end the queue didn't take yet: they get a last try
+		ctx, stop := context.WithCancel(context.WithValue(ctx, workerCtxKey{}, &ends))
+		defer ends.Wait()
+		defer stop()
 		for didWork := true; didWork && ctx.Err() == nil; {
 			didWork = false
 			for _, q := range queues {

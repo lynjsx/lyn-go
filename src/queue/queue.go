@@ -212,6 +212,7 @@ type Manager struct {
 	lastProgressPrune time.Time
 	fakeMode          bool
 	fakeDispatched    []Envelope
+	endings           map[string]*ending // of jobs that ran here, which the queue doesn't know yet
 }
 
 // Default is the global queue Manager (defaults to MemoryDriver).
@@ -482,6 +483,14 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	if err != nil || env == nil {
 		return false, err
 	}
+	if e := m.takeEnding(env); e != nil {
+		// It ran here already: its reservation was over before that could be stored
+		if err := m.note(ctx, e); err != nil {
+			m.reportError(err)
+			return true, err
+		}
+		return true, nil
+	}
 	rd, reserving := drv.(ReservingDriver)
 	prior := env.Attempts
 	env.Attempts++
@@ -509,8 +518,7 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	if runErr == nil {
 		m.finalizeProgress(env.ID, "completed", nil)
 		if reserving {
-			if err := keepTrying(ctx, func() error { return rd.Ack(ctx, *env) }); err != nil {
-				err = fmt.Errorf("queue: ack job %s: %w", env.ID, err)
+			if err := m.noteEnd(ctx, *env, "ack", rd.Ack); err != nil {
 				m.reportError(err)
 				return true, err
 			}
@@ -520,15 +528,13 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 
 	if env.Attempts < env.MaxTries && !errors.Is(runErr, ErrMaxAttemptsExceeded) {
 		env.AvailableAt = time.Now().Add(m.backoff(env.Attempts))
-		var perr error
+		store := drv.Push
 		if reserving {
-			perr = keepTrying(ctx, func() error { return rd.Release(ctx, *env) })
-		} else {
-			perr = drv.Push(ctx, *env)
+			store = rd.Release
 		}
+		perr := m.noteEnd(ctx, *env, "re-enqueue", store)
 		m.finalizeProgress(env.ID, "pending", runErr)
 		if perr != nil {
-			perr = fmt.Errorf("queue: re-enqueue job %s: %w", env.ID, perr)
 			m.reportError(perr)
 			return true, errors.Join(runErr, perr)
 		}
@@ -536,10 +542,9 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	}
 
 	failEnv := m.inlineOverflow(ctx, *env)
-	ferr := keepTrying(ctx, func() error { return drv.Fail(ctx, failEnv, runErr) })
+	ferr := m.noteEnd(ctx, failEnv, "dead-letter", func(ctx context.Context, env Envelope) error { return drv.Fail(ctx, env, runErr) })
 	m.finalizeProgress(env.ID, "failed", runErr)
 	if ferr != nil {
-		ferr = fmt.Errorf("queue: dead-letter job %s: %w", env.ID, ferr)
 		m.reportError(ferr)
 		return true, errors.Join(runErr, ferr)
 	}
@@ -595,10 +600,8 @@ func (m *Manager) startHeartbeat(ctx context.Context, rd ReservingDriver, env En
 			select {
 			case <-done:
 				return
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if err := rd.Extend(ctx, env); err != nil {
+			case <-t.C: // (also while the worker is asked to stop: the job goes on until it ends)
+				if err := storing(ctx, func(ctx context.Context) error { return rd.Extend(ctx, env) }); err != nil {
 					m.reportError(fmt.Errorf("queue: extend reservation of job %s: %w", env.ID, err))
 				}
 			}
@@ -970,8 +973,8 @@ func (w *Worker) run(ctx context.Context) {
 		interval = 100 * time.Millisecond
 	}
 
-	ctx = context.WithValue(ctx, workerCtxKey{}, true)
 	var wg sync.WaitGroup
+	ctx = context.WithValue(ctx, workerCtxKey{}, &wg)
 	for i := 0; i < conc; i++ {
 		wg.Add(1)
 		go func() {
@@ -1007,30 +1010,6 @@ func (w *Worker) run(ctx context.Context) {
 
 // maxAway is the longest pause between two questions to a queue that doesn't answer.
 const maxAway = 5 * time.Second
-
-type workerCtxKey struct{}
-
-// storeAway is how long a worker waits for a database that is away when it notes how a job ended. A job whose end isn't
-// noted runs again.
-const storeAway = 30 * time.Second
-
-// keepTrying runs store until it succeeds: in a worker for as long as storeAway, elsewhere (a request waits) once.
-func keepTrying(ctx context.Context, store func() error) error {
-	err := store()
-	if ctx.Value(workerCtxKey{}) == nil {
-		return err
-	}
-	end := time.Now().Add(storeAway)
-	for wait := 50 * time.Millisecond; err != nil && !errors.Is(err, ErrReservationLost) && time.Now().Add(wait).Before(end); wait = min(2*wait, 2*time.Second) {
-		select {
-		case <-ctx.Done():
-			return err
-		case <-time.After(wait):
-		}
-		err = store()
-	}
-	return err
-}
 
 // workOnce processes one job for a Worker, reporting driver errors and recovering panics (e.g. from a
 // driver or an OnExecute hook) so one bad job cannot take down the worker goroutine or the process.

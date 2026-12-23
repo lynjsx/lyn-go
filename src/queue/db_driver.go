@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -427,16 +428,27 @@ func (d *DatabaseDriver) pop(ctx context.Context, queueName string) (*Envelope, 
 	return nil, nil
 }
 
-// Ack deletes a successfully processed job.
+// Ack deletes a successfully processed job, unless another worker has taken it over since (ErrReservationLost).
 func (d *DatabaseDriver) Ack(ctx context.Context, env Envelope) error {
 	if err := d.ensureTables(ctx); err != nil {
 		return err
 	}
-	_, err := d.Conn.Table(jobsTable).WhereEq("id", env.ID).Delete(ctx)
+	job := d.Conn.Table(jobsTable).WhereEq("id", env.ID)
+	own := job
+	if env.ReservedBy != "" {
+		own = job.WhereEq("reserved_by", env.ReservedBy)
+	}
+	res, err := own.Delete(ctx)
 	if d.again(ctx, err) {
 		return nil // another database: the job isn't in it
 	}
-	return err
+	if env.ReservedBy == "" || !errors.Is(checkReserved(res, err, env), ErrReservationLost) {
+		return err
+	}
+	if row, err := job.First(ctx); err != nil || row == nil {
+		return err // it is gone: somebody took it off the queue, or an earlier try did
+	}
+	return fmt.Errorf("%w: job %s", ErrReservationLost, env.ID)
 }
 
 // Release stores env.Attempts / env.AvailableAt and clears the reservation so the job is retried later.

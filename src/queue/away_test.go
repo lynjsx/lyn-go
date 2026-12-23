@@ -2,6 +2,7 @@ package queue_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -87,6 +88,32 @@ func TestTablesAreMadeAgainInAnotherDatabase(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// The end of a job is stored by the worker that has it, and by no other; a job that is gone needs no end.
+func TestOnlyTheWorkerThatHasAJobEndsIt(t *testing.T) {
+	ctx := t.Context()
+	conn, st := openQueueStubConn(t, "whose")
+	drv := queue.NewDatabaseDriver(conn)
+	if err := drv.Push(ctx, queue.Envelope{ID: "a", Name: "j", Queue: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := drv.Pop(ctx, "default")
+	if err != nil || job == nil {
+		t.Fatal(job, err)
+	}
+	st.mu.Lock()
+	st.jobs[0]["reserved_by"] = "another"
+	st.mu.Unlock()
+	if err := drv.Ack(ctx, *job); !errors.Is(err, queue.ErrReservationLost) || len(st.jobs) != 1 {
+		t.Errorf("another worker's job: %v, %d left", err, len(st.jobs))
+	}
+	job.ReservedBy = "another"
+	for range 2 {
+		if err := drv.Ack(ctx, *job); err != nil || len(st.jobs) != 0 {
+			t.Errorf("its own job: %v, %d left", err, len(st.jobs))
+		}
+	}
 }
 
 type parcel struct {

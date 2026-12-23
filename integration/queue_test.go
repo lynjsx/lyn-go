@@ -243,6 +243,7 @@ func TestQueueExpiredReservationIsRedelivered(t *testing.T) {
 		}
 		// The crashed worker's token no longer owns the job.
 		for name, call := range map[string]func() error{
+			"ack":     func() error { return a.Ack(ctx, *first) },
 			"extend":  func() error { return a.Extend(ctx, *first) },
 			"release": func() error { return a.Release(ctx, *first) },
 			"fail":    func() error { return a.Fail(ctx, *first, errors.New("late")) },
@@ -289,10 +290,7 @@ func TestQueueHeartbeatKeepsLongJobReserved(t *testing.T) {
 				return nil
 			})
 			managers[i].OnError = func(err error) {
-				// (the row can be gone, and the workers stopped, before the server's answer to the Ack is here)
-				if wctx.Err() == nil || !errors.Is(err, context.Canceled) {
-					hbErrs.Store(err.Error(), true)
-				}
+				hbErrs.Store(err.Error(), true)
 			}
 		}
 		if _, err := managers[0].Dispatch(ctx, itJob{N: 1}); err != nil {

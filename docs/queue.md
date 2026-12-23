@@ -1045,6 +1045,10 @@ type ReservingDriver interface { // at-least-once drivers (DatabaseDriver)
   `VisibilityTimeout/3` (default timeout 5m). If a worker dies, the job becomes claimable again after the
   timeout. Attempts are counted at claim time, so a job that keeps crashing its worker is dead-lettered with
   `ErrMaxAttemptsExceeded` once it has used `MaxTries`. **Handlers must be idempotent.**
+  When the database is away at the moment a job ends, the worker keeps the end and stores it as soon as it can, for as
+  long as it runs; it goes on with other jobs after 30 seconds. A worker that is asked to stop still stores the end of the
+  job it finished (it waits 5 seconds at most for a database that doesn't answer). Once another worker has taken the job over, the end
+  is no longer stored: `ErrReservationLost` in the log.
   Drivers opt in by implementing `queue.ReservingDriver` (`Ack`, `Release`, `Extend`, `ReservationTimeout`).
   `Extend` treats "0 rows affected" as lost only when the row is really no longer reserved by this worker
   (MySQL/MariaDB count *changed* rows, so a heartbeat in the same second as the claim changes nothing).

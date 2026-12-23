@@ -1303,11 +1303,16 @@ func TestQueueAndScheduleCommands(t *testing.T) {
 	}
 	badDrv.failList = false
 	badDrv.failRetry = true
-	_ = memDrv.Fail(ctx, queue.Envelope{ID: "dead_3", Name: "CLIJob", Queue: "default"}, errors.New("boom 3"))
+	for _, id := range []string{"dead_3", "dead_4"} {
+		_ = memDrv.Fail(ctx, queue.Envelope{ID: id, Name: "CLIJob", Queue: "default"}, errors.New("boom 3"))
+	}
 	out.Reset()
 	errBuf.Reset()
 	if code := inProcess([]string{"queue:retry", "--all"}, &out, &errBuf); code != 1 {
 		t.Fatalf("expected 1 on retry --all RetryFailed() error, got %d", code)
+	}
+	if errs := errBuf.String(); !strings.Contains(errs, "dead_3") || !strings.Contains(errs, "dead_4") {
+		t.Fatalf("one job that can't go back holds up the others: %s", errs)
 	}
 
 	// Also cover nil slice returned from SyncDriver in queue:failed --json
