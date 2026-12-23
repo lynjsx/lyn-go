@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/lynjsx/lyn-go/internal/mask"
@@ -41,12 +42,10 @@ func writeAdminError(w http.ResponseWriter, status int, err error) {
 
 // isAdminRoleName reports whether role is one of the names the console takes for a full administrator.
 func isAdminRoleName(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "admin", "super", "superadmin", "super_admin", "owner":
-		return true
-	}
-	return false
+	return slices.Contains(adminRoleNames, strings.ToLower(strings.TrimSpace(role)))
 }
+
+var adminRoleNames = []string{"admin", "super", "superadmin", "super_admin", "owner"}
 
 // adminRbacAbility lets somebody who isn't a full administrator manage roles, groups and permissions,
 // within what they hold themselves. The other Lyn ports use the same name.

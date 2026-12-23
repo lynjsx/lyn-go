@@ -1064,15 +1064,44 @@ func (a *Admin) devAdminAccounts(r *http.Request) []*auth.User {
 		return nil
 	}
 	all := a.allUsers(r.Context())
+	if a.Auth == nil || a.Auth.Provider == nil { // the first 200 of the table: the administrators may come after them
+		if rows, err := a.usersWithRole(r.Context()); err == nil {
+			all = append(all, rows...)
+		}
+	}
+	seen := map[string]bool{}
 	var admins []*auth.User
 	for _, u := range all {
-		if isAdminRoleName(u.Role) {
+		if isAdminRoleName(u.Role) && !seen[u.ID] {
+			seen[u.ID] = true
 			cp := *u
 			cp.PasswordHash = ""
 			admins = append(admins, &cp)
 		}
 	}
 	return admins
+}
+
+// usersWithRole reads the administrators in the table users, at most 200.
+func (a *Admin) usersWithRole(ctx context.Context) ([]*auth.User, error) {
+	if there, err := a.usersTable(ctx); !there {
+		return nil, err
+	}
+	var names []any
+	for _, name := range adminRoleNames {
+		names = append(names, name, strings.ToUpper(name), strings.ToUpper(name[:1])+name[1:])
+	}
+	return usersOf(ctx, a.activeDB().Table("users").WhereIn("role", names))
+}
+
+// usersOf returns the first 200 accounts of a query of the table users.
+func usersOf(ctx context.Context, q *db.Query) ([]*auth.User, error) {
+	rows, err := q.OrderBy("id", "asc").Limit(200).Get(ctx)
+	out := make([]*auth.User, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, userFromRow(row))
+	}
+	return out, err
 }
 
 func (a *Admin) allUsers(ctx context.Context) []*auth.User {
@@ -1082,13 +1111,7 @@ func (a *Admin) allUsers(ctx context.Context) []*auth.User {
 		}
 	}
 	if there, _ := a.usersTable(ctx); there {
-		conn := a.activeDB()
-		rows, err := conn.Table("users").OrderBy("id", "asc").Limit(200).Get(ctx)
-		if err == nil {
-			out := make([]*auth.User, 0, len(rows))
-			for _, row := range rows {
-				out = append(out, userFromRow(row))
-			}
+		if out, err := usersOf(ctx, a.activeDB().Table("users")); err == nil {
 			return out
 		}
 	}

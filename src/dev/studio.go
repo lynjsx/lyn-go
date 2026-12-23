@@ -845,24 +845,24 @@ func (s *Studio) impersonatorID(r *http.Request) any {
 
 // accounts lists up to limit users to impersonate: the auth provider's, else the database's users table.
 func (s *Studio) accounts(ctx context.Context, limit int) []*auth.User {
-	var users []*auth.User
 	if s.Auth != nil && s.Auth.Provider != nil {
-		users, _ = s.Auth.Provider.ListUsers()
-	} else if conn := s.activeDB(); conn != nil && s.hasTable(ctx, conn, "users") {
-		if rows, err := conn.Table("users").Limit(limit).Get(ctx); err == nil {
-			for _, row := range rows {
-				str := func(k string) string {
-					if v, ok := row[k]; ok && v != nil {
-						return fmt.Sprint(v)
-					}
-					return ""
-				}
-				users = append(users, &auth.User{ID: str("id"), Name: str("name"), Email: str("email"), Role: str("role")})
-			}
-		}
+		users, _ := s.Auth.Provider.ListUsers()
+		return users[:min(limit, len(users))]
 	}
-	if len(users) > limit {
-		users = users[:limit]
+	return s.tableUsers(ctx, func(q *db.Query) *db.Query { return q.Limit(limit) })
+}
+
+// tableUsers returns the accounts of the database's users table that which selects.
+func (s *Studio) tableUsers(ctx context.Context, which func(*db.Query) *db.Query) (users []*auth.User) {
+	conn := s.activeDB()
+	if conn == nil || !s.hasTable(ctx, conn, "users") {
+		return nil
+	}
+	rows, _ := which(conn.Table("users")).Get(ctx)
+	for _, row := range rows {
+		u := userFromRow(row)
+		u.PasswordHash = ""
+		users = append(users, u)
 	}
 	return users
 }
@@ -903,7 +903,12 @@ func (s *Studio) apiImpersonateStart(w http.ResponseWriter, r *http.Request) (an
 			target, _ = s.Auth.Provider.FindByEmail(email)
 		}
 	} else {
-		for _, u := range s.accounts(r.Context(), 1000) {
+		// asked for by its id or address: a list of the first accounts may not have it
+		column, value := "id", id
+		if id == "" {
+			column, value = "email", email
+		}
+		for _, u := range append(s.tableUsers(r.Context(), func(q *db.Query) *db.Query { return q.WhereEq(column, value).Limit(1) }), s.accounts(r.Context(), 1000)...) {
 			if (id != "" && u.ID == id) || (id == "" && strings.EqualFold(u.Email, email)) {
 				target = u
 				break
