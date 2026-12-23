@@ -51,11 +51,8 @@ func Dashboard() lyn.Node {
 	if !strings.Contains(cf.GoCode, `Service:`) || !strings.Contains(cf.GoCode, `"billing"`) {
 		t.Errorf("expected Service: \"billing\" in RegisterServerFunc:\n%s", cf.GoCode)
 	}
-	if len(cf.Unit.Functions) < 2 || cf.Unit.Functions[0].Service != "billing" || cf.Unit.Functions[0].Directives.Service != "billing" {
+	if len(cf.Unit.Functions) != 1 || cf.Unit.Functions[0].Service != "billing" || cf.Unit.Functions[0].Directives.Service != "billing" {
 		t.Errorf("expected FuncInfo.Service == billing, got %+v", cf.Unit.Functions)
-	}
-	if cf.Unit.Functions[1].Service != "" {
-		t.Errorf("expected empty service for bare //lyn:service, got %q", cf.Unit.Functions[1].Service)
 	}
 
 	// 2. Project-wide service discovery (including standalone //lyn:service without handler caller)
