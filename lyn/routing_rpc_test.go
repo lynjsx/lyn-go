@@ -345,7 +345,7 @@ func TestServeEndpointAllBranches(t *testing.T) {
 		t.Fatalf("non-debug should mask error: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	lyn.ServeEndpoint(rec, httptest.NewRequest(http.MethodGet, "/x", nil), genericErrEP, nil, nil, true)
+	lyn.ServeEndpoint(rec, fromHere(httptest.NewRequest(http.MethodGet, "/x", nil)), genericErrEP, nil, nil, true)
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "db password leaked") {
 		t.Fatalf("debug should expose error: %d %s", rec.Code, rec.Body.String())
 	}
@@ -414,6 +414,9 @@ func TestRPCComprehensive(t *testing.T) {
 		r.Header.Set("X-Lyn-Rpc", "1")
 		for _, h := range headers {
 			r.Header.Set(h[0], h[1])
+		}
+		if srv.Debug {
+			fromHere(r)
 		}
 		w := httptest.NewRecorder()
 		srv.HandleHTTP(w, r)

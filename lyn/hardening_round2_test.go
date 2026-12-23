@@ -121,7 +121,7 @@ func TestH47SharedRpcErrorIsNotModified(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if e := s.mapError("f", shared); e.Status != http.StatusBadRequest || e.Message != "sold out" {
+			if e := s.mapError(nil, "f", shared); e.Status != http.StatusBadRequest || e.Message != "sold out" {
 				t.Errorf("mapped to %+v", e)
 			}
 		}()

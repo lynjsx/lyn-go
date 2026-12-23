@@ -260,11 +260,6 @@ func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy := ds.proxy
 	ds.mu.RUnlock()
 
-	if (len(errs) > 0 || bErr != "") && !IsLocalDevRequest(r) {
-		// Source snippets and compiler output are for the local developer only.
-		renderGenericError(w, r, http.StatusServiceUnavailable, "Application is rebuilding; see the dev server console")
-		return
-	}
 	if len(errs) > 0 {
 		RenderCompileErrors(w, r, errs, ds.projectDir)
 		return

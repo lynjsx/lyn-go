@@ -418,7 +418,7 @@ func TestAppMiddlewareAndDispatchRoutes(t *testing.T) {
 	reqErrHTML := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	reqErrHTML.Header.Set("Accept", "text/html")
 	rec = httptest.NewRecorder()
-	app.ServeHTTP(rec, reqErrHTML)
+	app.ServeHTTP(rec, fromHere(reqErrHTML))
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "enforcer boom") {
 		t.Fatalf("expected 500 debug HTML error, got %d %s", rec.Code, rec.Body.String())
 	}

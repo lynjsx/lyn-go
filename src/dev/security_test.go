@@ -310,7 +310,7 @@ func TestPanicHookOnlyDetailsForLocalDevelopers(t *testing.T) {
 	if strings.Contains(w.Body.String(), "secret detail") {
 		t.Fatal("rebinding Host must not see panic details")
 	}
-	if IsLocalDevRequest(nil) || requestURI(nil) != "" {
+	if IsLocalDevRequest(nil) {
 		t.Fatal("nil request is never local")
 	}
 }
@@ -321,8 +321,8 @@ func TestDevServerHidesBuildErrorsFromRemoteClients(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "198.51.100.3:4444"
 	w := serve(ds, r)
-	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "secret source") {
-		t.Fatalf("expected generic 503 for remote client, got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "secret source") || !strings.Contains(w.Body.String(), "in the terminal of the development server") {
+		t.Fatalf("expected a plain 500 for remote client, got %d %s", w.Code, w.Body.String())
 	}
 	ds.compileErr = nil
 	ds.buildErr = "go build: secret path"

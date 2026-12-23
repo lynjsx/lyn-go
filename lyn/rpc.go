@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
@@ -415,11 +416,11 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 	// Enforcer runs for local functions and for Fallback-forwarded (service mesh)
 	// calls alike; forwarded calls have no local directives, so meta is empty.
 	if err := enforcePolicy(enforcer, w, r, fnName, meta.Auth, meta.RateLimit, meta.Middleware); err != nil {
-		return nil, s.mapError(fnName, err)
+		return nil, s.mapError(r, fnName, err)
 	}
 	if ok && len(meta.Permissions) > 0 {
 		if err := EnforcePermissions(w, r, fnName, meta.Permissions); err != nil {
-			return nil, s.mapError(fnName, err)
+			return nil, s.mapError(r, fnName, err)
 		}
 	}
 
@@ -432,7 +433,7 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 
 	res, err := meta.Call(r.Context(), pos, named)
 	if err != nil {
-		return nil, s.mapError(fnName, err)
+		return nil, s.mapError(r, fnName, err)
 	}
 	return res, nil
 }
@@ -522,7 +523,7 @@ func parseRPCArgs(raw json.RawMessage) ([]json.RawMessage, map[string]json.RawMe
 	return nil, nil, nil, NewRpcError("RPC 'args' must be a JSON array or object", http.StatusBadRequest)
 }
 
-func (s *ServerRegistry) mapError(fnName string, err error) *RpcError {
+func (s *ServerRegistry) mapError(r *http.Request, fnName string, err error) *RpcError {
 	var rpcErr *RpcError
 	if errors.As(err, &rpcErr) {
 		if rpcErr.Status == 0 {
@@ -538,10 +539,10 @@ func (s *ServerRegistry) mapError(fnName string, err error) *RpcError {
 			return mapped
 		}
 	}
-	if s.Debug && !IsProduction() {
-		return NewRpcError(fmt.Sprintf("%s() failed: %v", fnName, err), http.StatusInternalServerError)
+	log.Printf("lyn: server function %s() failed: %s", fnName, logError(err))
+	if tellsErrors(s.Debug, r) {
+		return NewRpcError(mask.Message(fmt.Sprintf("%s() failed: %v", fnName, err)), http.StatusInternalServerError)
 	}
-	log.Printf("lyn: server function %s() failed: %s", fnName, logText(err))
 	return NewRpcError(fmt.Sprintf("Server function %s() failed", fnName), http.StatusInternalServerError)
 }
 

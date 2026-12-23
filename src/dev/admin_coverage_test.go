@@ -851,7 +851,7 @@ func TestAdminDiscoveryInferenceAndInvokeBranches(t *testing.T) {
 		t.Fatalf("expected 500 with boom-err, got %d %s", wErrDev.Code, wErrDev.Body.String())
 	}
 	a.AllowLoopbackDev = false
-	app.Debug = false
+	app.Debug, app.Hot = false, false
 	a.Guard = func(*http.Request) bool { return true }
 	wErrProd := httptest.NewRecorder()
 	a.ServeHTTP(wErrProd, mkAdminReq(http.MethodPost, "/_lyn/admin/api/invoke", map[string]any{"id": "registered:reg.err_fail"}, true))

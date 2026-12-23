@@ -164,7 +164,7 @@ func TestEndpointUploadLimitsAndLazyParsing(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, body)
 		req.Header.Set("Content-Type", ct)
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+		app.ServeHTTP(rec, fromHere(req))
 		return rec
 	}
 

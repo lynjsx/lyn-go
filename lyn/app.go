@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/internal/source"
 )
 
@@ -514,7 +515,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(WithHTTP(r.Context(), sr, r))
 	kind := "page"
-	debug := a.debugOutput()
+	debug := tellsErrors(a.Debug, r)
 	applySecurityHeaders(sr.Header(), a.SecurityHeaders)
 	record := func(status int, errText string) RequestRecord {
 		queries, count, totalMs, calls, batch := notes.snapshot()
@@ -567,12 +568,12 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 			if rec == http.ErrAbortHandler {
 				panic(rec)
 			}
+			// The terminal always has the details; OnPanic decides who sees them in the browser.
+			log.Printf("lyn: panic serving %s %s: %s\n%s", logText(r.Method), logText(r.URL.Path), logError(rec), runtimedebug.Stack())
 			if a.OnPanic != nil && a.devPages() {
 				a.OnPanic(sr, r, rec)
 				return
 			}
-			// Details stay server-side: the client only gets a generic 500.
-			log.Printf("lyn: panic serving %s %s: %s\n%s", logText(r.Method), logText(r.URL.Path), logText(rec), runtimedebug.Stack())
 			writeGenericServerError(sr, r)
 			return
 		}
@@ -709,31 +710,13 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if matched {
 		if err := enforcePolicy(a.Enforcer, sr, r, route.Component, route.Auth, route.RateLimit, route.Middleware); err != nil {
-			status, msg := errorStatusAndMessage(err, debug)
-			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
-				http.Redirect(sr, r, a.routeURL(route.Auth.Redirect), http.StatusFound)
-				return
-			}
-			if acceptsHTML(r.Header.Get("Accept")) {
-				writeHTMLError(sr, status, msg)
-				return
-			}
-			writeEndpointError(sr, err, debug)
+			a.refusePage(sr, r, route, err, debug)
 			return
 		}
 	}
 	if matched && len(route.Permissions) > 0 {
 		if err := EnforcePermissions(sr, r, route.Component, route.Permissions); err != nil {
-			status, msg := errorStatusAndMessage(err, debug)
-			if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
-				http.Redirect(sr, r, a.routeURL(route.Auth.Redirect), http.StatusFound)
-				return
-			}
-			if acceptsHTML(r.Header.Get("Accept")) {
-				writeHTMLError(sr, status, msg)
-				return
-			}
-			writeEndpointError(sr, err, debug)
+			a.refusePage(sr, r, route, err, debug)
 			return
 		}
 	}
@@ -743,9 +726,9 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 	if a.NonceFunc != nil {
 		nonce = a.NonceFunc(r)
 	}
-	session.hideSource = debug && !localvisitor.IsDeveloper(r)
+	session.hideSource = !debug
 	renderStart := time.Now()
-	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot && !IsProduction(), debug, nonce)
+	status, redirURL, doc := a.Routes.RenderPage(route, pathParams, session, a.SPA, a.Hot && !IsProduction(), a.debugOutput(), nonce)
 	if redirURL != "" {
 		if !SafeRedirectTarget(redirURL, r.Host, a.AllowedRedirectHosts) {
 			log.Printf("lyn: refused redirect from %s to %q (add the host to App.AllowedRedirectHosts)", logText(r.URL.Path), redirURL)
@@ -762,7 +745,7 @@ func (a *App) dispatch(w http.ResponseWriter, r *http.Request) {
 
 	sr.Header().Set("Content-Type", "text/html; charset=utf-8")
 	sr.Header().Add("Vary", "X-Lyn-Navigate") // middleware may have added Origin
-	if debug {
+	if a.debugOutput() {
 		sr.Header().Set("Cache-Control", "no-store") // the developer's page and other visitors' differ (hideSource)
 	}
 	markPersonal(sr.Header(), r, matched && (route.Auth != nil || len(route.Permissions) > 0))
@@ -827,10 +810,31 @@ func allowHeader(endpointMethods []string, page bool) string {
 func writeGenericServerError(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if acceptsHTML(r.Header.Get("Accept")) {
-		writeHTMLError(w, http.StatusInternalServerError, "Internal server error")
+		writeHTMLError(w, http.StatusInternalServerError, plainServerError())
 		return
 	}
-	writeEndpointError(w, errors.New("internal server error"), false)
+	writeEndpointError(w, NewRpcError("Internal server error", http.StatusInternalServerError), false)
+}
+
+// refusePage answers a page request that a guard, the rate limit, middleware or a permission refused.
+func (a *App) refusePage(w http.ResponseWriter, r *http.Request, route *PageRoute, err error, debug bool) {
+	status, msg := errorStatusAndMessage(err, debug)
+	if status == http.StatusUnauthorized && route.Auth != nil && route.Auth.Redirect != "" {
+		http.Redirect(w, r, a.routeURL(route.Auth.Redirect), http.StatusFound)
+		return
+	}
+	if acceptsHTML(r.Header.Get("Accept")) {
+		var rpcErr *RpcError
+		if !errors.As(err, &rpcErr) {
+			log.Printf("lyn: %s failed: %s", logText(r.URL.Path), logError(err))
+			if !debug {
+				msg = plainServerError()
+			}
+		}
+		writeHTMLError(w, status, msg)
+		return
+	}
+	writeEndpointError(w, err, debug)
 }
 
 func (a *App) endpointOptions() EndpointOptions {
@@ -857,7 +861,7 @@ func errorStatusAndMessage(err error, debug bool) (int, string) {
 		return status, rpcErr.Message
 	}
 	if debug {
-		return http.StatusInternalServerError, err.Error()
+		return http.StatusInternalServerError, mask.Message(err.Error())
 	}
 	return http.StatusInternalServerError, "Internal server error"
 }

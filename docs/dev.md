@@ -128,7 +128,7 @@ How to read it:
 3. The next line says who called it: `Cart__lyn` at `cart.lyng:20`. `Cart__lyn` is the generated render function of your `Cart` component; the line number is yours.
 4. Fix the cause (here: pass `len(prices)`), save, and the page updates.
 
-The panic also shows up in Studio under **Profiler → Errors (4xx/5xx)** as `GET /cart 500` with the message. The terminal does not print panics of local requests, so look in the browser or in Studio.
+The panic also shows up in Studio under **Profiler → Errors (4xx/5xx)** as `GET /cart 500` with the message. The terminal prints it as well (`lyn: panic serving GET /cart: ...` with the stack), as it does every error of a server function or an API endpoint.
 
 ### 2. Fix a compile error shown in the browser
 
@@ -551,8 +551,8 @@ A component's `id` is its package's import path and its name. `renders` has `{co
 - Fix: add `-H 'X-Lyn-Studio: 1'` to your `curl` command. Studio's own page sends it for you.
 
 **Studio does not open from another machine.**
-- Symptom: you open `http://192.168.1.20:8080/_lyn/studio` from a phone or a colleague's laptop and it is refused; error pages show only a generic message.
-- Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL.
+- Symptom: you open `http://192.168.1.20:8080/_lyn/studio` from a phone or a colleague's laptop and it is refused; error pages say only "Something went wrong" and that the details are in the terminal.
+- Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL. The same goes for the text of a server function's or endpoint's error. Everybody gets the message of a `*lyn.RpcError`: you wrote it for them. Passwords in an error's text (`postgres://user:password@host`, `password=...`, the secrets of `.env`) are replaced by dots for you too.
 - Fix: use Studio on the machine that runs `lyn serve`, or bring the port to yours with `ssh -L 8080:127.0.0.1:8080 <machine>`. When the answer names a header (`X-Forwarded-For: ...`), the request came through a proxy or tunnel: open Studio at `localhost`, on the port `lyn serve` shows. See the [access rules](#studio-access-rules).
 
 **A request in the profiler has no SQL queries.**

@@ -1266,7 +1266,8 @@ func (a *Admin) apiInvoke(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		msg := "Internal Server Error"
-		if a.AllowLoopbackDev || (a.App != nil && a.App.Debug) {
+		log.Printf("[lyn] admin action %s failed: %s", strconv.Quote(id), mask.Secrets(err.Error()))
+		if a.inDevelopment() && IsLocalDevRequest(r) {
 			msg = mask.Message(err.Error())
 		}
 		writeAdminJSON(w, http.StatusInternalServerError, map[string]any{
