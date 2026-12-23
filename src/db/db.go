@@ -709,6 +709,40 @@ func (c *Connection) Exec(ctx context.Context, query string, args ...any) (sql.R
 	return res, err
 }
 
+// ExecTyped runs SQL that somebody typed, as Studio's SQL Runner does, on a connection of its own. When it leaves a
+// transaction open, that is rolled back: the pool would give the connection to a request, whose writes would be part of
+// the transaction and never be stored. leftOpen says so, on SQLite. Another database's connection isn't used again: the
+// server rolls back what was open on it, and forgets what the statement set.
+func (c *Connection) ExecTyped(ctx context.Context, query string) (res sql.Result, leftOpen bool, err error) {
+	conn, err := c.Conn(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer conn.Close()
+	onConn, _ := c.withTx(ctx, conn, 0)
+	res, err = c.Exec(onConn, query)
+	if c.Dialect != DialectSQLite {
+		discardConn(conn)
+		return res, false, err
+	}
+	if c.file != nil && c.file.moved(conn) {
+		if err == nil {
+			err = ErrDatabaseReplaced
+		}
+		return res, false, err
+	}
+	// SQLite says whether a transaction is open when another one is to begin
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, begin := conn.ExecContext(after, "BEGIN"); begin != nil {
+		leftOpen = strings.Contains(begin.Error(), "within a transaction")
+	}
+	if _, rollback := conn.ExecContext(after, "ROLLBACK"); rollback != nil {
+		discardConn(conn)
+	}
+	return res, leftOpen, err
+}
+
 // noteQuery tells the profiler of the request ctx belongs to (if any) about a statement: see lyn.NoteQuery.
 func (c *Connection) noteQuery(ctx context.Context, query string, args []any, dur time.Duration, err error, rows int) {
 	if !lyn.NotingQueries(ctx) {

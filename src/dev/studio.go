@@ -1249,13 +1249,17 @@ func (s *Studio) apiDbQuery(r *http.Request) (any, error) {
 		}
 		start := time.Now()
 		var res sql.Result
+		var leftOpen bool
 		err := limited(ctx, sqlWriteLimit, func(ctx context.Context) (err error) {
-			res, err = conn.Exec(ctx, sqlText)
+			res, leftOpen, err = conn.ExecTyped(ctx, sqlText)
 			return err
 		})
 		ms := float64(time.Since(start).Microseconds()) / 1000
 		if err != nil {
 			return nil, err
+		}
+		if leftOpen {
+			return nil, errStatus(http.StatusUnprocessableEntity, "Nothing was kept: this began a transaction and didn't end it, so it was rolled back")
 		}
 		var affected any
 		if n, err := res.RowsAffected(); err == nil {
