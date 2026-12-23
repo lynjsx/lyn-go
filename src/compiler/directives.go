@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"maps"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,6 +59,29 @@ func looksLikeDirective(text string) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
+// reNearlyDirective finds a guard with another sign, or none, where the colon belongs: //lyn.auth, //lyn auth. A
+// directive has no space after its //, so what a comment says ("// lyn auth is explained in ...") is left alone.
+var reNearlyDirective = regexp.MustCompile(`(?i)^//@?lyn[ \t]*[-.: \t_=/][ \t]*(route|auth|permission|ratelimit|middleware|admin|service)\b`)
+
+// strayDirective reports whether a comment that belongs to no function is a directive all the same. With a space after
+// the slashes, or in /* */, it has to read like one to the end: "// lyn:auth is explained in the guide" is text.
+func strayDirective(c *ast.Comment) bool {
+	if looksLikeDirective(c.Text) || reNearlyDirective.MatchString(c.Text) {
+		return true
+	}
+	text := strings.TrimSpace(strings.TrimSuffix(strings.TrimLeft(c.Text, "/*"), "*/"))
+	if !strings.HasPrefix(text, "lyn:") {
+		return false
+	}
+	d := ParseDirectives(&ast.CommentGroup{List: []*ast.Comment{{Text: "//" + text}}})
+	return len(d.Problems) == 0 && !d.empty()
+}
+
+// empty reports whether d says nothing about its function.
+func (d *Directives) empty() bool {
+	return d.guardsRequests() == "" && len(d.Permissions) == 0 && d.Route == "" && d.Admin == nil && d.Service == "" && len(d.Optional) == 0
+}
+
 // ParseDirectives extracts `//lyn:route`, `//lyn:service`, `//lyn:auth`, `//lyn:permission`,
 // `//lyn:admin`, `//lyn:ratelimit`, `//lyn:middleware` and `//lyn:optional` directives from a Go
 // function's ast.CommentGroup.
@@ -64,6 +90,7 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 	if doc == nil {
 		return d
 	}
+	seen := map[string]bool{}
 	for _, c := range doc.List {
 		raw := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
 		if strings.HasPrefix(c.Text, "/*") {
@@ -71,6 +98,10 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 		}
 		if looksLikeDirective(c.Text) && !strings.HasPrefix(raw, "lyn:") {
 			d.problem("directives are written in lower case: %q must start with //lyn:", c.Text)
+			continue
+		}
+		if !strings.HasPrefix(raw, "lyn:") && reNearlyDirective.MatchString(c.Text) {
+			d.problem("a directive starts with //lyn: and its name, not as in %q", c.Text)
 			continue
 		}
 		if strings.HasPrefix(c.Text, "/*") && strings.HasPrefix(raw, "lyn:") && strings.Contains(raw, "\n") {
@@ -90,6 +121,13 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 		}
 		cmd := strings.ToLower(fields[0])
 		args := fields[1:]
+		switch cmd {
+		case "route", "service", "auth", "admin", "ratelimit": // the later one would replace the first, or be mixed with it
+			if seen[cmd] {
+				d.problem("//lyn:%s stands here twice: one of them would be ignored", cmd)
+			}
+			seen[cmd] = true
+		}
 
 		switch cmd {
 		case "route":
@@ -123,8 +161,10 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 				d.problem("//lyn:route: path %q must start with / (write //lyn:route METHOD /path)", d.Route)
 			}
 		case "service":
-			if len(args) >= 1 {
+			if len(args) == 1 {
 				d.Service = args[0]
+			} else {
+				d.problem("//lyn:service needs one name, such as //lyn:service billing")
 			}
 		case "auth":
 			meta := &lyn.AuthMeta{Required: true}
@@ -153,7 +193,7 @@ func ParseDirectives(doc *ast.CommentGroup) Directives {
 				d.Admin = &lyn.AdminMeta{}
 			}
 			for _, u := range applyAdminArgs(d.Admin, args) {
-				d.problem("//lyn:admin: unknown option %q", u)
+				d.problem("//lyn:admin: can't read %q (write key=value without spaces around the =, and one group)", u)
 			}
 		case "ratelimit":
 			rl := &lyn.RateLimitMeta{Max: 60, DecaySeconds: 60}
@@ -265,6 +305,8 @@ func applyAdminArgs(m *lyn.AdminMeta, args []string) []string {
 					m.Type = low
 				} else if m.Group == "" {
 					m.Group = tok
+				} else {
+					unknown = append(unknown, tok)
 				}
 			}
 			continue
@@ -274,7 +316,9 @@ func applyAdminArgs(m *lyn.AdminMeta, args []string) []string {
 		case "group":
 			m.Group = v
 		case "type":
-			m.Type = strings.ToLower(strings.TrimSpace(v))
+			if m.Type = strings.ToLower(strings.TrimSpace(v)); !lyn.ValidAdminType(m.Type) {
+				unknown = append(unknown, tok)
+			}
 		case "title":
 			m.Title = v
 		case "description", "desc":
@@ -284,10 +328,14 @@ func applyAdminArgs(m *lyn.AdminMeta, args []string) []string {
 		case "order":
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 				m.Order = n
+			} else {
+				unknown = append(unknown, tok)
 			}
 		case "grouporder", "group_order":
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 				m.GroupOrder = &n
+			} else {
+				unknown = append(unknown, tok)
 			}
 		case "ability", "permission":
 			m.Ability = v
@@ -311,7 +359,9 @@ func applyAdminArgs(m *lyn.AdminMeta, args []string) []string {
 		case "hidden":
 			m.Hidden = parseBoolDirective(v)
 		case "fields":
-			parseAdminFieldsJSON(m, v)
+			if !parseAdminFieldsJSON(m, v) {
+				unknown = append(unknown, tok)
+			}
 		default:
 			unknown = append(unknown, k)
 		}
@@ -319,10 +369,11 @@ func applyAdminArgs(m *lyn.AdminMeta, args []string) []string {
 	return unknown
 }
 
-func parseAdminFieldsJSON(m *lyn.AdminMeta, raw string) {
+// parseAdminFieldsJSON returns false when raw isn't an object of objects.
+func parseAdminFieldsJSON(m *lyn.AdminMeta, raw string) bool {
 	var parsed map[string]map[string]any
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return
+		return false
 	}
 	if m.Fields == nil {
 		m.Fields = make(map[string]lyn.AdminField, len(parsed))
@@ -388,6 +439,7 @@ func parseAdminFieldsJSON(m *lyn.AdminMeta, raw string) {
 		}
 		m.Fields[name] = f
 	}
+	return true
 }
 
 func parseBoolDirective(v string) bool {
@@ -460,4 +512,55 @@ func parseDecay(s string) (int, bool) {
 		return n, true
 	}
 	return 0, false
+}
+
+// checkGuardAttributes reports markup whose permission attribute would guard nothing: one without a value, and one with a
+// typing mistake on an HTML element, which would be an attribute of the page that everybody sees.
+func (u *SourceUnit) checkGuardAttributes() {
+	seen := map[*JsxElementNode]bool{}
+	var check func(el *JsxElementNode)
+	check = func(el *JsxElementNode) {
+		if el == nil || seen[el] {
+			return
+		}
+		seen[el] = true
+		for _, a := range el.Attrs {
+			switch {
+			case a.Name == "permission" && a.Kind == JsxAttrBool:
+				u.Errors = append(u.Errors, NewError(u.File, u.Original, a.Offset, "permission needs a key, such as permission=\"orders.edit\": without one everybody sees this element"))
+			case a.Name != "permission" && !el.IsComponent && nearly(strings.ToLower(a.Name), "permission", 2):
+				u.Errors = append(u.Errors, NewError(u.File, u.Original, a.Offset, fmt.Sprintf("<%s %s=...> guards nothing: the attribute is called permission", el.Tag, a.Name)))
+			}
+		}
+		for _, ch := range el.Children {
+			check(ch.Element)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(u.Extracted.Trees)) {
+		check(u.Extracted.Trees[id])
+	}
+}
+
+// nearly reports whether at most limit letters have to be added, taken out or changed to make b of a.
+func nearly(a, b string, limit int) bool {
+	if len(a)-len(b) > limit || len(b)-len(a) > limit {
+		return false
+	}
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := range len(a) {
+		diagonal := row[0]
+		row[0] = i + 1
+		for j := range len(b) {
+			cost := diagonal
+			if a[i] != b[j] {
+				cost++
+			}
+			diagonal = row[j+1]
+			row[j+1] = min(cost, row[j]+1, row[j+1]+1)
+		}
+	}
+	return row[len(b)] <= limit
 }

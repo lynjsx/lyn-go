@@ -479,7 +479,7 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 				continue
 			}
 			if !isJSONSafeType(p.Type) {
-				res.Errors = append(res.Errors, NewError(fn.File, "", fn.Offset,
+				res.Errors = append(res.Errors, NewError(fn.File, fn.Unit.Original, fn.Offset,
 					fmt.Sprintf("server function %s() parameter %q has non-JSON type %q", fn.Name, p.Name, p.Type)))
 			}
 		}

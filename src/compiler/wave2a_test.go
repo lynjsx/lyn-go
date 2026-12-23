@@ -40,9 +40,6 @@ func ChargeCard(ctx context.Context, amount int) (string, error) {
 	return "ok", nil
 }
 
-//lyn:service
-func IgnoredEmptyService() {}
-
 func Dashboard() lyn.Node {
 	return <button onClick={() => ChargeCard(100)}>Pay</button>
 }

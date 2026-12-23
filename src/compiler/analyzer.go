@@ -407,12 +407,13 @@ func parseUnitKeeping(file, pkgImport, src string, keep map[string]bool) (*Sourc
 			continue
 		}
 		for _, c := range group.List {
-			if looksLikeDirective(c.Text) {
+			if strayDirective(c) {
 				u.Errors = append(u.Errors, NewError(file, src, ext.MapOffset(fset.Position(c.Pos()).Offset),
 					fmt.Sprintf("%q has no effect here: a directive must stand directly above the function it is for, with no blank line between", c.Text)))
 			}
 		}
 	}
+	u.checkGuardAttributes()
 
 	return u, nil
 }
