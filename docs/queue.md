@@ -864,6 +864,16 @@ Cause: the process was killed while a handler was running.
 Fix: cancel the worker's context on SIGTERM and wait for `Worker.Start` to return (quick start), check
 `ctx.Err()` in long loops, and keep handlers idempotent so a rerun is harmless.
 
+**The page only gets "The job failed".**
+Cause: the JSON of a `queue.ProgressInfo` never holds the text of an ordinary error, in development either: it can name
+hosts, files or SQL. The terminal, Lyn Studio, `info.Error` in Go and the failed jobs have the full text.
+Fix: for something the visitor should read, return `lyn.NewRpcError("The file has no rows", 422)` from the handler.
+
+**A job fails with "it has no data".**
+Cause: the stored job has no payload or `null`, for example because a row was changed by hand. Such a job isn't run, as
+its handler would get empty values.
+Fix: dispatch it again.
+
 ## FAQ
 
 **How many times does a job run?** Up to `MaxTries` times, 3 by default. `WithMaxTries(1)` means "never
@@ -928,8 +938,10 @@ type ProgressInfo struct {
     Progress  int       `json:"progress"` // 0..100
     Message   string    `json:"message,omitempty"`
     Result    any       `json:"result,omitempty"`
-    Error     string    `json:"error,omitempty"`
+    Error     string    `json:"error,omitempty"` // in JSON: PublicError, never the real text
     UpdatedAt time.Time `json:"updatedAt"`
+
+    PublicError string // "The job failed", or the message of a lyn.NewRpcError
 }
 
 type QueueStats struct {

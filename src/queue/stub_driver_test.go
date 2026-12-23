@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"sort"
 	"strconv"
@@ -51,6 +52,10 @@ type queueStubDB struct {
 	queryErrAfterN int
 	queryErrLater  error
 	stmts          []string
+
+	made   map[string]bool // the tables that were created
+	saved  map[string]bool // those of before the transaction
+	strict bool            // a query of a table that wasn't created fails
 }
 
 var (
@@ -64,7 +69,7 @@ func openQueueStubConn(t *testing.T, name string) (*db.Connection, *queueStubDB)
 	qStubOnce.Do(func() {
 		sql.Register("queuestub", &qStubDriver{})
 	})
-	st := &queueStubDB{missingCols: map[string]bool{}}
+	st := &queueStubDB{missingCols: map[string]bool{}, made: map[string]bool{}}
 	qStubMapMu.Lock()
 	qStubMap[name] = st
 	qStubMapMu.Unlock()
@@ -102,12 +107,24 @@ type qStubConn struct{ st *queueStubDB }
 
 func (c *qStubConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
 func (c *qStubConn) Close() error                        { return nil }
-func (c *qStubConn) Begin() (driver.Tx, error)           { return qStubTx{}, nil }
+func (c *qStubConn) Begin() (driver.Tx, error) {
+	c.st.mu.Lock()
+	defer c.st.mu.Unlock()
+	c.st.saved = maps.Clone(c.st.made)
+	return qStubTx{c.st}, nil
+}
 
-type qStubTx struct{}
+type qStubTx struct{ st *queueStubDB }
 
-func (qStubTx) Commit() error   { return nil }
-func (qStubTx) Rollback() error { return nil }
+func (qStubTx) Commit() error { return nil }
+
+// Rollback takes back the tables made since Begin.
+func (tx qStubTx) Rollback() error {
+	tx.st.mu.Lock()
+	defer tx.st.mu.Unlock()
+	tx.st.made = tx.st.saved
+	return nil
+}
 
 type qStubResult struct {
 	n   int64
@@ -284,14 +301,26 @@ func (c *qStubConn) ExecContext(_ context.Context, query string, args []driver.N
 	defer st.mu.Unlock()
 	q, _ := normalizeSQL(query)
 	st.stmts = append(st.stmts, query)
+	switch {
+	case strings.HasPrefix(q, "BEGIN"):
+		st.saved = maps.Clone(st.made)
+	case q == "ROLLBACK":
+		st.made = st.saved
+	}
 	if strings.HasPrefix(q, "PRAGMA") || strings.Contains(q, "CREATE TABLE") {
 		if st.createErrFor != "" && strings.Contains(q, `"`+st.createErrFor+`" (`) {
 			return nil, errors.New("create table failed")
+		}
+		if m := reTable.FindStringSubmatch(strings.ReplaceAll(q, "TABLE IF NOT EXISTS", "TABLE")); m != nil {
+			st.made[m[1]] = true
 		}
 		return driver.RowsAffected(0), nil
 	}
 	if st.execErr != nil {
 		return nil, st.execErr
+	}
+	if err := st.absent(q); err != nil {
+		return nil, err
 	}
 	switch {
 	case strings.Contains(q, "CREATE UNIQUE INDEX"):
@@ -451,6 +480,26 @@ func (c *qStubConn) QueryContext(_ context.Context, query string, args []driver.
 		}
 		st.queryErrAfterN--
 	}
+	if strings.HasPrefix(q, "SELECT 1 AS n FROM ") { // is the unique index there?
+		rows := []map[string]any{{"n": int64(1)}}
+		if !st.uniqueIdx {
+			rows = nil
+		}
+		return &qStubRows{cols: []string{"n"}, rows: rows}, nil
+	}
+	if strings.Contains(q, "sqlite_master") || strings.Contains(q, "pg_tables") || strings.Contains(q, "INFORMATION_SCHEMA.TABLES") || strings.HasPrefix(q, "SHOW ") {
+		var rows []map[string]any
+		for name := range st.made {
+			rows = append(rows, map[string]any{"name": name})
+		}
+		return &qStubRows{cols: []string{"name"}, rows: rows}, nil
+	}
+	if strings.Contains(q, "INFORMATION_SCHEMA.TABLE_CONSTRAINTS") || strings.Contains(q, "information_schema.table_constraints") || strings.Contains(q, "pg_constraint") || strings.Contains(q, "SELECT column_name AS name FROM information_schema.statistics") {
+		return &qStubRows{cols: []string{"name"}}, nil // (the primary keys, which nobody asks for here)
+	}
+	if strings.Contains(strings.ToLower(q), "information_schema.columns where") {
+		q = `PRAGMA table_info("` + fmt.Sprint(args[0].Value) + `")`
+	}
 	if m := rePragma.FindStringSubmatch(q); m != nil {
 		if st.pragmaErr != nil {
 			return nil, st.pragmaErr
@@ -478,6 +527,9 @@ func (c *qStubConn) QueryContext(_ context.Context, query string, args []driver.
 			return nil, st.infoErr
 		}
 		return &qStubRows{cols: []string{"n"}, rows: []map[string]any{{"n": st.mysqlIdxCount}}}, nil
+	}
+	if err := st.absent(q); err != nil {
+		return nil, err
 	}
 	table := reTable.FindStringSubmatch(q)[1]
 	pred, _, err := compileWhere(whereOf(q), args, 0)
@@ -513,6 +565,14 @@ func (c *qStubConn) QueryContext(_ context.Context, query string, args []driver.
 		matched = matched[:limit]
 	}
 	return &qStubRows{cols: cols, rows: matched}, nil
+}
+
+// absent is the error of a statement about a table that isn't there.
+func (st *queueStubDB) absent(q string) error {
+	if m := reTable.FindStringSubmatch(q); st.strict && m != nil && !st.made[m[1]] {
+		return fmt.Errorf("no such table: %s", m[1])
+	}
+	return nil
 }
 
 type qStubRows struct {

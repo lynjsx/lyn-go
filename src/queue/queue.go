@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	mrand "math/rand/v2"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -60,6 +62,8 @@ type ProgressInfo struct {
 	Result    any       `json:"result,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// PublicError is what a visitor may read of Error: "The job failed", or the message of a lyn.NewRpcError.
+	PublicError string `json:"publicError,omitempty"`
 
 	// The job's name and queue, for tools such as Lyn Studio: not part of the JSON a browser may be sent.
 	// Empty when progress was reported from outside a job, or read from a ProgressStore.
@@ -67,16 +71,29 @@ type ProgressInfo struct {
 	Queue string `json:"-"`
 }
 
-// publicJobError replaces ProgressInfo.Error in production JSON.
+// publicJobError is what a browser gets of a job's error.
 const publicJobError = "The job failed"
 
-// MarshalJSON writes the progress as the browser gets it. In production Error becomes a general message:
-// the real one can name hosts, files or SQL. Go code and Failed jobs still have the full text.
+// publicError is what a visitor may read of err: the message of an error made for visitors (lyn.NewRpcError), else that the
+// job failed.
+func publicError(err error) string {
+	var forVisitors *lyn.RpcError
+	if errors.As(err, &forVisitors) && forVisitors.Message != "" {
+		return forVisitors.Message
+	}
+	return publicJobError
+}
+
+// MarshalJSON writes the progress as the browser gets it: Error becomes PublicError, in development too, where a visitor
+// can come through a tunnel. The real one can name hosts, files or SQL. Go code, Studio and the failed jobs have it.
 func (p ProgressInfo) MarshalJSON() ([]byte, error) {
 	type plain ProgressInfo
-	if p.Error != "" && lyn.IsProduction() {
-		p.Error = publicJobError
+	if p.Error != "" {
+		if p.Error = p.PublicError; p.Error == "" {
+			p.Error = publicJobError
+		}
 	}
+	p.PublicError = ""
 	return json.Marshal(plain(p))
 }
 
@@ -237,8 +254,13 @@ func RegisterOn[T any](m *Manager, name string, fn func(ctx context.Context, job
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	nothing := rt == nil || slices.Contains([]reflect.Kind{reflect.Map, reflect.Slice, reflect.Interface}, rt.Kind())
 	m.handlers[name] = func(ctx context.Context, raw json.RawMessage) error {
 		var job T
+		// (a job that lost its data must not run with the zero values)
+		if text := bytes.TrimSpace(raw); !nothing && (len(text) == 0 || string(text) == "null") {
+			return fmt.Errorf("decode job %s: it has no data", name)
+		}
 		if err := json.Unmarshal(raw, &job); err != nil {
 			return fmt.Errorf("decode job %s: %w", name, err)
 		}
@@ -305,9 +327,9 @@ func (m *Manager) Dispatch(ctx context.Context, job any, opts ...DispatchOption)
 	if _, isSync := drv.(*SyncDriver); isSync {
 		err := m.ExecuteEnvelope(ctx, env)
 		if err == nil {
-			m.finalizeProgress(env.ID, "completed", "")
+			m.finalizeProgress(env.ID, "completed", nil)
 		} else {
-			m.finalizeProgress(env.ID, "failed", err.Error())
+			m.finalizeProgress(env.ID, "failed", err)
 		}
 		return env.ID, err
 	}
@@ -485,9 +507,9 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	}
 
 	if runErr == nil {
-		m.finalizeProgress(env.ID, "completed", "")
+		m.finalizeProgress(env.ID, "completed", nil)
 		if reserving {
-			if err := rd.Ack(ctx, *env); err != nil {
+			if err := keepTrying(ctx, func() error { return rd.Ack(ctx, *env) }); err != nil {
 				err = fmt.Errorf("queue: ack job %s: %w", env.ID, err)
 				m.reportError(err)
 				return true, err
@@ -500,11 +522,11 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 		env.AvailableAt = time.Now().Add(m.backoff(env.Attempts))
 		var perr error
 		if reserving {
-			perr = rd.Release(ctx, *env)
+			perr = keepTrying(ctx, func() error { return rd.Release(ctx, *env) })
 		} else {
 			perr = drv.Push(ctx, *env)
 		}
-		m.finalizeProgress(env.ID, "pending", runErr.Error())
+		m.finalizeProgress(env.ID, "pending", runErr)
 		if perr != nil {
 			perr = fmt.Errorf("queue: re-enqueue job %s: %w", env.ID, perr)
 			m.reportError(perr)
@@ -514,8 +536,8 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	}
 
 	failEnv := m.inlineOverflow(ctx, *env)
-	ferr := drv.Fail(ctx, failEnv, runErr)
-	m.finalizeProgress(env.ID, "failed", runErr.Error())
+	ferr := keepTrying(ctx, func() error { return drv.Fail(ctx, failEnv, runErr) })
+	m.finalizeProgress(env.ID, "failed", runErr)
 	if ferr != nil {
 		ferr = fmt.Errorf("queue: dead-letter job %s: %w", env.ID, ferr)
 		m.reportError(ferr)
@@ -629,7 +651,7 @@ func (m *Manager) reportProgress(env Envelope, jobID string, percent int, messag
 	info.Status = "running"
 	info.Progress = percent
 	info.Message = message
-	info.Error = ""
+	info.Error, info.PublicError = "", ""
 	if env.ID == jobID && env.Name != "" {
 		info.Name, info.Queue = env.Name, env.Queue
 	}
@@ -693,7 +715,7 @@ func (m *Manager) pruneProgressLocked(now time.Time, keep string) {
 	}
 }
 
-func (m *Manager) finalizeProgress(jobID, status, errText string) {
+func (m *Manager) finalizeProgress(jobID, status string, jobErr error) {
 	if jobID == "" {
 		return
 	}
@@ -706,9 +728,9 @@ func (m *Manager) finalizeProgress(jobID, status, errText string) {
 	info.Status = status
 	if status == "completed" {
 		info.Progress = 100
-		info.Error = ""
-	} else {
-		info.Error = errText
+		info.Error, info.PublicError = "", ""
+	} else if jobErr != nil {
+		info.Error, info.PublicError = jobErr.Error(), publicError(jobErr)
 	}
 	info.UpdatedAt = time.Now().UTC()
 	m.progress[jobID] = info
@@ -948,28 +970,34 @@ func (w *Worker) run(ctx context.Context) {
 		interval = 100 * time.Millisecond
 	}
 
+	ctx = context.WithValue(ctx, workerCtxKey{}, true)
 	var wg sync.WaitGroup
 	for i := 0; i < conc; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for {
-				if ctx.Err() != nil {
-					return
-				}
-				didWork := false
+			away := time.Duration(0) // how long to wait after an error of the queue itself: longer each time
+			for ctx.Err() == nil {
+				didWork, failed := false, false
 				for _, q := range queues {
-					if mgr.workOnce(ctx, q) {
-						didWork = true
+					didWork, failed = mgr.workOnce(ctx, q)
+					if didWork || failed {
 						break
 					}
 				}
-				if !didWork {
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(interval):
-					}
+				wait := interval
+				if failed {
+					away = min(max(2*away, interval), maxAway)
+					wait = max(away, interval)
+				} else {
+					away = 0
+				}
+				if didWork {
+					continue
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(wait):
 				}
 			}
 		}()
@@ -977,20 +1005,48 @@ func (w *Worker) run(ctx context.Context) {
 	wg.Wait()
 }
 
+// maxAway is the longest pause between two questions to a queue that doesn't answer.
+const maxAway = 5 * time.Second
+
+type workerCtxKey struct{}
+
+// storeAway is how long a worker waits for a database that is away when it notes how a job ended. A job whose end isn't
+// noted runs again.
+const storeAway = 30 * time.Second
+
+// keepTrying runs store until it succeeds: in a worker for as long as storeAway, elsewhere (a request waits) once.
+func keepTrying(ctx context.Context, store func() error) error {
+	err := store()
+	if ctx.Value(workerCtxKey{}) == nil {
+		return err
+	}
+	end := time.Now().Add(storeAway)
+	for wait := 50 * time.Millisecond; err != nil && !errors.Is(err, ErrReservationLost) && time.Now().Add(wait).Before(end); wait = min(2*wait, 2*time.Second) {
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		err = store()
+	}
+	return err
+}
+
 // workOnce processes one job for a Worker, reporting driver errors and recovering panics (e.g. from a
 // driver or an OnExecute hook) so one bad job cannot take down the worker goroutine or the process.
-func (m *Manager) workOnce(ctx context.Context, q string) (didWork bool) {
+// failed is true when the queue itself couldn't be read.
+func (m *Manager) workOnce(ctx context.Context, q string) (didWork, failed bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			m.reportError(fmt.Errorf("queue: worker panic on queue %q: %v\n%s", q, r, debug.Stack()))
-			didWork = false
+			didWork, failed = false, true
 		}
 	}()
 	ok, err := m.ProcessNext(ctx, q)
-	if err != nil && !ok && ctx.Err() == nil {
+	if failed = err != nil && !ok; failed && ctx.Err() == nil {
 		m.reportError(fmt.Errorf("queue: pop from %q: %w", q, err))
 	}
-	return ok
+	return ok, failed
 }
 
 // -----------------------------------------------------------------------------

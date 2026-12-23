@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,11 +53,78 @@ func (d *DatabaseDriver) ReservationTimeout() time.Duration {
 	return defaultVisTimeout
 }
 
+// queueUpgrades are the columns added after v0.8.0: tables created by older versions lack them.
+var queueUpgrades = []struct{ table, col, kind string }{
+	{jobsTable, "reserved_at", "int"},
+	{jobsTable, "reserved_by", "string"},
+	{failedJobsTable, "priority", "int"},
+	{failedJobsTable, "unique_key", "string"},
+	{failedJobsTable, "attempts", "int"},
+	{failedJobsTable, "max_tries", "int"},
+}
+
+// complete reports whether both tables are there with every column and the unique index.
+func (d *DatabaseDriver) complete(ctx context.Context) bool {
+	tables, err := d.Conn.Tables(ctx)
+	if err != nil || !slices.Contains(tables, jobsTable) || !slices.Contains(tables, failedJobsTable) {
+		return false
+	}
+	columns := map[string][]string{}
+	for _, table := range []string{jobsTable, failedJobsTable} {
+		infos, err := d.Conn.Columns(ctx, table)
+		if err != nil {
+			return false
+		}
+		for _, info := range infos {
+			columns[table] = append(columns[table], strings.ToLower(info.Name))
+		}
+	}
+	for _, u := range queueUpgrades {
+		if !slices.Contains(columns[u.table], u.col) {
+			return false
+		}
+	}
+	var find string
+	switch d.Conn.Dialect {
+	case db.DialectSQLite:
+		find = "SELECT 1 AS n FROM sqlite_master WHERE type = 'index' AND name = '" + uniqueIndexName + "'"
+	case db.DialectPostgres:
+		find = "SELECT 1 AS n FROM pg_indexes WHERE schemaname = current_schema() AND indexname = '" + uniqueIndexName + "'"
+	case db.DialectMySQL:
+		find = "SELECT 1 AS n FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name = '" + uniqueIndexName + "'"
+	default:
+		find = "SELECT 1 AS n FROM sys.indexes WHERE name = N'" + uniqueIndexName + "'"
+	}
+	rows, err := d.Conn.QueryRows(ctx, find)
+	return err == nil && len(rows) > 0
+}
+
+// again makes the tables anew when err came from their absence (the database's file was replaced while the server runs) and
+// reports whether it did.
+func (d *DatabaseDriver) again(ctx context.Context, err error) bool {
+	if err == nil || d.Conn.InTransaction(ctx) {
+		return false
+	}
+	if tables, lerr := d.Conn.Tables(ctx); lerr != nil || slices.Contains(tables, jobsTable) && slices.Contains(tables, failedJobsTable) {
+		return false
+	}
+	d.mu.Lock()
+	d.ready = false
+	d.mu.Unlock()
+	return d.ensureTables(ctx) == nil
+}
+
 // ensureTables creates the tables and upgrades older schemas (idempotent; retried until it succeeds).
 func (d *DatabaseDriver) ensureTables(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.ready {
+		return nil
+	}
+	// Tables that are complete are left alone: making what is there already is refused to a database user without that
+	// right, and PostgreSQL's CREATE INDEX IF NOT EXISTS waits for every transaction that is writing jobs.
+	if d.complete(ctx) {
+		d.ready = !d.Conn.InTransaction(ctx)
 		return nil
 	}
 	if err := d.Conn.CreateTable(ctx, jobsTable, func(t *db.TableBlueprint) {
@@ -91,16 +159,7 @@ func (d *DatabaseDriver) ensureTables(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("queue: create %s: %w", failedJobsTable, err)
 	}
-	// Columns added after v0.8.0 (tables created by older versions lack them).
-	upgrades := []struct{ table, col, kind string }{
-		{jobsTable, "reserved_at", "int"},
-		{jobsTable, "reserved_by", "string"},
-		{failedJobsTable, "priority", "int"},
-		{failedJobsTable, "unique_key", "string"},
-		{failedJobsTable, "attempts", "int"},
-		{failedJobsTable, "max_tries", "int"},
-	}
-	for _, u := range upgrades {
+	for _, u := range queueUpgrades {
 		if err := d.addColumnIfMissing(ctx, u.table, u.col, u.kind); err != nil {
 			return err
 		}
@@ -262,6 +321,14 @@ func (d *DatabaseDriver) findUnique(ctx context.Context, queueName, key string) 
 // PushUnique enqueues env, or returns the ID of the job already stored (waiting or running) with the same
 // queue and UniqueKey. A unique index makes this safe under concurrent dispatchers.
 func (d *DatabaseDriver) PushUnique(ctx context.Context, env Envelope) (string, error) {
+	id, err := d.pushUnique(ctx, env)
+	if d.again(ctx, err) {
+		id, err = d.pushUnique(ctx, env)
+	}
+	return id, err
+}
+
+func (d *DatabaseDriver) pushUnique(ctx context.Context, env Envelope) (string, error) {
 	if err := d.ensureTables(ctx); err != nil {
 		return "", err
 	}
@@ -300,6 +367,14 @@ func newReservationToken() string {
 // Pop atomically reserves the next due job on queueName (highest priority, then oldest). The row is kept
 // until Ack/Release/Fail; a conditional UPDATE guarantees that only one worker wins each job.
 func (d *DatabaseDriver) Pop(ctx context.Context, queueName string) (*Envelope, error) {
+	env, err := d.pop(ctx, queueName)
+	if d.again(ctx, err) {
+		env, err = d.pop(ctx, queueName)
+	}
+	return env, err
+}
+
+func (d *DatabaseDriver) pop(ctx context.Context, queueName string) (*Envelope, error) {
 	if err := d.ensureTables(ctx); err != nil {
 		return nil, err
 	}
@@ -358,6 +433,9 @@ func (d *DatabaseDriver) Ack(ctx context.Context, env Envelope) error {
 		return err
 	}
 	_, err := d.Conn.Table(jobsTable).WhereEq("id", env.ID).Delete(ctx)
+	if d.again(ctx, err) {
+		return nil // another database: the job isn't in it
+	}
 	return err
 }
 
