@@ -1150,3 +1150,40 @@ func TestStudioCountsErrorsAndHidesWhatItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+// fullStore reads, but can't write any more.
+type fullStore struct {
+	cache.Store
+	full bool
+}
+
+func (f *fullStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if f.full {
+		return errors.New("no space left")
+	}
+	return f.Store.Put(ctx, key, value, ttl)
+}
+
+// "Stopped" is only said of an impersonation that has stopped.
+func TestImpersonationThatCannotBeStopped(t *testing.T) {
+	s := contractStudio(t)
+	store := &fullStore{Store: cache.NewMemoryStore()}
+	s.Auth = auth.NewManager(auth.NewMemoryUserProvider(&auth.User{ID: "7", Email: "ada@example.com"}))
+	s.Auth.Sessions.Backend = store
+	code, _, w := callStudio(t, s, "POST", "impersonation/start", `{"email":"ada@example.com"}`, nil)
+	if code != 200 {
+		t.Fatalf("start = %d", code)
+	}
+	stop := func() (int, map[string]any) {
+		code, m, _ := callStudio(t, s, "POST", "impersonation/stop", "", func(r *http.Request) { r.AddCookie(w.Result().Cookies()[0]) })
+		return code, m
+	}
+	store.full = true
+	if code, m := stop(); code != 503 || !strings.Contains(fmt.Sprint(m["error"]), "couldn't be stopped") {
+		t.Errorf("a store that is full: %d %v", code, m)
+	}
+	store.full = false
+	if code, m := stop(); code != 200 || m["isImpersonating"] != false {
+		t.Errorf("%d %v", code, m)
+	}
+}

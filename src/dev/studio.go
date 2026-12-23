@@ -931,6 +931,11 @@ func (s *Studio) apiImpersonateStop(w http.ResponseWriter, r *http.Request) (any
 		}
 		s.Auth.StopImpersonatingSession(w, r)
 		s.Auth.StopImpersonating() // clear any legacy process-global override too
+		// The sessions' store may refuse the change. (An answer that carries the session in a cookie has it by now.)
+		r = r.WithContext(lyn.WithHTTP(r.Context(), w, r))
+		if s.isImpersonating(r) {
+			return nil, errStatus(http.StatusServiceUnavailable, "The impersonation couldn't be stopped: the session can't be saved right now. The terminal has the details.")
+		}
 		current = userMap(s.Auth.User(r))
 	}
 	return map[string]any{"ok": true, "currentUser": current, "isImpersonating": false, "impersonatorId": nil}, nil
