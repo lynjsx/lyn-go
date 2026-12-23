@@ -104,18 +104,15 @@ func TestOAuthInternalHelpersEdgeCases(t *testing.T) {
 		t.Fatal("expected expired payload rejected")
 	}
 
-	// extractOAuthID edge cases
-	if got := extractOAuthID(map[string]any{"id": float64(42)}); got != "42" {
-		t.Fatalf("expected 42, got %q", got)
-	}
-	if got := extractOAuthID(map[string]any{"id": float64(12.5)}); got != "12.5" {
-		t.Fatalf("expected 12.5, got %q", got)
-	}
-	if got := extractOAuthID(map[string]any{"id": true}); got != "true" {
-		t.Fatalf("expected true, got %q", got)
-	}
-	if got := extractOAuthID(map[string]any{}); got != "" {
-		t.Fatalf("expected empty id, got %q", got)
+	// The id of an OAuth profile
+	for profile, want := range map[string]string{
+		`{"id":42}`: "42", `{"id":12.5}`: "12.5", `{"id":"a b"}`: "a b", `{"sub":"s","id":1}`: "s", `{"sub":null,"id":-7}`: "-7", `{"sub":"","id":1e3}`: "1000",
+		`{"id":9007199254740993}`: "9007199254740993", `{"id":0}`: "0",
+		`{}`: "", `{"id":null}`: "", `{"id":""}`: "", `{"id":"  "}`: "", `{"id":true}`: "", `{"ID":5,"Sub":6}`: "", `{"id":[1]}`: "", `{"id":{}}`: "", `[1]`: "", `{"id":1e999}`: "",
+	} {
+		if got := oauthID([]byte(profile)); got != want {
+			t.Errorf("the id of %s is %q, not %q", profile, got, want)
+		}
 	}
 
 	// oauthHTTPDo nil ctx & invalid URL

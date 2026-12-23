@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -468,7 +469,7 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, w http.ResponseWriter
 		return nil, fmt.Errorf("oauth profile decode: %w", err)
 	}
 
-	id := extractOAuthID(raw)
+	id := oauthID(userBody)
 	if id == "" {
 		return nil, errors.New("oauth: provider profile has no user id")
 	}
@@ -650,21 +651,27 @@ func fetchFallbackEmail(ctx context.Context, client *http.Client, emailsURL stri
 	return ""
 }
 
-func extractOAuthID(raw map[string]any) string {
-	for _, k := range []string{"sub", "id"} {
-		if v, ok := raw[k]; ok && v != nil {
-			switch x := v.(type) {
-			case string:
-				if x != "" {
-					return x
-				}
-			case float64:
-				if x == float64(int64(x)) {
-					return strconv.FormatInt(int64(x), 10)
-				}
-				return strconv.FormatFloat(x, 'f', -1, 64)
-			default:
-				return fmt.Sprint(x)
+// oauthID is the user's id in a provider's profile: the text or number of sub or id, "" when there is none. A
+// number keeps all of its digits (a float64 makes two accounts with ids above 2^53 one).
+func oauthID(profile []byte) string {
+	var ids map[string]any // (a struct would take ID for id)
+	d := json.NewDecoder(bytes.NewReader(profile))
+	d.UseNumber()
+	if d.Decode(&ids) != nil {
+		return ""
+	}
+	for _, id := range []any{ids["sub"], ids["id"]} {
+		switch x := id.(type) {
+		case string:
+			if strings.TrimSpace(x) != "" {
+				return x
+			}
+		case json.Number:
+			if _, err := strconv.ParseUint(strings.TrimPrefix(x.String(), "-"), 10, 64); err == nil {
+				return x.String()
+			}
+			if f, err := x.Float64(); err == nil { // 1e3 is 1000
+				return strconv.FormatFloat(f, 'f', -1, 64)
 			}
 		}
 	}
