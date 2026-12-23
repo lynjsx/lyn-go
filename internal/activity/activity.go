@@ -10,7 +10,7 @@
 //     and a folder copied to a server would go on collecting mail there;
 //   - the process serves Studio or is one of the `lyn` commands, not a test run.
 //
-// Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than 100 ms.
+// Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than half a second.
 package activity
 
 import (

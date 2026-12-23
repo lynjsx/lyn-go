@@ -502,6 +502,12 @@ func TestTheEndOfARunIsntLost(t *testing.T) {
 	if s.Runs()[keys[1]].Last == nil {
 		t.Error("the other task's own run")
 	}
+	// Held for a moment only: the end waits, and gets into the list at once
+	free = hold()
+	time.AfterFunc(200*time.Millisecond, free)
+	*clock = clock.Add(time.Minute)
+	s.RunStarted(keys[0]).Ended(LastRun{Status: "ran", DurationMs: &ms}, keys)
+	check("the list was held for a moment", "ran", "", ms, 0)
 	// Half an end (the disk was full): its process ended without one
 	write0(t, filepath.Join(runs, stamp(clock.Add(time.Minute))+"-"+keys[0]+".run"), `{"at":"17`)
 	if got := s.Runs()[keys[0]].Last; got.Status != "failed" || *got.Error != taskDied {

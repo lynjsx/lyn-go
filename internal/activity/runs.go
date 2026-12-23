@@ -164,16 +164,19 @@ func Once(cacheDir, task string) (release func(), ok bool) {
 	return func() { _ = lock.Close() }, true
 }
 
+// lockWait is how long the end of a run waits for the list: enough on a busy computer.
+const lockWait = 500 * time.Millisecond
+
 // remember adds runs to the list of the last ones; false when that can't be done now.
 func (s *Store) remember(runs map[string]keptRun, tasks []string) bool {
 	var lock *os.File
 	var err error
-	for try := 0; ; try++ {
+	for begun := time.Now(); ; {
 		if lock, err = openLocked(filepath.Join(s.dir, "schedule.lock")); err == nil {
 			break
 		}
-		if try == 20 {
-			return false // the task isn't held up for this
+		if time.Since(begun) >= lockWait {
+			return false // the task isn't held up for longer
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
