@@ -377,3 +377,19 @@ func TestConfinedPath(t *testing.T) {
 		t.Errorf("a name with dots: %s %v", p, err)
 	}
 }
+
+// A column with a default isn't a required field: a new row without a value for it gets the table's own one.
+func TestCrudKeepsTheTablesDefaults(t *testing.T) {
+	dir := crudProject(t, nil)
+	is := func(text string) *string { return &text }
+	res, err := Crud(dir, "Parcel", CrudOptions{Columns: []db.ColumnInfo{{Name: "id", Type: "INTEGER", PrimaryKey: true}, {Name: "title", Type: "TEXT", Required: true},
+		{Name: "state", Type: "TEXT", Default: is("'new'")}, {Name: "size", Type: "INTEGER", Default: is("1")}, {Name: "active", Type: "boolean", Default: is("1")},
+		{Name: "note", Type: "TEXT", Nullable: true, Default: is("'-'")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(res.Page)
+	if page := string(b); !strings.Contains(page, `[]string{"state", "size"} {`) || strings.Contains(page, `"state" validate:"required`) || strings.Count(page, `validate:"required`) != 1 {
+		t.Errorf("the page:\n%s", page)
+	}
+}
