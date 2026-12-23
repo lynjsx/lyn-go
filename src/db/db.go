@@ -95,6 +95,8 @@ type Connection struct {
 	onQuery func(QueryLogEntry)
 	hooks   []queryHook
 	hookSeq uint64
+
+	file *sqliteFile // of a SQLite file opened by Connect or Register
 }
 
 type queryHook struct {
@@ -138,11 +140,14 @@ func newConnection(driver string, sqlDB *sql.DB, n string) *Connection {
 
 // Connect opens a database/sql connection and registers it (name defaults to "default").
 func Connect(driver, dsn string, name ...string) (*Connection, error) {
-	sqlDB, err := sql.Open(driver, dsn)
+	sqlDB, file, err := openPool(driver, dsn)
 	if err != nil {
 		return nil, err
 	}
-	return RegisterDB(driver, sqlDB, name...), nil
+	c := newConnection(driver, sqlDB, resolveConnName(name))
+	c.file = file
+	register(c)
+	return c, nil
 }
 
 // Register stores a lazy database connection factory; Get/Default opens it on first use.
@@ -166,13 +171,16 @@ func IsConnected(name ...string) bool {
 
 // RegisterDB wraps an existing *sql.DB as a named Connection.
 func RegisterDB(driver string, sqlDB *sql.DB, name ...string) *Connection {
-	n := resolveConnName(name)
-	c := newConnection(driver, sqlDB, n)
-	connMu.Lock()
-	delete(lazyConfigs, n)
-	conns[n] = c
-	connMu.Unlock()
+	c := newConnection(driver, sqlDB, resolveConnName(name))
+	register(c)
 	return c
+}
+
+func register(c *Connection) {
+	connMu.Lock()
+	defer connMu.Unlock()
+	delete(lazyConfigs, c.Name)
+	conns[c.Name] = c
 }
 
 // ConnectionInfo names a registered connection.
@@ -225,11 +233,12 @@ func Get(name string) *Connection {
 	if !ok {
 		return nil
 	}
-	sqlDB, err := sql.Open(cfg.driver, cfg.dsn)
+	sqlDB, file, err := openPool(cfg.driver, cfg.dsn)
 	if err != nil {
 		return nil
 	}
 	c = newConnection(cfg.driver, sqlDB, name)
+	c.file = file
 	conns[name] = c
 	delete(lazyConfigs, name)
 	return c
@@ -425,13 +434,6 @@ func (c *Connection) txFor(ctx context.Context) *txState {
 	return nil
 }
 
-func (c *Connection) executor(ctx context.Context) sqlExecutor {
-	if st := c.txFor(ctx); st != nil {
-		return st.exec
-	}
-	return c.DB
-}
-
 // InTransaction reports whether ctx carries an open transaction of this connection.
 func (c *Connection) InTransaction(ctx context.Context) bool {
 	return c.txFor(ctx) != nil
@@ -487,9 +489,12 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 		return c.immediateTx(ctx, fn)
 	}
 
-	tx, err := c.DB.BeginTx(ctx, nil)
+	tx, conn, err := c.begin(ctx)
 	if err != nil {
 		return err
+	}
+	if conn != nil {
+		defer conn.Close()
 	}
 	finished := false
 	defer func() {
@@ -507,8 +512,32 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if conn != nil {
+		if c.file.moved(conn) {
+			return ErrDatabaseReplaced
+		}
+		c.file.noteLog()
+	}
 	runAfterCommit(ctx, st)
 	return nil
+}
+
+// begin starts a transaction. Of a SQLite file, it is on a connection of its own, which the caller closes afterwards.
+func (c *Connection) begin(ctx context.Context) (*sql.Tx, *sql.Conn, error) {
+	if c.file == nil {
+		tx, err := c.DB.BeginTx(ctx, nil)
+		return tx, nil, err
+	}
+	conn, err := c.Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return tx, conn, nil
 }
 
 func (c *Connection) savepoint(ctx context.Context, st *txState, fn func(ctx context.Context) error) error {
@@ -555,14 +584,11 @@ func discardConn(conn *sql.Conn) {
 }
 
 func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Context) error) error {
-	sqlConn, err := c.DB.Conn(ctx)
+	sqlConn, err := c.immediateConn(ctx)
 	if err != nil {
 		return err
 	}
 	defer sqlConn.Close()
-	if _, err := sqlConn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return err
-	}
 	cleanCtx := context.WithoutCancel(ctx)
 	rollback := func() {
 		if _, err := sqlConn.ExecContext(cleanCtx, "ROLLBACK"); err != nil {
@@ -587,14 +613,48 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 		rollback()
 		return err
 	}
+	if c.file != nil {
+		if c.file.moved(sqlConn) {
+			return ErrDatabaseReplaced
+		}
+		c.file.noteLog()
+	}
 	runAfterCommit(ctx, st)
 	return nil
+}
+
+// immediateConn returns a connection on which BEGIN IMMEDIATE has run. When the database's file was replaced while that
+// waited for another program's transaction, it begins again in the new file.
+func (c *Connection) immediateConn(ctx context.Context) (*sql.Conn, error) {
+	for {
+		conn, err := c.Conn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+		if c.file != nil && c.file.moved(conn) && ctx.Err() == nil {
+			_ = conn.Close()
+			continue
+		}
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
 }
 
 // Exec runs a write SQL statement with query logging.
 func (c *Connection) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	start := time.Now()
-	res, err := c.executor(ctx).ExecContext(ctx, query, args...)
+	var res sql.Result
+	err := c.run(ctx, func(on sqlExecutor) (err error) {
+		res, err = on.ExecContext(ctx, query, args...)
+		return err
+	})
+	if c.file != nil {
+		c.file.noteLog()
+	}
 	dur := time.Since(start)
 	c.recordQuery(ctx, query, args, dur, err)
 	affected := -1
@@ -632,16 +692,28 @@ func (c *Connection) noteQuery(ctx context.Context, query string, args []any, du
 // QueryRows runs a SELECT SQL statement and returns rows as []map[string]any.
 func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
 	start := time.Now()
-	rows, err := c.executor(ctx).QueryContext(ctx, query, args...)
-	c.recordQuery(ctx, query, args, time.Since(start), err)
-	if err != nil {
+	var out []map[string]any
+	ran := false
+	err := c.run(ctx, func(on sqlExecutor) error {
+		rows, err := on.QueryContext(ctx, query, args...)
+		c.recordQuery(ctx, query, args, time.Since(start), err)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		ran = true
+		out, err = scanRows(rows)
+		return err
+	})
+	if !ran {
 		c.noteQuery(ctx, query, args, time.Since(start), err, -1)
 		return nil, err
 	}
-	defer rows.Close()
-	var out []map[string]any
-	defer func() { c.noteQuery(ctx, query, args, time.Since(start), nil, len(out)) }()
+	c.noteQuery(ctx, query, args, time.Since(start), nil, len(out))
+	return out, err
+}
 
+func scanRows(rows *sql.Rows) (out []map[string]any, err error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err

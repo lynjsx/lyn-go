@@ -329,7 +329,7 @@ func checkPragma(toks []sqlTok) error {
 func runReadOnlyQuery(ctx context.Context, conn *db.Connection, q string) (out []map[string]any, count int, err error) {
 	// One connection for all of it: when the browser goes away during a slow query, the transaction ends by
 	// itself, and the app would get the connection back with query_only still on.
-	c, err := conn.DB.Conn(ctx)
+	c, err := conn.Conn(ctx)
 	if err != nil {
 		return nil, 0, err
 	}

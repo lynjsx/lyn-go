@@ -6,7 +6,8 @@ root module so `github.com/lynjsx/lyn-go` keeps zero external dependencies; the 
 (`github.com/jackc/pgx/v5`, `github.com/go-sql-driver/mysql`) are required only here, and
 `replace github.com/lynjsx/lyn-go => ..` tests the working tree.
 
-Every test **skips** unless a DSN is set, so `go test ./...` is safe anywhere:
+Those tests **skip** unless a DSN is set, so `go test ./...` is safe anywhere. The tests of SQLite (`modernc.org/sqlite`, in
+temporary folders) always run:
 
 | Variable                | Example                                                   |
 | ----------------------- | --------------------------------------------------------- |
@@ -55,6 +56,7 @@ pg_ctl -D $D/pg stop; kill $(cat $D/my.pid)
 | `TestMigrationLockHeldAndStale` | a live lock blocks (`ErrMigrationLocked`), an expired one is taken over |
 | `TestDialectSchemaAndQueries` | `CreateTable` for every column kind, placeholders, the three `Upsert` forms, `LockForUpdate`, savepoints |
 | `TestSchemaKindsColumnsAndAggregates` | decimal, date, JSON, enum and foreign-key columns, `Columns`, `GroupBy`/`Having` and the aggregates |
+| `TestSQLite...` | a SQLite file that is replaced, deleted or damaged while the app runs; foreign keys on every connection |
 | `TestDatabaseSessions` | sessions in the database: shared by two managers, changed and revoked in both, expired rows pruned |
 | `TestRepoRelationsAndDirtyTracking` | the four relations with `With`, and `Edit`/`Save` writing only the changed columns |
 | `TestConcurrentCreateTableWithIndex` | 8 pools run `CreateTable` with a secondary index at once (first deploy): all succeed |

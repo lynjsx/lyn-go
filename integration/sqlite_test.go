@@ -1,0 +1,258 @@
+package integration
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/lynjsx/lyn-go/src/db"
+)
+
+// openFile opens a SQLite file as an app does.
+func openFile(t *testing.T, path, options string) *db.Connection {
+	t.Helper()
+	conn, err := db.Connect("sqlite", path+options, "sqlite_"+t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.DB.Close() })
+	return conn
+}
+
+// noteFile makes a database with one note in it.
+func noteFile(t *testing.T, path, text string) {
+	t.Helper()
+	conn, err := db.Connect("sqlite", path, "maker_"+t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.DB.Close()
+	run(t, conn, "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT)")
+	run(t, conn, "INSERT INTO notes (text) VALUES (?)", text)
+}
+
+func run(t *testing.T, conn *db.Connection, sql string, args ...any) {
+	t.Helper()
+	if _, err := conn.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func notes(t *testing.T, conn *db.Connection) string {
+	t.Helper()
+	rows, err := conn.QueryRows(context.Background(), "SELECT text FROM notes ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ""
+	for _, r := range rows {
+		all += r["text"].(string) + " "
+	}
+	return all
+}
+
+// A copy put back over the database's file is what the running app reads and writes from then on, without a restart.
+func TestSQLiteFileReplacedWhileRunning(t *testing.T) {
+	for name, options := range map[string]string{"journal": "?_pragma=busy_timeout(5000)", "wal": "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			live, backup := filepath.Join(dir, "app.sqlite"), filepath.Join(dir, "backup.sqlite")
+			noteFile(t, live, "old")
+			noteFile(t, backup, "copy")
+			conn := openFile(t, live, options)
+
+			// Several connections of the pool have the old file, one of them busy
+			var held sync.WaitGroup
+			hold, taken := make(chan struct{}), make(chan struct{}, 3)
+			for range 3 {
+				held.Add(1)
+				go func() {
+					defer held.Done()
+					c, err := conn.Conn(context.Background())
+					if err != nil {
+						t.Error(err)
+						taken <- struct{}{}
+						return
+					}
+					_, _ = c.ExecContext(context.Background(), "SELECT 1")
+					taken <- struct{}{}
+					<-hold
+					_ = c.Close()
+				}()
+			}
+			for range 3 {
+				<-taken
+			}
+			run(t, conn, "INSERT INTO notes (text) VALUES ('more')")
+			if got := notes(t, conn); got != "old more " {
+				t.Fatalf("before: %q", got)
+			}
+			if err := os.Rename(backup, live); err != nil {
+				t.Fatal(err)
+			}
+			if got := notes(t, conn); got != "copy " {
+				t.Errorf("after the copy was put back: %q", got)
+			}
+			close(hold)
+			held.Wait()
+			for i := range 6 {
+				run(t, conn, "INSERT INTO notes (text) VALUES ('new')")
+				if got := notes(t, conn); len(got) != len("copy ")+4*(i+1) {
+					t.Errorf("write %d: %q", i, got)
+				}
+			}
+			err := conn.Transaction(context.Background(), func(ctx context.Context) error {
+				_, err := conn.Exec(ctx, "INSERT INTO notes (text) VALUES ('tx')")
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			// Another program sees it all
+			other, err := db.Connect("sqlite", live, "other_"+t.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.DB.Close()
+			if got := notes(t, other); got != "copy new new new new new new tx " {
+				t.Errorf("in the file: %q", got)
+			}
+			if rows, err := other.QueryRows(context.Background(), "PRAGMA integrity_check"); err != nil || rows[0]["integrity_check"] != "ok" {
+				t.Errorf("%v %v", rows, err)
+			}
+		})
+	}
+}
+
+// A file that is deleted is made anew; nothing is written into the one that is gone.
+func TestSQLiteFileDeletedWhileRunning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.sqlite")
+	noteFile(t, path, "old")
+	conn := openFile(t, path, "")
+	_ = notes(t, conn)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(context.Background(), "INSERT INTO notes (text) VALUES ('lost')"); err == nil {
+		t.Error("written into a file that is gone")
+	}
+	run(t, conn, "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT)")
+	run(t, conn, "INSERT INTO notes (text) VALUES ('kept')")
+	if got := notes(t, conn); got != "kept " {
+		t.Errorf("%q", got)
+	}
+}
+
+// A damaged file answers with its error, and the app goes on as soon as a good copy is there.
+func TestSQLiteFileDamaged(t *testing.T) {
+	dir := t.TempDir()
+	live, backup, broken := filepath.Join(dir, "app.sqlite"), filepath.Join(dir, "backup.sqlite"), filepath.Join(dir, "broken.sqlite")
+	noteFile(t, live, "old")
+	noteFile(t, backup, "copy")
+	if err := os.WriteFile(broken, []byte("this is no database, whatever its name says, and it is long enough to be read as one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn := openFile(t, live, "")
+	_ = notes(t, conn)
+	if err := os.Rename(broken, live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.QueryRows(context.Background(), "SELECT text FROM notes"); err == nil {
+		t.Error("a damaged file was read")
+	}
+	if err := os.Rename(backup, live); err != nil {
+		t.Fatal(err)
+	}
+	if got := notes(t, conn); got != "copy " {
+		t.Errorf("%q", got)
+	}
+}
+
+// A write that waits for another program's transaction while the file is replaced goes to the new file; a transaction
+// that ends in the old one says so.
+func TestSQLiteWriteThatWaitsWhileTheFileIsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	live, backup := filepath.Join(dir, "app.sqlite"), filepath.Join(dir, "backup.sqlite")
+	noteFile(t, live, "old")
+	noteFile(t, backup, "copy")
+	conn := openFile(t, live, "?_pragma=busy_timeout(5000)")
+	_ = notes(t, conn)
+	other, err := db.Connect("sqlite", live, "blocker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.DB.Close()
+	block, err := other.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer block.Close()
+	if _, err := block.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() {
+		_, err := conn.Exec(context.Background(), "INSERT INTO notes (text) VALUES ('waited')")
+		done <- err
+	}()
+	go func() {
+		done <- conn.TransactionWithOptions(context.Background(), db.TxOptions{Immediate: true}, func(ctx context.Context) error {
+			_, err := conn.Exec(ctx, "INSERT INTO notes (text) VALUES ('waited')")
+			return err
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if err := os.Rename(backup, live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := block.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if got := notes(t, conn); got != "copy waited waited " {
+		t.Errorf("%q", got)
+	}
+
+	noteFile(t, backup, "third")
+	for _, immediate := range []bool{false, true} {
+		err = conn.TransactionWithOptions(context.Background(), db.TxOptions{Immediate: immediate}, func(ctx context.Context) error {
+			_, err := conn.Exec(ctx, "UPDATE notes SET text = 'lost'")
+			if err == nil && immediate {
+				noteFile(t, backup, "fourth")
+			}
+			return errors.Join(err, os.Rename(backup, live))
+		})
+		if err == nil {
+			t.Error("a transaction in the file that is gone was reported as done")
+		}
+	}
+	if got := notes(t, conn); got != "fourth " {
+		t.Errorf("%q", got)
+	}
+}
+
+// SQLite checks foreign keys per connection: each of the pool's must have it on, not only the first.
+func TestSQLiteForeignKeysOnEveryConnection(t *testing.T) {
+	conn := openFile(t, filepath.Join(t.TempDir(), "app.sqlite"), "")
+	for range 3 {
+		c, err := conn.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		var on int
+		if err := c.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on); err != nil || on != 1 {
+			t.Errorf("foreign keys %d %v", on, err)
+		}
+	}
+}
