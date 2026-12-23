@@ -184,7 +184,7 @@ func TestBaselinePageRedirectRejectsCrossOrigin(t *testing.T) {
 		}
 	}
 	// Texts like these in a path of this site stay in it
-	for next, want := range map[string]string{"/%09/evil.example": "/%09/evil.example", "/a//evil.example": "/a//evil.example", "/x\t/evil.example": "/x\t/evil.example", "/a/..//evil.example": "/evil.example"} {
+	for next, want := range map[string]string{"/%09/evil.example": "/%09/evil.example", "/a//evil.example": "/a//evil.example", "/x\t/evil.example": "/x%09/evil.example", "/a/..//evil.example": "/evil.example"} {
 		if code, loc := try(next); code != http.StatusFound || strings.ReplaceAll(loc, "//", "/") != strings.ReplaceAll(want, "//", "/") || strings.HasPrefix(loc, "//") {
 			t.Errorf("redirect to %q: got %d %q", next, code, loc)
 		}

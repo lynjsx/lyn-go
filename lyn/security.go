@@ -1,6 +1,7 @@
 package lyn
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -74,10 +75,37 @@ func applySecurityHeaders(h http.Header, overrides map[string]string) {
 	}
 }
 
+// EncodeLocation is address as a Location header can carry it: every byte outside ASCII, and every space and control
+// character, is percent-encoded ("/č" is "/%C4%8D"). A program on the way that reads a header as Latin-1, or keeps only
+// the low byte of a character, would else see another address: U+012F becomes a slash, U+010A a line break.
+func EncodeLocation(address string) string {
+	plain := true
+	for i := 0; i < len(address); i++ {
+		plain = plain && address[i] > ' ' && address[i] < 0x7f
+	}
+	if plain {
+		return address
+	}
+	var b strings.Builder
+	for i := 0; i < len(address); i++ {
+		switch c := address[i]; {
+		case c == '\r' || c == '\n' || c == 0: // (they have no place in an address: see sanitizeHeaders)
+		case c <= ' ' || c >= 0x7f:
+			fmt.Fprintf(&b, "%%%02X", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 // sanitizeHeaders removes CR, LF and NUL from every response header value (net/http only
 // replaces CR/LF), so data copied into Location, Set-Cookie or custom headers can never
-// split or smuggle a header.
+// split or smuggle a header. An address goes out percent-encoded, whoever set it (see EncodeLocation).
 func sanitizeHeaders(h http.Header) {
+	for i, v := range h["Location"] {
+		h["Location"][i] = EncodeLocation(v)
+	}
 	for k, vals := range h {
 		for i, v := range vals {
 			if strings.ContainsAny(v, "\r\n\x00") {

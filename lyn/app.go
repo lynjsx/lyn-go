@@ -420,6 +420,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for i := len(a.middlewares) - 1; i >= 0; i-- {
 		handler = a.middlewares[i](handler)
 	}
+	if len(a.middlewares) > 0 {
+		w = &statusRecorder{ResponseWriter: w, status: http.StatusOK} // an answer of a middleware has clean headers too
+	}
 	handler.ServeHTTP(w, r)
 }
 

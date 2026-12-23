@@ -346,7 +346,7 @@ func (m *OAuthManager) Redirect(w http.ResponseWriter, r *http.Request, provider
 	if r != nil {
 		http.Redirect(w, r, res.URL, http.StatusFound)
 	} else {
-		w.Header().Set("Location", res.URL)
+		w.Header().Set("Location", lyn.EncodeLocation(res.URL))
 		w.WriteHeader(http.StatusFound)
 	}
 	return nil
