@@ -426,3 +426,33 @@ func TestQueryBuilderCompleteAndErrorPaths(t *testing.T) {
 		t.Fatalf("unexpected delete SQLs: %+v", rec)
 	}
 }
+
+// An UPDATE or DELETE has no LIMIT, OFFSET, JOIN or GROUP BY: leaving one out would change more rows than meant.
+func TestUpdateAndDeleteRefuseWhatTheyWouldLeaveOut(t *testing.T) {
+	pg, mock := newMockConn(t, "lynmock_postgres", "only_wheres")
+	ctx := context.Background()
+	q := pg.Table("notes").WhereEq("done", 1)
+	for part, query := range map[string]*db.Query{
+		"Limit": q.Limit(1), "Limit(0)": q.Limit(0), "Offset": q.Offset(1), "Offset(0)": q.Offset(0),
+		"Join": q.Join("users", "users.id", "notes.user_id"), "LeftJoin": q.LeftJoin("users", "users.id", "notes.user_id"),
+		"GroupBy": q.GroupBy("user_id"), "Having": q.Having("COUNT(*)", ">", 1),
+	} {
+		_, errUpdate := query.Update(ctx, map[string]any{"title": "x"})
+		_, errDelete := query.Delete(ctx)
+		named := strings.TrimPrefix(strings.SplitN(part, "(", 2)[0], "Left")
+		for what, err := range map[string]error{"Update": errUpdate, "Delete": errDelete} {
+			if err == nil || !strings.Contains(err.Error(), what+" can't follow "+named) || !strings.Contains(err.Error(), "WhereIn(") {
+				t.Errorf("%s after %s: %v", what, part, err)
+			}
+		}
+	}
+	if sent := mock.recorded(); len(sent) != 0 {
+		t.Fatalf("sent to the database: %v", sent)
+	}
+	if _, err := q.OrderBy("id", "DESC").Update(ctx, map[string]any{"title": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Delete(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
