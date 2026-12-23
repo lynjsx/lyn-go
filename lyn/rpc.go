@@ -183,7 +183,7 @@ func DecodeArg[T any](pos []json.RawMessage, named map[string]json.RawMessage, i
 			return nil
 		}
 		// ... and so are those inside a struct, a list or a map, such as the id of a row that a form sends back
-		if exact, changed := exactIntegers(raw, reflect.TypeOf(dst).Elem()); changed && json.Unmarshal(exact, dst) == nil {
+		if exact, changed := exactIntegers(raw, reflect.TypeOf(dst).Elem(), 0); changed && json.Unmarshal(exact, dst) == nil {
 			return nil
 		}
 		return NewRpcError(fmt.Sprintf("Invalid type for argument %q: %v", name, err), http.StatusBadRequest)
@@ -220,11 +220,18 @@ func decodeStringInteger(raw json.RawMessage, dst any) bool {
 	return false
 }
 
+// maxIntegerDepth is how deep exactIntegers looks: each level reads what is below it again, and a type that holds itself (a
+// tree) goes as deep as the visitor likes.
+const maxIntegerDepth = 32
+
 var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
 
 // exactIntegers is raw with the integers beyond ±2^53 that the browser holds as decimal strings written as numbers, where
 // a value of type t takes a 64-bit integer. Everything else stays as it is, also strings of digits that are meant as text.
-func exactIntegers(raw json.RawMessage, t reflect.Type) (_ json.RawMessage, changed bool) {
+func exactIntegers(raw json.RawMessage, t reflect.Type, depth int) (_ json.RawMessage, changed bool) {
+	if depth > maxIntegerDepth {
+		return raw, false
+	}
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -249,7 +256,7 @@ func exactIntegers(raw json.RawMessage, t reflect.Type) (_ json.RawMessage, chan
 		}
 		for i := range list {
 			var c bool
-			list[i], c = exactIntegers(list[i], t.Elem())
+			list[i], c = exactIntegers(list[i], t.Elem(), depth+1)
 			changed = changed || c
 		}
 		return again(raw, list, changed)
@@ -265,7 +272,7 @@ func exactIntegers(raw json.RawMessage, t reflect.Type) (_ json.RawMessage, chan
 		for key, value := range all {
 			if t.Kind() == reflect.Map {
 				var c bool
-				all[key], c = exactIntegers(value, t.Elem())
+				all[key], c = exactIntegers(value, t.Elem(), depth+1)
 				changed = changed || c
 				continue
 			}
@@ -276,7 +283,7 @@ func exactIntegers(raw json.RawMessage, t reflect.Type) (_ json.RawMessage, chan
 				}
 				if f.IsExported() && strings.EqualFold(name, key) {
 					var c bool
-					all[key], c = exactIntegers(value, f.Type)
+					all[key], c = exactIntegers(value, f.Type, depth+1)
 					changed = changed || c
 					break
 				}
