@@ -41,7 +41,7 @@ type ProjectConfig struct {
 	PublicDir  string     `json:"public,omitempty"`     // defaults to "public"
 	Cache      string     `json:"cache,omitempty"`
 	Navigation string     `json:"navigation,omitempty"` // "spa", or "mpa" (also "ssr")
-	Bootstrap  string     `json:"bootstrap,omitempty"`  // the app's code entry, e.g. "app/boot.go"
+	Bootstrap  string     `json:"bootstrap,omitempty"`  // the app's code entry, e.g. "app/boot.go" (main.go calls it)
 	Database   string     `json:"database,omitempty"`   // the default SQLite database, e.g. "database/app.sqlite"
 	Migrations string     `json:"migrations,omitempty"` // defaults to "database/migrations"
 	Port       int        `json:"port,omitempty"`       // the port `lyn serve` listens on (default 8080)
@@ -171,7 +171,23 @@ func ReadProjectConfig(path string) (ProjectConfig, error) {
 		// "ssr" was Lyn-Go's name for what every Lyn port now calls "mpa"
 		configNotice(`lyn.json: "navigation": "ssr" is now "mpa" (both work)`)
 	}
+	// Go code calls the bootstrap itself (main.go), so a wrong path here would never show. Beside the sources only: a
+	// built app is deployed without them.
+	if dir := filepath.Dir(path); cfg.Bootstrap != "" && isFile(filepath.Join(dir, "go.mod")) {
+		file := cfg.Bootstrap
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(dir, file)
+		}
+		if !isFile(file) {
+			configNotice(fmt.Sprintf(`lyn.json: there is no file %s, which "bootstrap" names`, cfg.Bootstrap))
+		}
+	}
 	return cfg, err
+}
+
+func isFile(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
 }
 
 // FileExt is the ending of the source files that the generators write, with its dot: ".lyng", or ".lgo" when lyn.json's

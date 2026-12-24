@@ -1187,6 +1187,8 @@ func (q *Query) Delete(ctx context.Context) (sql.Result, error)
 - Table and column names are validated (`[A-Za-z_][A-Za-z0-9_]*`, optionally `table.col`) and
   quoted; values are always bound arguments. An operator outside the list above is an error.
 - Conditions are joined left to right with `AND`/`OR` and no parentheses; `WhereGroup` adds them.
+- `Update` and `Delete` change every row that the conditions match. After `Join`, `GroupBy`, `Having`, `Limit` or
+  `Offset` they return an error and change nothing: read the ids first, then `WhereIn("id", ids)`.
 - `Select` also takes `COUNT(*) AS n` and `SUM|AVG|MIN|MAX|COUNT(col) AS alias`; other expressions are errors.
 - `Update` and `Delete` with no `Where` affect **every row** of the table.
 - `Upsert` emits `ON CONFLICT (...) DO UPDATE SET ...` (or `DO NOTHING` when `updateCols` is empty `[]string{}`) on SQLite/Postgres, `ON DUPLICATE KEY UPDATE` on MySQL, and `MERGE INTO ... WITH (HOLDLOCK)` on SQL Server. Passing `updateCols == nil` updates all non-conflict columns.

@@ -845,10 +845,30 @@ func (q *Query) Upsert(ctx context.Context, values map[string]any, conflictCols 
 	return res, nil
 }
 
-// Update updates columns matching the query's WHERE clauses.
+// onlyWheres refuses what an UPDATE or DELETE would leave out of its SQL: it would then change every row that
+// the conditions match, not only the ones the query describes.
+func (q *Query) onlyWheres(what string) error {
+	for _, part := range []struct {
+		name string
+		used bool
+	}{
+		{"Join", len(q.joins) > 0}, {"GroupBy", len(q.groups) > 0}, {"Having", len(q.havings) > 0},
+		{"Limit", q.hasLimit}, {"Offset", q.hasOff},
+	} {
+		if part.used {
+			return fmt.Errorf("%s can't follow %s, which it would ignore: read the ids of the rows first, then use WhereIn(\"id\", ids)", what, part.name)
+		}
+	}
+	return nil
+}
+
+// Update updates columns matching the query's WHERE clauses. A Join, GroupBy, Having, Limit or Offset is an error.
 func (q *Query) Update(ctx context.Context, values map[string]any) (sql.Result, error) {
 	if q.conn == nil {
 		return nil, fmt.Errorf("database connection is nil")
+	}
+	if err := q.onlyWheres("Update"); err != nil {
+		return nil, err
 	}
 	if len(values) == 0 {
 		return nil, fmt.Errorf("update requires at least one column")
@@ -901,10 +921,13 @@ func (q *Query) Update(ctx context.Context, values map[string]any) (sql.Result, 
 	return res, nil
 }
 
-// Delete deletes rows matching the query's WHERE clauses.
+// Delete deletes rows matching the query's WHERE clauses. A Join, GroupBy, Having, Limit or Offset is an error.
 func (q *Query) Delete(ctx context.Context) (sql.Result, error) {
 	if q.conn == nil {
 		return nil, fmt.Errorf("database connection is nil")
+	}
+	if err := q.onlyWheres("Delete"); err != nil {
+		return nil, err
 	}
 	tbl, err := q.conn.QuoteIdent(q.table)
 	if err != nil {

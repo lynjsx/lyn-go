@@ -359,3 +359,35 @@ func TestSQLiteWaitsForAnotherWriter(t *testing.T) {
 		t.Errorf("busy_timeout from the DSN: %d, %v", ms, err)
 	}
 }
+
+// Limit(1) then Delete once removed every row that matched.
+func TestALimitNeverTurnsIntoADeleteOfAll(t *testing.T) {
+	conn := openFile(t, filepath.Join(t.TempDir(), "app.db"), "")
+	ctx := context.Background()
+	run(t, conn, "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT)")
+	run(t, conn, "INSERT INTO notes (text) VALUES ('a'), ('b'), ('c')")
+	q := conn.Table("notes").Where("id", ">", 0)
+	for part, query := range map[string]*db.Query{
+		"limit": q.Limit(1), "offset": q.Offset(1), "join": q.Join("notes", "notes.id", "notes.id"), "group": q.GroupBy("text"),
+	} {
+		if _, err := query.Delete(ctx); err == nil {
+			t.Errorf("delete after %s: no error", part)
+		}
+		if _, err := query.Update(ctx, map[string]any{"text": "x"}); err == nil {
+			t.Errorf("update after %s: no error", part)
+		}
+	}
+	if got := notes(t, conn); got != "a b c " {
+		t.Fatalf("notes: %q", got)
+	}
+	ids, err := q.OrderBy("id", "ASC").Limit(1).Pluck(ctx, "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Table("notes").WhereIn("id", ids).Delete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := notes(t, conn); got != "b c " {
+		t.Fatalf("notes: %q", got)
+	}
+}

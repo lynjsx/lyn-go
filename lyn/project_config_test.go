@@ -126,6 +126,44 @@ func TestReadProjectConfigUnusualValues(t *testing.T) {
 	}
 }
 
+// Go code calls the bootstrap itself: lyn.json's "bootstrap" with a typing mistake would never show.
+func TestReadProjectConfigNamesAMissingBootstrap(t *testing.T) {
+	var buf bytes.Buffer
+	old := ConfigNoticeOutput
+	ConfigNoticeOutput = &buf
+	configNoticeMu.Lock()
+	configNoticeSeen = map[string]bool{}
+	configNoticeMu.Unlock()
+	t.Cleanup(func() { ConfigNoticeOutput = old })
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lyn.json")
+	_ = os.WriteFile(path, []byte(`{"bootstrap": "app/bot.go"}`), 0o644)
+	read := func() string {
+		if cfg, err := ReadProjectConfig(path); err != nil || cfg.Bootstrap != "app/bot.go" {
+			t.Fatalf("%+v %v", cfg, err)
+		}
+		return buf.String()
+	}
+	if got := read(); got != "" {
+		t.Errorf("a built app has no sources beside it: %q", got)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o644)
+	_ = os.Mkdir(filepath.Join(dir, "app"), 0o755)
+	read()
+	if got := read(); got != "lyn.json: there is no file app/bot.go, which \"bootstrap\" names\n" {
+		t.Errorf("notice = %q", got)
+	}
+	buf.Reset()
+	configNoticeMu.Lock()
+	configNoticeSeen = map[string]bool{}
+	configNoticeMu.Unlock()
+	_ = os.WriteFile(filepath.Join(dir, "app", "bot.go"), []byte("package app\n"), 0o644)
+	if got := read(); got != "" {
+		t.Errorf("the file is there: %q", got)
+	}
+}
+
 // lyn serve prints the notices itself: the app it starts, again on every change, doesn't repeat them.
 func TestConfigNoticesAreOffInTheDevServersApp(t *testing.T) {
 	var buf bytes.Buffer
