@@ -56,6 +56,7 @@ type queueStubDB struct {
 	made   map[string]bool // the tables that were created
 	saved  map[string]bool // those of before the transaction
 	strict bool            // a query of a table that wasn't created fails
+	raced  bool            // another process makes the tables right after such a query
 }
 
 var (
@@ -570,6 +571,9 @@ func (c *qStubConn) QueryContext(_ context.Context, query string, args []driver.
 // absent is the error of a statement about a table that isn't there.
 func (st *queueStubDB) absent(q string) error {
 	if m := reTable.FindStringSubmatch(q); st.strict && m != nil && !st.made[m[1]] {
+		if st.raced {
+			st.made["_lyn_jobs"], st.made["_lyn_failed_jobs"], st.uniqueIdx = true, true, true
+		}
 		return fmt.Errorf("no such table: %s", m[1])
 	}
 	return nil

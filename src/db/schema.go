@@ -374,14 +374,39 @@ func (c *Connection) lacksTable(ctx context.Context, table string) (bool, error)
 	return err == nil && !slices.Contains(names, table), err
 }
 
+// IsMissingTable reports whether err is a database's answer that there is no such table: SQLite's, PostgreSQL's, MySQL's
+// or SQL Server's.
+func IsMissingTable(err error, table string) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	if !strings.Contains(text, strings.ToLower(table)) {
+		return false
+	}
+	for _, words := range []string{"no such table", "42p01", "42s02", "error 1146", "invalid object name"} {
+		if strings.Contains(text, words) {
+			return true
+		}
+	}
+	// (a driver without the code; "column "x" of relation "y" does not exist" is about the column)
+	return strings.Contains(text, `relation "`) && strings.Contains(text, `" does not exist`) && !strings.Contains(text, "of relation")
+}
+
 // ReadTable runs read, which reads table, and forgives that there is no such table: ok is false then. It is for reading
 // a table that Lyn makes itself when it first writes to it, without making it.
 func (c *Connection) ReadTable(ctx context.Context, table string, read func() error) (ok bool, err error) {
 	if err = read(); err == nil {
 		return true, nil
 	}
-	if missing, lerr := c.lacksTable(ctx, table); lerr == nil && missing {
+	missing, lerr := c.lacksTable(ctx, table)
+	if lerr == nil && missing {
 		return false, nil
+	}
+	if lerr == nil && IsMissingTable(err, table) && !c.InTransaction(ctx) { // somebody made it in the meantime
+		if err = read(); err == nil {
+			return true, nil
+		}
 	}
 	return false, err
 }

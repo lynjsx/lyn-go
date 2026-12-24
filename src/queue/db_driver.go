@@ -101,13 +101,17 @@ func (d *DatabaseDriver) complete(ctx context.Context) bool {
 }
 
 // again makes the tables anew when err came from their absence (the database's file was replaced while the server runs) and
-// reports whether it did.
+// reports whether what failed can be tried again. Another process that uses the queue may have made them first.
 func (d *DatabaseDriver) again(ctx context.Context, err error) bool {
 	if err == nil || d.Conn.InTransaction(ctx) {
 		return false
 	}
-	if tables, lerr := d.Conn.Tables(ctx); lerr != nil || slices.Contains(tables, jobsTable) && slices.Contains(tables, failedJobsTable) {
+	tables, lerr := d.Conn.Tables(ctx)
+	if lerr != nil {
 		return false
+	}
+	if slices.Contains(tables, jobsTable) && slices.Contains(tables, failedJobsTable) {
+		return db.IsMissingTable(err, jobsTable) || db.IsMissingTable(err, failedJobsTable)
 	}
 	d.mu.Lock()
 	d.ready = false

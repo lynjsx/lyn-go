@@ -291,7 +291,12 @@ func (d *DatabaseTransport) Publish(ctx context.Context, channel, event string, 
 	id, err := d.insert(ctx, c, channel, event, encoded)
 	if err != nil && !c.InTransaction(ctx) {
 		// The database may be another one now (its file was replaced), without the table
-		if tables, lerr := c.Tables(ctx); lerr == nil && !slices.Contains(tables, EventsTable) {
+		tables, lerr := c.Tables(ctx)
+		switch there := slices.Contains(tables, EventsTable); {
+		case lerr != nil:
+		case there && db.IsMissingTable(err, EventsTable): // another process made it between the insert and the look
+			id, err = d.insert(ctx, c, channel, event, encoded)
+		case !there:
 			d.mu.Lock()
 			d.ensured = false
 			d.mu.Unlock()

@@ -78,6 +78,15 @@ func TestNumbersNeverStartOver(t *testing.T) {
 		if len(events) != 1 || cursor != id {
 			t.Errorf("%s: a page that has seen %d gets %v up to %d", name, last, events, cursor)
 		}
+		if name == "database" { // another process makes the table in the new file at the same moment
+			st.mu.Lock()
+			st.rows, st.made, st.raced = nil, false, true
+			st.mu.Unlock()
+			if next, err := tr.Publish(context.Background(), "orders", "change", "beside"); err != nil || next <= id || len(st.rows) != 1 {
+				t.Errorf("beside another process: %d after %d, %v", next, id, err)
+			}
+			st.raced = false
+		}
 	}
 }
 

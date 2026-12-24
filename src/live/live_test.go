@@ -50,6 +50,7 @@ type liveSQLState struct {
 	failExec func(q string) error
 	failQry  func(q string) error
 	made     bool // the table of the events
+	raced    bool // another process makes it right after an event couldn't be stored
 }
 
 var (
@@ -131,6 +132,7 @@ func (c *liveSQLConn) ExecContext(_ context.Context, query string, named []drive
 	}
 	if strings.HasPrefix(query, `INSERT INTO "_lyn_live_events"`) {
 		if !c.st.made {
+			c.st.made = c.st.raced
 			return nil, errors.New("no such table: _lyn_live_events")
 		}
 		first := 0
