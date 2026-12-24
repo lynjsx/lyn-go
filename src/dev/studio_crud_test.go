@@ -85,3 +85,28 @@ func TestStudioWritesACrudPage(t *testing.T) {
 		t.Error("the public page asks for sign-in")
 	}
 }
+
+// The box "for signed-in users" left empty opens a page to everybody, but not the one over the accounts.
+func TestStudioKeepsTheAccountsForAdmins(t *testing.T) {
+	origDefaultDB := defaultDB
+	defaultDB = func() *db.Connection { return nil }
+	t.Cleanup(func() { defaultDB = origDefaultDB })
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module crudapp\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := lyn.NewApp()
+	app.SetHot(true)
+	s := NewStudio(dir, app)
+	for model, guard := range map[string]string{"User": "//lyn:auth admin", "Book": ""} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/ui/crud", `{"model":"`+model+`","fields":"name:string"}`, true))
+		page, err := os.ReadFile(filepath.Join(dir, "ui", "pages", strings.ToLower(model)+"s", "index.lyng"))
+		if w.Code != 200 || err != nil {
+			t.Fatalf("%s: %d %s %v", model, w.Code, w.Body, err)
+		}
+		if guard != "" && !strings.Contains(string(page), guard) || guard == "" && strings.Contains(string(page), "\n//lyn:auth") {
+			t.Errorf("%s: guards\n%s", model, page)
+		}
+	}
+}
