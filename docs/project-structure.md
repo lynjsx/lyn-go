@@ -81,7 +81,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Compiled files (`.lyn-cache/gen`, the build overlay) | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
-| `bootstrap` | The code every entry point runs first: `.env`, the database, auth | none (lyn-go: `app/boot.go`) |
+| `bootstrap` | The file with the code every entry point runs first: `.env`, the database, auth. In Go it is `main.go` that calls it ([below](#the-code-entry-maingo-and-appbootgo)): naming another file here doesn't run that one. A file that isn't there is named in the terminal | none (`lyn new` writes `app/boot.go`) |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
 | `migrations` | The migrations folder: `lyn migrate`, `lyn make:migration`, Studio's Migrations tab | `database/migrations` |
 | `port` | The port `lyn serve` (and `app.MustRun()` without `LYN_ADDR`) listens on unless `--port` is given | `8080` |
