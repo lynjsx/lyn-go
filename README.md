@@ -2,6 +2,8 @@
 
 **Interactive web apps in plain Go.** Write components as Go functions returning `lyn.Node` with JSX in `.lyng` files. Lyn renders them on the server with full static typing, compiles the reactive parts into tiny JavaScript on top of a **3.9 KB** gzipped runtime, turns the exported Go functions your event handlers call into typed RPC endpoints automatically (unexported helpers run in the browser and are never endpoints), and compiles the whole app into a **single native Go binary** with zero external dependencies and no Node.js required.
 
+**[Lyn Go on lynjsx.com](https://lynjsx.com/go)** · [Guides](https://lynjsx.com/go/docs) · [Live demos](https://lynjsx.com/go/demo)
+
 > New to Lyn-Go? Start with the step-by-step **[Developer User Guide (`USERGUIDE.md`)](USERGUIDE.md)** (tiny copy-paste examples for every feature), or build a complete app in the **[step-by-step tutorial](docs/tutorial.md)**, then use **[`docs/README.md`](docs/README.md)** (a first-week learning path and an "I want to ..." index per feature). Unfamiliar words are explained in the **[glossary](docs/glossary.md)**. For AI assistants: **[`llms.txt`](llms.txt)**.
 
 ```go
