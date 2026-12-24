@@ -1,7 +1,11 @@
 package db
 
 import (
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -130,3 +134,23 @@ func TestMigrationsInTheBinary(t *testing.T) {
 		t.Errorf("a folder that is there counts: %+v %v", list, err)
 	}
 }
+
+func TestUseProjectWithoutAnApp(t *testing.T) {
+	saveDefault(t)
+	if UseProject(nil) {
+		t.Error("there is no connection")
+	}
+	if !slices.Contains(sql.Drivers(), "sqlite3") {
+		if name := sqliteDriver(); name != "" {
+			t.Errorf("lyn-go links no driver: %q", name)
+		}
+		sql.Register("sqlite3", noDriver{})
+	}
+	if name := sqliteDriver(); name != "sqlite3" {
+		t.Errorf("the linked driver: %q", name)
+	}
+}
+
+type noDriver struct{}
+
+func (noDriver) Open(string) (driver.Conn, error) { return nil, errors.New("only a name") }
