@@ -59,7 +59,7 @@ func TestScaffoldStandardLayout(t *testing.T) {
 			keys[string(m[1])] = true
 		}
 		ignore, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
-		for _, line := range []string{".env", ".lyn-cache/", "dist/", "database/*.sqlite"} {
+		for _, line := range []string{".env", ".lyn-cache/", "dist/", "build/", "*.sqlite", "*.sqlite-*"} {
 			if !strings.Contains("\n"+string(ignore), "\n"+line+"\n") {
 				t.Errorf("%s: .gitignore lacks %s", preset, line)
 			}
@@ -69,7 +69,7 @@ func TestScaffoldStandardLayout(t *testing.T) {
 			t.Errorf("%s: main.go doesn't start app.Boot: %s", preset, mainGo)
 		}
 		boot, _ := os.ReadFile(filepath.Join(dir, "app", "boot.go"))
-		if !strings.Contains(string(boot), "db.UseProject(app)") || !strings.Contains(string(boot), `// _ "modernc.org/sqlite"`) {
+		if !strings.Contains(string(boot), "db.UseProject(app)") || !strings.Contains(string(boot), `import _ "modernc.org/sqlite"`) {
 			t.Errorf("%s: app/boot.go = %s", preset, boot)
 		}
 	}
@@ -93,9 +93,9 @@ func TestScaffoldStandardLayout(t *testing.T) {
 		{"minimal", "database/migrations/.gitkeep", true},
 		{"minimal", "ui/pages/dashboard.lyng", false},
 		{"default", "ui/pages/dashboard.lyng", true},
-		{"default", "database/migrations/20260101_000000_create_users.sql", true},
+		{"default", "database/migrations/2026_01_01_000000_create_users.sql", true},
 		{"api", "ui/api/items.lyng", true},
-		{"api", "database/migrations/20260101_000000_create_items.sql", true},
+		{"api", "database/migrations/2026_01_01_000000_create_items.sql", true},
 		{"saas", "ui/pages/projects.lyng", true},
 		{"saas", "ui/pages/settings.lyng", true},
 	} {
@@ -197,7 +197,6 @@ func TestScaffoldOddFolderNames(t *testing.T) {
 		"\u65e5\u672c":         "\u65e5\u672c",
 		"<script><b>":          "<script><b>",
 		"a$HOME #b `c` %s":     "A$HOME #b `c` %s",
-		"two\nlines":           "Two\nlines",
 	} {
 		dir := filepath.Join(t.TempDir(), folder)
 		if err := ScaffoldApp(dir, "default"); err != nil {
@@ -216,6 +215,10 @@ func TestScaffoldOddFolderNames(t *testing.T) {
 		if code := Run([]string{"check", dir}, &out, &errOut); code != 0 {
 			t.Errorf("%q: the app has mistakes: %s%s", folder, out.String(), errOut.String())
 		}
+	}
+
+	if err := ScaffoldApp(filepath.Join(t.TempDir(), "two\nlines"), "default"); err == nil || !strings.Contains(err.Error(), "choose another name") {
+		t.Errorf("a line break in the name, where go can't build: %v", err)
 	}
 
 	// Built for real, by a lyn whose source is in a folder with a space
@@ -239,17 +242,18 @@ func TestScaffoldOddFolderNames(t *testing.T) {
 // lyn serve listens on lyn.json's port unless --port says otherwise.
 func TestServePortFromLynJSON(t *testing.T) {
 	dir := t.TempDir()
-	if opts := parseServeOptions([]string{dir}); opts.Port != 8080 {
+	_ = os.WriteFile(filepath.Join(dir, "lyn.json"), []byte(`{}`), 0o644)
+	if opts := serveOptionsOf(t, []string{dir}); opts.Port != 8080 {
 		t.Fatalf("default port = %d", opts.Port)
 	}
 	_ = os.WriteFile(filepath.Join(dir, "lyn.json"), []byte(`{"port": 9123}`), 0o644)
-	if opts := parseServeOptions([]string{dir}); opts.Port != 9123 || opts.Target != dir {
+	if opts := serveOptionsOf(t, []string{dir}); opts.Port != 9123 || opts.Target != dir {
 		t.Fatalf("port = %d target = %s", opts.Port, opts.Target)
 	}
-	if opts := parseServeOptions([]string{dir, "--port=9200"}); opts.Port != 9200 {
+	if opts := serveOptionsOf(t, []string{dir, "--port=9200"}); opts.Port != 9200 {
 		t.Fatalf("--port= = %d", opts.Port)
 	}
-	if opts := parseServeOptions([]string{"--port", "9300", dir}); opts.Port != 9300 {
+	if opts := serveOptionsOf(t, []string{"--port", "9300", dir}); opts.Port != 9300 {
 		t.Fatalf("--port = %d", opts.Port)
 	}
 }

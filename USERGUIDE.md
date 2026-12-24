@@ -65,20 +65,28 @@
 
 ## 1. Zero to Running App in 60 Seconds
 
-### Step 1: Build the `lyn` CLI (once)
+### Step 1: Install Go and the `lyn` command (once)
+
+**What the machine needs:** Go 1.24 or newer and git. macOS: `brew install go`. Ubuntu and Debian have an old Go: take the
+one from [go.dev/dl](https://go.dev/dl/) (for ARM, `arm64` instead of `amd64`):
 
 ```bash
-git clone https://github.com/lynjsx/lyn-go.git
-cd lyn-go
-go build -o ./bin/lyn ./cmd/lyn
+curl -LO https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.27.5.linux-amd64.tar.gz
+echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.profile && . ~/.profile
 ```
 
-*(Optional: move `./bin/lyn` onto your `$PATH`, e.g. `cp ./bin/lyn /usr/local/bin/lyn`.)*
+Then `lyn`, with a line that lets the shell find Go's folder of programs:
+
+```bash
+go install github.com/lynjsx/lyn-go/cmd/lyn@latest
+echo 'export PATH="$PATH:$(go env GOPATH)/bin"' >> ~/.profile && . ~/.profile   # macOS: ~/.zshrc
+```
 
 ### Step 2: Scaffold a brand-new app
 
 ```bash
-./bin/lyn new hello-lyn
+lyn new hello-lyn
 cd hello-lyn
 ```
 
@@ -93,13 +101,16 @@ hello-lyn/
 ├── .gitignore
 ├── main.go               # starts the HTTP server: app.Boot(), Studio in development
 ├── app/
-│   └── boot.go           # the bootstrap: .env, lyn.json, the database, auth
+│   ├── boot.go           # the bootstrap: .env, lyn.json, the database, auth
+│   └── users/users.go    # the accounts, in the users table
 ├── public/               # static files (CSS, images)
 ├── database/
 │   └── migrations/       # SQL migrations (lyn migrate)
 └── ui/
     ├── pages/
     │   ├── index.lyng     # homepage at "/"
+    │   ├── account.lyng   # /login and /register, with the functions behind them
+    │   ├── dashboard.lyng # /dashboard, for people who are signed in
     │   ├── layout.lyng    # shared HTML wrapper
     │   └── not_found.lyng # the 404 page
     └── components/
@@ -110,36 +121,44 @@ Every Lyn port uses this layout and these `lyn.json` keys: see [docs/project-str
 
 ### Step 3: Run the live-reloading dev server
 
+`lyn new` printed these steps. The first two add a driver for SQLite, which is your app's own choice, as lyn-go has no dependencies:
+
 ```bash
+printf 'package app\n\nimport _ "modernc.org/sqlite"\n' > app/sqlite.go
+go get modernc.org/sqlite
+./dev migrate
 ./dev
 ```
 
 `./dev` runs `lyn serve` with the Lyn version your app uses (on Windows: `.\dev`). If port 8080 is taken, run `./dev --port=8090`. Other `lyn` commands work too, such as `./dev check`.
 
-Open **http://127.0.0.1:8080** in your browser.
+Open **http://127.0.0.1:8080** in your browser, and make your account at **http://127.0.0.1:8080/register**.
 Open **http://127.0.0.1:8080/_lyn/studio** for the built-in developer console (routes, RPC playground, profiler, DB browser, live events, schedules, sent mail, workflows, traces).
 Open **http://127.0.0.1:8080/_lyn/admin** for the built-in Application Admin Console (typed endpoint/RPC panels, CSV import/export, built-in 9-guide Docs dock, and Granular RBAC Access Control).
 
 ### Step 4: Check, compile, and build a single binary
 
-1. Catch JSX, state and route bugs before Go even runs:
+1. Catch JSX, state, route and type errors:
 
    ```bash
-   ../bin/lyn check
+   ./dev check
    ```
 
 2. Generate Go code into `.lyn-cache/gen/` and `.lyn-cache/overlay.json` (this keeps `ui/` clean):
 
    ```bash
-   ../bin/lyn compile .
+   ./dev compile .
    ```
 
 3. Build a single native standalone executable and run it:
 
    ```bash
-   ../bin/lyn build --out=./dist/app
+   ./dev build --out=./dist/app
    ./dist/app
    ```
+
+   The file has `lyn.json`, `public/` and the `.sql` migrations in it: copy it to a server, run `./app migrate` and `./app` there.
+   It runs in production, unless `APP_ENV` says otherwise; give it an `APP_KEY` of its own, in the environment or in a `.env` beside it.
 
 ---
 
@@ -1173,7 +1192,7 @@ lyn migrate
 lyn make:crud Task --fields=title:string,done:boolean
 ```
 
-`lyn migrate` runs your app's migrations on its own database. `lyn make:crud` writes a page to edit a table, behind sign-in, and the table's migration: run `lyn migrate` again after it.
+`lyn migrate` runs your app's migrations on its own database. `lyn make:crud` writes a page to edit a table, behind sign-in, and the table's migration: run `lyn migrate` again after it. The command ends with who may open the page, and how to become one of them.
 
 Good to know:
 - A panic inside `Transaction` rolls the transaction back and re-panics; a transaction context only applies to the `Connection` that opened it.
@@ -1778,7 +1797,7 @@ It works in VS Code, Cursor, Windsurf and VSCodium, and includes light/dark `.ly
 | Run & inspect cron schedules | `lyn schedule:list`, `lyn schedule:run`, `lyn schedule:work` |
 | Run migrations | `lyn migrate`, `lyn migrate:rollback --step=1`, `lyn migrate:status` |
 | Make a page to edit a table | `lyn make:crud Task --fields=title:string,done:boolean` (asks for sign-in; `--ability=x`, `--public`) |
-| Scaffold a page/island/backend file | `lyn make pages/About --island`, `lyn make:model Order`, `lyn make:migration create_orders`, `lyn make:job SendEmail`, `lyn make:workflow Checkout`, `lyn make:mail Welcome` |
+| Scaffold a page/island/backend file | `lyn make:page About`, `lyn make:component Card --island`, `lyn make:model Order`, `lyn make:migration create_orders`, `lyn make:job SendEmail`, `lyn make:workflow Checkout`, `lyn make:mail Welcome` |
 | Install UI Kit component | `lyn ui:list`, `lyn ui:add DataTable .` |
 | Clear build cache | `lyn clear` |
 

@@ -1,7 +1,9 @@
 package auth_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -302,7 +304,11 @@ func TestCookieSessionsAreSealed(t *testing.T) {
 		process().Login(w, r, &auth.User{ID: "1", Email: "ann@example.com"})
 	})
 	good := b.cookies["lyn_session"]
-	if strings.Contains(good, "ann") {
+	open, err := base64.RawURLEncoding.DecodeString(good) // (looking in the base64 text would find any short word by chance)
+	if err != nil || len(open) < 50 {
+		t.Fatalf("the test can't look into the cookie: %v %s", err, good)
+	}
+	if bytes.Contains(open, []byte("ann@example.com")) {
 		t.Error("the cookie can be read")
 	}
 	flip := func(i int) string {

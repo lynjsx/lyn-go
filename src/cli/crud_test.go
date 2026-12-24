@@ -257,7 +257,7 @@ func main() {
 	if code := run("BlogPost", dir); code != 0 {
 		t.Fatalf("%d %s", code, errOut.String())
 	}
-	for _, want := range []string{"Created page: ", "Left out: api_token (", "Next: open /blog-posts\n", "Visitors have to be signed in"} {
+	for _, want := range []string{"Created page: ", "Left out: api_token (", "Then open http://127.0.0.1:8080/blog-posts\n", "Visitors have to be signed in, and this app has no page /login"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in %s", want, out.String())
 		}
@@ -286,7 +286,7 @@ func main() {
 	if code := run("LockedThing", dir); code != 1 || !strings.Contains(errOut.String(), "database is locked") {
 		t.Errorf("a database that fails: %d %s", code, errOut.String())
 	}
-	if code := run("Thing", t.TempDir()); code != 1 || !strings.Contains(errOut.String(), "no go.mod") {
+	if code := run("Thing", t.TempDir()); code != 1 || !strings.Contains(errOut.String(), "There is no lyn.json in ") {
 		t.Errorf("outside an app: %d %s", code, errOut.String())
 	}
 }

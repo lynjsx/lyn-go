@@ -130,9 +130,23 @@ func RunConsole() {
 	code, ok := RunConsoleCommand(ctx, args[0], args[1:], os.Stdout, os.Stderr)
 	stop()
 	if !ok {
-		fmt.Fprintln(os.Stderr, unknownConsoleCommand(args[0]))
+		if none := emptyList(args); none != "" {
+			fmt.Println(none)
+			code = 0
+		} else {
+			fmt.Fprintln(os.Stderr, unknownConsoleCommand(args[0]))
+		}
 	}
 	consoleExit(code)
+}
+
+// emptyList answers a command that lists tasks or jobs, in an app that doesn't import the package which has them.
+func emptyList(args []string) string {
+	none := map[string]string{"schedule:list": "No scheduled tasks.", "queue:failed": "No failed jobs."}[args[0]]
+	if none != "" && len(args) > 1 && args[1] == "--json" {
+		return "[]"
+	}
+	return none
 }
 
 func unknownConsoleCommand(name string) string {

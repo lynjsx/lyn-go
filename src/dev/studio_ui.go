@@ -294,7 +294,8 @@ func (s *Studio) apiUiCrud(r *http.Request) (any, error) {
 	if err := scaffold.CheckModel(model); err != nil {
 		return nil, errStatus(http.StatusUnprocessableEntity, err.Error())
 	}
-	opt := scaffold.CrudOptions{Table: table, Public: !req.Auth, Force: req.Force}
+	// The table of the accounts is for admins, whatever the box says: --public of make:crud opens it
+	opt := scaffold.CrudOptions{Table: table, Public: !req.Auth && table != "users", Force: req.Force}
 	var err error
 	if opt.Fields, err = scaffold.ParseCrudFields(req.Fields); err != nil {
 		return nil, errStatus(http.StatusUnprocessableEntity, err.Error())

@@ -241,9 +241,9 @@ Pass the file's absolute path: with a relative path the analyzer may not find th
 - Fix: run `lyn test`, keep `lyn serve` running, or run `lyn compile . && go vet -overlay=.lyn-cache/overlay.json ./...`.
 
 **A misspelled component name is not underlined.**
-- Symptom: `<Helo />` (instead of `<Hello />`) shows no error in the editor or in `lyn check`.
-- Cause: the Lyn checks do not report unknown component names today; Go reports them when it builds (`undefined: Helo`).
-- Fix: use completion after `<` to pick component names, and watch the `lyn serve` output.
+- Symptom: `<Helo />` (instead of `<Hello />`) shows no error in the editor.
+- Cause: Go reports unknown component names when it builds (`undefined: Helo`); so do `lyn check` and `lyn serve`.
+- Fix: use completion after `<` to pick component names, and run `lyn check`.
 
 **Components from other files are missing from completion.**
 - Cause: the file is not inside a project, so the server checks it alone. It looks upward from the file for `lyn.json` or `go.mod`.

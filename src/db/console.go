@@ -64,6 +64,10 @@ func consoleMigrator(fs *flag.FlagSet, args []string, stderr io.Writer) *Migrato
 	}
 	conn := Get(*name)
 	if conn == nil {
+		if steps := MissingDriver(); steps != "" && *name == defName {
+			fmt.Fprintf(stderr, "Error: %s\nThen run %s again.\n", steps, fs.Name())
+			return nil
+		}
 		fmt.Fprintf(stderr, "Error: the app has no database connection %q. Call db.Connect or db.Register in main, before app.MustRun().\n", *name)
 		return nil
 	}
@@ -150,10 +154,17 @@ func consoleColumns(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	conn := Get(*name)
 	if conn == nil {
+		if steps := MissingDriver(); steps != "" && *name == defName {
+			fmt.Fprintf(stderr, "Error: %s\nOr name the columns of a new table: --fields=name:string,price:float\n", steps)
+			return 1
+		}
 		fmt.Fprintf(stderr, "Error: no database connection %q: open it in main, before app.MustRun().\n", *name)
 		return 1
 	}
 	cols, err := conn.Columns(ctx, fs.Arg(0))
+	if err == nil && len(cols) == 0 {
+		err = fmt.Errorf("the database has no table %q: name the columns to make one, --fields=name:string,price:float", fs.Arg(0))
+	}
 	if err == nil {
 		b, _ := json.Marshal(cols)
 		if *out == "" {

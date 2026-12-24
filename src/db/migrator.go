@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Migration defines a single schema migration (either Go functions or SQL strings).
@@ -185,7 +187,11 @@ func (m *Migrator) ensureTable(ctx context.Context) error {
 func (m *Migrator) allMigrations() ([]Migration, error) {
 	list := append([]Migration(nil), m.Migrations...)
 	if m.Dir != "" {
-		entries, err := os.ReadDir(m.Dir)
+		files := os.DirFS(m.Dir)
+		if built, ok := lyn.EmbeddedDir(m.Dir); ok {
+			files = built
+		}
+		entries, err := fs.ReadDir(files, ".")
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -193,7 +199,7 @@ func (m *Migrator) allMigrations() ([]Migration, error) {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 				continue
 			}
-			b, err := os.ReadFile(filepath.Join(m.Dir, e.Name()))
+			b, err := fs.ReadFile(files, e.Name())
 			if err != nil {
 				return nil, err
 			}

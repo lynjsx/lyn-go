@@ -226,7 +226,7 @@ func TestQueueWorkFinishesTheJobWhenStopped(t *testing.T) {
 
 func TestConsoleCommandsExplainWhatIsWrong(t *testing.T) {
 	var out, errBuf bytes.Buffer
-	if code := Run([]string{"queue:work", "--app=" + t.TempDir()}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "no go.mod") {
+	if code := Run([]string{"queue:work", "--app=" + t.TempDir()}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "There is no lyn.json in ") {
 		t.Fatalf("outside an app: %d %s", code, errBuf.String())
 	}
 

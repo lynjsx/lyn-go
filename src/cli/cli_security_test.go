@@ -91,6 +91,7 @@ func TestScaffoldRejectsPathTraversalAndBadNames(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("files escaped the project: %v", entries)
 	}
+	writeTree(t, proj, map[string]string{"lyn.json": "{}"})
 	var out, errBuf bytes.Buffer
 	if code := Run([]string{"make:model", "../../escaped", proj}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "Go identifier") {
 		t.Fatalf("expected identifier error, got %d %s", code, errBuf.String())
@@ -121,7 +122,9 @@ func TestCLICompilerPanicsAreRecovered(t *testing.T) {
 	parseUnitFn = func(string, string, string) (*compiler.SourceUnit, error) { panic("boom4") }
 
 	var out, errBuf bytes.Buffer
-	if code := Run([]string{"check", t.TempDir()}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "boom1") {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"lyn.json": "{}"})
+	if code := Run([]string{"check", dir}, &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "boom1") {
 		t.Fatalf("check: expected recovered error, got %d %s", code, errBuf.String())
 	}
 	f := filepath.Join(t.TempDir(), "x.lyng")

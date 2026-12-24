@@ -447,7 +447,7 @@ lyn make:migration create_orders
 # writes database/migrations/<timestamp>_create_orders.sql
 ```
 
-**File: `database/migrations/20261201_090000_create_orders.sql`**
+**File: `database/migrations/2026_12_01_090000_create_orders.sql`**
 
 ```sql
 -- up
@@ -475,7 +475,7 @@ Files run in name order, which is why the generated names start with a timestamp
 ```go
 migrator := db.NewMigrator(conn, "database/migrations") // folder, relative to the working directory
 ran, err := migrator.Migrate(ctx) // applies only files that have not run yet
-// ran == []string{"20261201_090000_create_orders"} the first time, empty afterwards
+// ran == []string{"2026_12_01_090000_create_orders"} the first time, empty afterwards
 
 undone, err := migrator.Rollback(ctx, 1) // undoes the last batch (all files applied by one Migrate call)
 status, err := migrator.Status(ctx)      // []db.MigrationStatus{{Name, Applied, Batch}, ...}
@@ -495,7 +495,7 @@ They run `database/migrations/*.sql` and the migrations your app registers, on t
 
 ### Write a migration in Go
 
-**File: `database/migrations/20261201_100000_create_invoices.go`**
+**File: `database/migrations/2026_12_01_100000_create_invoices.go`**
 
 ```go
 package migrations
@@ -508,7 +508,7 @@ import (
 
 func init() {
 	db.RegisterMigrations(db.Migration{
-		Name: "20261201_100000_create_invoices",
+		Name: "2026_12_01_100000_create_invoices",
 		Up: func(ctx context.Context, c *db.Connection) error {
 			return c.CreateTable(ctx, "invoices", func(t *db.TableBlueprint) {
 				t.ID()
@@ -545,6 +545,9 @@ lyn make:crud Task --ability=manage-tasks     # only users with this ability (//
 lyn make:crud Task --public                   # no sign-in: anyone can edit the rows
 ```
 
+The command ends with who may open the page, and how to become one of them. A guest who opens the page is sent to `/login`, when the app has
+that page. The page for the `users` table is for admins.
+
 From an existing table the page takes every column but those that hold secrets by their names (`password_hash`,
 `remember_token`, `api_key`, `card_number`...) and those that decide who may do what (`role`, `is_admin`,
 `permissions`...); the command lists them. They are in no answer of the page's functions either. Name columns with
@@ -565,8 +568,8 @@ Never edit a migration that already ran somewhere: add a new one instead.
 
 ### Ship migrations inside the binary
 
-`lyn build` gives you one binary, but `NewMigrator(conn, "database/migrations")` reads a folder from
-disk at run time. Use this to embed the `.sql` files so the binary runs from any directory.
+`lyn build` puts the `.sql` files of lyn.json's `migrations` folder into the binary: where there is no such folder beside it, `./app migrate`
+and `NewMigrator(conn, "database/migrations")` take them from there. Use this for `.sql` files in another folder, or when you build with `go build`.
 
 **File: `store/migrate.go`** (the `.sql` files sit in `store/migrations/`)
 

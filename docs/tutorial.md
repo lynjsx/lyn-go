@@ -11,7 +11,8 @@ This tutorial takes you from an empty folder to a tested, working to-do app in o
 - testing pages and server functions, and measuring coverage;
 - building one binary you can deploy.
 
-**What you need:** Go 1.24 or newer (`go version`), git, and a terminal. No Node.js.
+**What you need:** Go 1.24 or newer (`go version`), git, and a terminal. No Node.js. macOS: `brew install go`. Ubuntu's own Go
+is too old: [go.dev/doc/install](https://go.dev/doc/install) has the lines to copy.
 
 Words that may be new are explained in the [glossary](glossary.md).
 
@@ -506,7 +507,7 @@ lyn build --out=./dist/todo
 LYN_ADDR=127.0.0.1:8090 ./dist/todo
 ```
 
-`dist/todo` is a single file that holds your whole app: server, pages and browser runtime. Copy it to a server and run it; it doesn't need Go, Lyn or Node.js there. `LYN_ADDR` sets the address it listens on (the default is `:8080`).
+`dist/todo` is a single file that holds your whole app: server, pages, browser runtime, `public/` and the `.sql` migrations. It runs in production, unless `APP_ENV` says otherwise. Copy it to a server and run it; it doesn't need Go, Lyn or Node.js there. `LYN_ADDR` sets the address it listens on (the default is `:8080`).
 
 ---
 

@@ -2,8 +2,12 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -19,6 +23,41 @@ var sqliteDriver = func() string {
 	return ""
 }
 
+// needsDriver is the app's bootstrap file when lyn.json names a SQLite database and no driver is linked.
+var needsDriver string
+
+// SQLiteSteps are the two commands that link a SQLite driver into an app: its own small file beside the bootstrap file
+// (lyn.json's "bootstrap", default app/boot.go), and the download. Run them in the app's folder.
+func SQLiteSteps(bootstrap string) []string {
+	if bootstrap == "" {
+		bootstrap = "app/boot.go"
+	}
+	dir := path.Dir(filepath.ToSlash(bootstrap))
+	pkg := path.Base(dir)
+	if pkg == "." {
+		pkg = "main"
+	}
+	write := fmt.Sprintf(`printf 'package %s\n\nimport _ "modernc.org/sqlite"\n' > %s`, pkg, path.Join(dir, "sqlite.go"))
+	if goos == "windows" {
+		write = fmt.Sprintf(`echo package %s; import _ "modernc.org/sqlite"> %s`, pkg, strings.ReplaceAll(path.Join(dir, "sqlite.go"), "/", `\`))
+	}
+	return []string{write, "go get modernc.org/sqlite"}
+}
+
+var goos = runtime.GOOS
+
+// MissingDriver says which commands link a SQLite driver, when lyn.json names a SQLite database and the app has no
+// driver for it. Otherwise it is "".
+func MissingDriver() string {
+	connMu.RLock()
+	defer connMu.RUnlock()
+	if needsDriver == "" || conns[defName] != nil || lazyConfigs[defName].driver != "" {
+		return ""
+	}
+	return "The app has no database yet: Go needs a driver for SQLite. Run these two commands in the app's folder:\n  " +
+		strings.Join(SQLiteSteps(needsDriver), "\n  ")
+}
+
 // UseProject applies lyn.json's database settings to app (app/boot.go calls it):
 //
 //   - MigrationsDir becomes lyn.json's "migrations" (default database/migrations);
@@ -32,19 +71,25 @@ func UseProject(app *lyn.App) bool {
 		return Default() != nil
 	}
 	MigrationsDir = app.MigrationsDir()
-	connMu.RLock()
+	file := app.DatabasePath()
+	driver := sqliteDriver()
+	connMu.Lock()
+	needsDriver = ""
 	_, open := conns[defName]
 	_, lazy := lazyConfigs[defName]
-	connMu.RUnlock()
+	if !open && !lazy && file != "" && driver == "" {
+		if needsDriver = app.Config.Bootstrap; needsDriver == "" {
+			needsDriver = "app/boot.go"
+		}
+	}
+	connMu.Unlock()
 	if open || lazy {
 		return true
 	}
-	path := app.DatabasePath()
-	driver := sqliteDriver()
-	if path == "" || driver == "" {
+	if file == "" || driver == "" {
 		return false
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	Register(driver, path)
+	_ = os.MkdirAll(filepath.Dir(file), 0o755)
+	Register(driver, file)
 	return true
 }

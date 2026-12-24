@@ -49,6 +49,10 @@ func TestConsoleCommandsReplaceTheWebServer(t *testing.T) {
 	if code := start(); code != any(exited(1)) {
 		t.Fatalf("unknown command: exit %v", code)
 	}
+	consoleEnv = []string{"schedule:list"}
+	if code := start(); code != any(exited(0)) {
+		t.Fatalf("an app without the scheduler has no tasks, which is no mistake: exit %v", code)
+	}
 	if _, err := os.Stat(consoleReady); err != nil {
 		t.Fatal("the CLI must learn that the app reached its console:", err)
 	}

@@ -39,10 +39,10 @@ func runInApp(cmd string, args []string, stdout, stderr io.Writer) int {
 		// The minute cron started this command in, even when the build crosses into the next one.
 		pass = append(pass, "--at="+time.Now().Format(time.RFC3339))
 	}
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 1
+	dir, err := appFolder(dir)
+	absDir, aerr := filepath.Abs(dir)
+	if err = errors.Join(err, aerr); err != nil {
+		return failWith(stderr, err)
 	}
 	if _, err := os.Stat(filepath.Join(absDir, "go.mod")); err != nil {
 		fmt.Fprintf(stderr, "Error: no go.mod in %s: run lyn %s in your app's folder, or pass --app=<folder>.\n", absDir, cmd)

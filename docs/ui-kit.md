@@ -967,7 +967,7 @@ path, err := ui.InstallRemote(ctx, "", "", "DataTable", ".") // downloads, compi
 ## Common mistakes
 
 **`lyn build` fails with `package app/ui/components is not in std`.**
-Cause: the import path doesn't start with your module name. `lyn check` doesn't catch this; `lyn build` does.
+Cause: the import path doesn't start with your module name.
 Fix: use the first line of `go.mod`: `module my-shop` means `import "my-shop/ui/components"`.
 
 **`lyn check` says `<DataTable> is missing required prop "pageSize"`.**
