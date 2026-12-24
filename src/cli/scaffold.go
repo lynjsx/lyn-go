@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
+	"unicode"
 
 	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
@@ -58,6 +58,9 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 		return err
 	}
 	appName := filepath.Base(abs)
+	if strings.IndexFunc(appName, unicode.IsControl) >= 0 {
+		return fmt.Errorf("the go command can't build in a folder called %q: choose another name", appName)
+	}
 	modName := sanitizeModName(appName)
 
 	if !validPreset(preset) {
@@ -208,22 +211,20 @@ func ScaffoldApp(dir, preset string, opts ...ScaffoldOptions) error {
 		files[rel] = content
 	}
 
+	if !force {
+		entries, _ := os.ReadDir(abs)
+		for _, e := range entries {
+			if e.Name() != ".git" && e.Name() != ".DS_Store" {
+				return fmt.Errorf("%s isn't empty (it has %s), choose another folder name: %w", abs, e.Name(), ErrFileExists)
+			}
+		}
+	}
+
 	rels := make([]string, 0, len(files))
 	for rel := range files {
 		rels = append(rels, rel)
 	}
 	sort.Strings(rels)
-	if !force {
-		for _, rel := range rels {
-			full := filepath.Join(abs, filepath.FromSlash(rel))
-			if _, err := os.Lstat(full); err == nil {
-				return fmt.Errorf("%s: %w", full, ErrFileExists)
-			}
-			if there := source.Existing(full); source.Is(full) && there != "" {
-				return fmt.Errorf("%s: %w", there, ErrFileExists)
-			}
-		}
-	}
 	for _, rel := range rels {
 		full := filepath.Join(abs, filepath.FromSlash(rel))
 		if there := source.Existing(full); source.Is(full) && there != "" {
@@ -308,6 +309,43 @@ func validPreset(p string) bool {
 // folder that ui/ has already is used where it is; any other goes under the components folder. New folders are
 // lowercase, as the package they hold.
 func ScaffoldComponent(projectDir, namePath string, island bool, opts ...ScaffoldOptions) (string, error) {
+	compName := namePath[strings.LastIndex(strings.TrimRight(filepath.ToSlash(namePath), "/"), "/")+1:]
+	compName = strings.TrimRight(compName, "/")
+	return scaffoldNode(projectDir, namePath, func(pkg string) string {
+		if island {
+			return fmt.Sprintf(`package %s
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func %s() lyn.Node {
+	count := lyn.State(0)
+
+	return (
+		<div>
+			<p>Count: {count}</p>
+			<button onClick={() => count++}>Increment</button>
+		</div>
+	)
+}
+`, pkg, compName)
+		}
+		return fmt.Sprintf(`package %s
+
+import "github.com/lynjsx/lyn-go/lyn"
+
+func %s(title string) lyn.Node {
+	return (
+		<section>
+			<h2>{title}</h2>
+		</section>
+	)
+}
+`, pkg, compName)
+	}, opts)
+}
+
+// scaffoldNode writes the file of one component: content gets its package's name.
+func scaffoldNode(projectDir, namePath string, content func(pkg string) string, opts []ScaffoldOptions) (string, error) {
 	parts := strings.Split(strings.Trim(filepath.ToSlash(namePath), "/"), "/")
 	for _, p := range parts {
 		if err := validateGoIdent("component path segment", p); err != nil {
@@ -341,38 +379,7 @@ func ScaffoldComponent(projectDir, namePath string, island bool, opts ...Scaffol
 		outPath = there // whichever ending it has: never a second file with the same component
 	}
 
-	var content string
-	if island {
-		content = fmt.Sprintf(`package %s
-
-import "github.com/lynjsx/lyn-go/lyn"
-
-func %s() lyn.Node {
-	count := lyn.State(0)
-
-	return (
-		<div>
-			<p>Count: {count}</p>
-			<button onClick={() => count++}>Increment</button>
-		</div>
-	)
-}
-`, pkg, compName)
-	} else {
-		content = fmt.Sprintf(`package %s
-
-import "github.com/lynjsx/lyn-go/lyn"
-
-func %s(title string) lyn.Node {
-	return (
-		<section>
-			<h2>{title}</h2>
-		</section>
-	)
-}
-`, pkg, compName)
-	}
-	if err := writeNewFile(outPath, []byte(content), forceOpt(opts)); err != nil {
+	if err := writeNewFile(outPath, []byte(content(pkg)), forceOpt(opts)); err != nil {
 		return "", err
 	}
 	return outPath, nil
@@ -388,7 +395,7 @@ func ScaffoldMigration(projectDir, name string, opts ...ScaffoldOptions) (string
 	if err := os.MkdirAll(migDir, 0o755); err != nil {
 		return "", err
 	}
-	stamp := time.Now().UTC().Format("20060102_150405")
+	stamp := scaffold.MigrationStamp(migDir)
 	fileName := fmt.Sprintf("%s_%s.sql", stamp, sanitizeModName(name))
 	outPath := filepath.Join(migDir, fileName)
 	content := `-- up

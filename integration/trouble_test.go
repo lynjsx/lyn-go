@@ -112,7 +112,7 @@ func TestARunningAppWithoutItsDatabase(t *testing.T) {
 	check := func(when string, admin, api int) {
 		t.Helper()
 		for _, headers := range [][]string{nil, {"Cookie", "lyn_session=abcdefghijklmnopqrstuvwxyz0123456789; other=1"}} {
-			for path, want := range map[string]int{"/": 200, "/plain": 200, "/dashboard": 200, "/nothing": 404} {
+			for path, want := range map[string]int{"/": 200, "/plain": 200, "/login": 200, "/dashboard": 302, "/nothing": 404} {
 				if status, _, body := s.ask(t, "GET", path, "", headers...); status != want || strings.Contains(body, "SQLITE") || strings.Contains(body, "not a database") {
 					t.Errorf("%s: %s = %d, want %d: %s", when, path, status, want, body)
 				}

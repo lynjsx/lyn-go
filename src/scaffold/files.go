@@ -24,12 +24,19 @@ func WriteNewFile(path string, content []byte, force bool) error {
 			}
 		}
 	}
-	f, err := os.OpenFile(path, flags, 0o644)
+	mode := fs.FileMode(0o644)
+	if filepath.Base(path) == ".env" { // it has the app's key
+		mode = 0o600
+	}
+	f, err := os.OpenFile(path, flags, mode)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("%s: %w", path, ErrFileExists)
 		}
 		return err
+	}
+	if mode == 0o600 {
+		_ = f.Chmod(mode) // one that was there already
 	}
 	_, werr := f.Write(content)
 	if cerr := f.Close(); werr == nil {

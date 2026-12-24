@@ -219,7 +219,7 @@ APP_ENV=staging ./myapp     # reads .env.local, then .env.staging, then .env (fi
 Lyn's own switch between development and production reads `APP_ENV` and `LYN_ENV`: `development`, `dev`, `local`, `test`
 and `testing` are development (in any case), every other name is production, `staging` too. A name other than
 `production` and `prod` gets a warning in the log, since it may be a typing mistake. With neither variable the app runs as in
-development.
+development, but a binary that `lyn build` made runs in production.
 
 On a server, prefer real environment variables over files: set them in your systemd unit, Docker
 `environment:` section or hosting dashboard. `LoadEnv` skips missing files, so the same binary

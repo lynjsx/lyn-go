@@ -71,6 +71,8 @@ var lynExports = map[string]bool{
 	"DefineContext":              true,
 	"EffectivePermissions":       true,
 	"Element":                    true,
+	"Embed":                      true,
+	"EmbeddedDir":                true,
 	"EncodeLocation":             true,
 	"EndpointOptions":            true,
 	"EndpointRoute":              true,

@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +79,15 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	cmd := args[0]
 	rest := args[1:]
+	if name, ok := commandAliases[cmd]; ok {
+		cmd = name
+	}
+	fail := func(err error) int { return failWith(stderr, err) }
+	if cmd != "new" || len(rest) > 0 && !strings.HasPrefix(rest[0], "-") { // (lyn new --help shows its usage)
+		if err := checkOptions(cmd, rest); err != nil {
+			return fail(err)
+		}
+	}
 
 	switch cmd {
 	case "new":
@@ -126,18 +134,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				tidyFailed = true
 			}
 		}
-		fmt.Fprintf(stdout, "Created Lyn-Go app in %s\nNext:\n  cd %s\n", dir, dir)
-		if !ok {
-			// This lyn binary can't tell which lyn-go it belongs to: let the go command pick the newest.
-			fmt.Fprintf(stdout, "  go get %s@latest\n", lynGoModule)
-		} else if tidyFailed {
-			fmt.Fprintln(stdout, "  go mod tidy")
-		}
-		if runtime.GOOS == "windows" {
-			fmt.Fprintln(stdout, `  .\dev`)
-		} else {
-			fmt.Fprintln(stdout, "  ./dev")
-		}
+		printNext(stdout, dir, preset, ok, tidyFailed)
 		return 0
 
 	case "check":
@@ -151,10 +148,18 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				target = rest[i]
 			}
 		}
+		target, err := appFolder(target)
+		if err != nil {
+			return fail(err)
+		}
 		res, err := safeCompileProject(target, false)
 		if err != nil && res == nil {
-			fmt.Fprintf(stderr, "Error: %v\n", err)
-			return 1
+			return fail(err)
+		}
+		if len(res.Errors) == 0 {
+			if err := checkTypes(target, res, stderr); err != nil {
+				return fail(err)
+			}
 		}
 		return PrintCheck(stdout, res, format)
 
@@ -167,6 +172,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			} else if !strings.HasPrefix(a, "-") {
 				target = a
 			}
+		}
+		target, err := appFolder(target)
+		if err != nil {
+			return fail(err)
 		}
 		res, err := safeCompileProject(target, false)
 		if err != nil && res == nil {
@@ -261,22 +270,29 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				target = rest[i]
 			}
 		}
+		target, err := appFolder(target)
+		if err != nil {
+			return fail(err)
+		}
 		res, err := safeCompileProject(target, true)
 		if res != nil && len(res.Errors) > 0 {
 			return PrintCheck(stderr, res, "text")
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "Error: %v\n", err)
-			return 1
+			return fail(err)
 		}
 		absDir, _ := filepath.Abs(target)
 		if outBin == "" {
 			outBin = filepath.Join(absDir, "dist", filepath.Base(absDir))
 		}
 		_ = os.MkdirAll(filepath.Dir(outBin), 0o755)
-		buildArgs := []string{"build", "-ldflags=-s -w"}
-		if res.OverlayPath != "" {
-			buildArgs = append(buildArgs, "-overlay="+res.OverlayPath)
+		overlay, notes, err := embedFiles(absDir, res)
+		if err != nil {
+			return fail(err)
+		}
+		buildArgs := []string{"build", "-ldflags=-s -w -X " + lynGoModule + "/lyn.builtFor=production"}
+		if overlay != "" {
+			buildArgs = append(buildArgs, "-overlay="+overlay)
 		}
 		buildArgs = append(buildArgs, "-o", outBin, ".")
 		c := exec.Command("go", buildArgs...)
@@ -288,6 +304,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "Built single binary: %s (%d source file(s))\n", outBin, len(res.Compiled))
+		for _, note := range notes {
+			fmt.Fprintln(stdout, note)
+		}
 		return 0
 
 	case "debug":
@@ -342,7 +361,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	case "serve":
-		opts := parseServeOptions(rest)
+		opts, err := parseServeOptions(rest)
+		if err != nil {
+			return fail(err)
+		}
 		ctx, stop := newSignalContext()
 		defer stop()
 		if err := dev.Serve(ctx, opts); err != nil {
@@ -386,9 +408,28 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Cleared %d generated artifact(s) in %s\n", removed, target)
 		return 0
 
-	case "make":
+	case "make:page":
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			fmt.Fprintln(stderr, "Usage: lyn make:page <Name> [dir]")
+			return 1
+		}
+		dir, err := appFolder(firstPositional(rest[1:], "."))
+		if err != nil {
+			return fail(err)
+		}
+		p, address, err := ScaffoldPage(dir, rest[0], ScaffoldOptions{Force: hasFlag(rest[1:], "--force")})
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(stdout, "Created page: %s\n", p)
+		if address != "" {
+			fmt.Fprintf(stdout, "Its address: %s%s\n", appAddress(dir), address)
+		}
+		return 0
+
+	case "make:component":
 		if len(rest) == 0 {
-			fmt.Fprintln(stderr, "Usage: lyn make <Folder/Name> [dir] [--island]")
+			fmt.Fprintln(stderr, "Usage: lyn make:component <Folder/Name> [dir] [--island]")
 			return 1
 		}
 		name := rest[0]
@@ -400,6 +441,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			} else if !strings.HasPrefix(a, "-") {
 				dir = a
 			}
+		}
+		dir, err := appFolder(dir)
+		if err != nil {
+			return fail(err)
 		}
 		p, err := ScaffoldComponent(dir, name, island, ScaffoldOptions{Force: hasFlag(rest[1:], "--force")})
 		if err != nil {
@@ -415,7 +460,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		name := rest[0]
-		dir := firstPositional(rest[1:], ".")
+		dir, err := appFolder(firstPositional(rest[1:], "."))
+		if err != nil {
+			return fail(err)
+		}
 		p, err := ScaffoldMigration(dir, name, ScaffoldOptions{Force: hasFlag(rest[1:], "--force")})
 		if err != nil {
 			fmt.Fprintf(stderr, "Error: %v\n", err)
@@ -430,12 +478,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		name := rest[0]
-		dir := firstPositional(rest[1:], ".")
+		dir, err := appFolder(firstPositional(rest[1:], "."))
+		if err != nil {
+			return fail(err)
+		}
 		so := ScaffoldOptions{Force: hasFlag(rest[1:], "--force")}
-		var (
-			p   string
-			err error
-		)
+		var p string
 		switch cmd {
 		case "make:model":
 			p, err = ScaffoldModel(dir, name, so)
@@ -467,21 +515,32 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	case "ui:add":
 		if len(rest) == 0 {
-			fmt.Fprintln(stderr, "Usage: lyn ui:add <Name> [dir]")
+			fmt.Fprintln(stderr, "Usage: lyn ui:add <Name>|--all [dir]")
 			return 1
 		}
-		name := rest[0]
-		dir := "."
-		if len(rest) > 1 && !strings.HasPrefix(rest[1], "-") {
-			dir = rest[1]
+		names := []string{rest[0]}
+		if hasFlag(rest, "--all") {
+			names = names[:0]
+			for _, c := range ui.Catalog() {
+				names = append(names, c.Name)
+			}
+		} else {
+			rest = rest[1:]
 		}
-		p, err := ui.Add(name, dir, ui.InstallOptions{Force: hasFlag(rest, "--force")})
+		dir, err := appFolder(firstPositional(rest, "."))
 		if err != nil {
-			fmt.Fprintf(stderr, "Error: %v\n", err)
-			return 1
+			return fail(err)
 		}
-		fmt.Fprintf(stdout, "Installed UI component: %s\n", p)
-		return 0
+		code := 0
+		for _, name := range names {
+			p, err := ui.Add(name, dir, ui.InstallOptions{Force: hasFlag(rest, "--force")})
+			if err != nil {
+				code = fail(err)
+				continue
+			}
+			fmt.Fprintf(stdout, "Installed UI component: %s\n", p)
+		}
+		return code
 
 	case "ui:export":
 		if len(rest) < 2 {
@@ -500,9 +559,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "Usage: lyn ui:install <bundle.lyn-ui.json> [dir]")
 			return 1
 		}
-		dir := "."
-		if len(rest) > 1 && !strings.HasPrefix(rest[1], "-") {
-			dir = rest[1]
+		dir, err := appFolder(firstPositional(rest[1:], "."))
+		if err != nil {
+			return fail(err)
 		}
 		p, err := ui.Install(rest[0], dir, ui.InstallOptions{Force: hasFlag(rest, "--force")})
 		if err != nil {
@@ -522,14 +581,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runToolexec(rest, stdout, stderr)
 
 	default:
-		fmt.Fprintf(stderr, "Unknown command %q\n\n", cmd)
-		printUsage(stderr)
+		fmt.Fprintf(stderr, "Unknown command %q. lyn has: %s (see lyn help)\n", cmd, strings.Join(commandNames, " "))
 		return 1
 	}
 }
 
 // parseServeOptions reads `lyn serve`'s flags. Without --port, lyn.json's "port" (default 8080) is used.
-func parseServeOptions(rest []string) dev.ServeOptions {
+func parseServeOptions(rest []string) (dev.ServeOptions, error) {
 	opts := dev.ServeOptions{Target: ".", Host: "127.0.0.1", Port: 8080, Hot: true}
 	for i := 0; i < len(rest); i++ {
 		if v, next, ok := parseFlagValue(rest, i, "--host"); ok {
@@ -561,6 +619,11 @@ func parseServeOptions(rest []string) dev.ServeOptions {
 			opts.Target = rest[i]
 		}
 	}
+	target, err := appFolder(opts.Target)
+	if err != nil {
+		return opts, err
+	}
+	opts.Target = target
 	portSet := false
 	for i := range rest {
 		if rest[i] == "--port" || strings.HasPrefix(rest[i], "--port=") {
@@ -577,7 +640,7 @@ func parseServeOptions(rest []string) dev.ServeOptions {
 			opts.Port = cfg.Port
 		}
 	}
-	return opts
+	return opts, nil
 }
 
 func runSplitPlan(args []string, stdout, stderr io.Writer) int {
@@ -603,6 +666,10 @@ func runSplitPlan(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	target, err := appFolder(target)
+	if err != nil {
+		return failWith(stderr, err)
+	}
 	res, err := safeCompileProject(target, false)
 	if err != nil && res == nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
@@ -661,14 +728,15 @@ Usage:
                                               Scaffold a new Lyn-Go project (never overwrites without --force);
                                               --ext=lgo names its source files .lgo instead of .lyng
   lyn serve [target] [--host=] [--port=] [--reuse] [--split] [--replicas=N] [--service=name]
-                                              Dev server with live HMR, split cluster & Lyn Studio (/_lyn/studio)
+                                              Dev server with live HMR, split cluster & Lyn Studio (/_lyn/studio); also: dev
   lyn split:plan [target] [--replicas=N] [--port=P] [--json]
                                               Show discovered //lyn:service workers & LYN_SPLIT_SERVICES plan
   lyn lsp                                     Start built-in LSP 3.17 JSON-RPC 2.0 language server over stdio
-  lyn check [target] [--format=text|github|json] Check all .lyng files for errors
+  lyn check [target] [--format=text|github|json] Check all .lyng files for errors, and the types of the app's Go code
   lyn list [target] [--json]                  List pages, JSON endpoints, components, and RPCs
   lyn compile <file.lyng|dir> [--out-go=] [--out-js=] Compile .lyng source to Go + JS
-  lyn build [target] [--out=<bin>]            Compile .lyng files and build a single Go binary
+  lyn build [target] [--out=<bin>]            Compile .lyng files and build a single Go binary, with public/, lyn.json
+                                              and the .sql migrations in it; it runs in production by default
   lyn debug [target] [-- dlv args]            Debug the server render in Delve, breakpoints set on .lyng lines
   lyn test [go test flags] [packages]         Compile, then go test with the overlay (-cover and -coverprofile work)
   lyn cover -func=<profile> | -html=<profile> [-o file.html]
@@ -687,17 +755,20 @@ Usage:
   lyn migrate:status [--json]                 List migrations: ran or pending
                                               queue:*, schedule:* and migrate* take --app=<folder>; a built app runs
                                               them too: ./dist/app queue:work
-  lyn make <Folder/Name> [dir] [--island]     Generate a new .lyng component (make* commands accept --force)
+  lyn make:page <Name> [dir]                  Write a page: About is ui/pages/about.lyng, at /about
+  lyn make:component <Folder/Name> [dir] [--island]
+                                              Generate a new .lyng component (make:* commands accept --force); also: make
   lyn make:model <Name> [dir]                 Generate a Go model & Repo[T]
   lyn make:migration <name> [dir]             Generate a new SQL migration
-  lyn make:crud <Model> [dir] [--fields=title:string,done:boolean]
-                                              Generate a page to list, edit and delete a table's rows
+  lyn make:crud <Model> [dir] [--fields=title:string,done:boolean] [--ability=<name>|--public]
+                                              Generate a page to list, edit and delete a table's rows, for people who
+                                              are signed in; with fields it writes the table's migration too
   lyn make:seeder <Name> [dir]                Generate a database seeder
   lyn make:job <Name> [dir]                   Generate a background queue job
   lyn make:workflow <Name> [dir]              Generate a durable step-journaled workflow
   lyn make:mail <Name> [dir]                  Generate a mailer helper
   lyn ui:list                                 List built-in shareable UI Kit components
-  lyn ui:add <Name> [dir]                     Install a built-in UI component into ui/components/
+  lyn ui:add <Name>|--all [dir]               Install a built-in UI component, or all of them, into ui/components/
   lyn ui:export <file.lyng> <out.lyn-ui.json> Package a .lyng component into a portable bundle
   lyn ui:install <bundle.lyn-ui.json> [dir]   Install a .lyn-ui.json component bundle
 `)

@@ -87,22 +87,43 @@ That's the whole feature:
 
 ## Quickstart
 
-Get the source, build the `lyn` command and create an app:
+**What the machine needs:** Go 1.24 or newer and git. macOS: `brew install go`. Ubuntu and Debian have an old Go: take the
+one from [go.dev/dl](https://go.dev/dl/) (for ARM, `arm64` instead of `amd64`):
+
+```bash
+curl -LO https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.27.5.linux-amd64.tar.gz
+echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.profile && . ~/.profile
+```
+
+Create an app. `lyn new` prints the steps that follow, and you can copy them:
+
+```bash
+go run github.com/lynjsx/lyn-go/cmd/lyn@latest new my-app
+cd my-app
+printf 'package app\n\nimport _ "modernc.org/sqlite"\n' > app/sqlite.go
+go get modernc.org/sqlite
+./dev migrate
+./dev
+```
+
+Open <http://127.0.0.1:8080>, and make your account at <http://127.0.0.1:8080/register>. (The first two lines add a driver for
+SQLite, which is your app's own choice, as lyn-go has no dependencies. An app made with `--minimal` has no sign-in and needs only
+`./dev`.) `./dev` is the app's own `lyn` command: `./dev check`, `./dev build`, `./dev make:page About`. On Windows it is `.\dev`.
+
+To have `lyn` in every folder, install it, and let the shell find Go's folder of programs:
+
+```bash
+go install github.com/lynjsx/lyn-go/cmd/lyn@latest
+echo 'export PATH="$PATH:$(go env GOPATH)/bin"' >> ~/.profile && . ~/.profile   # macOS: ~/.zshrc
+```
+
+The example apps are in the repository. Check one and list its routes:
 
 ```bash
 git clone https://github.com/lynjsx/lyn-go.git
 cd lyn-go
 go build -o ./bin/lyn ./cmd/lyn
-./bin/lyn new my-app
-cd my-app
-./dev
-```
-
-On Windows, start the app with `.\dev`. To run `lyn` from any folder, install it with `./setup` ([tutorial](docs/tutorial.md)).
-
-The example apps are in the `lyn-go` folder. Check one and list its routes:
-
-```bash
 ./bin/lyn check examples/site
 ./bin/lyn list examples/site
 ```
@@ -129,20 +150,20 @@ Build a standalone production binary:
 
 | Command | Description |
 |---|---|
-| `lyn new <dir>` | Scaffold a new Lyn-Go application (`--minimal`, `--api`, `--saas`; `--ext=lgo` for `.lgo` files; never overwrites existing files without `--force`) |
+| `lyn new <dir>` | Scaffold a new Lyn-Go application (`--minimal`, `--api`, `--saas`; `--ext=lgo` for `.lgo` files; refuses a folder with files in it, unless you add `--force`) |
 | `lyn serve [target]` | Start live HMR dev server + Lyn Studio (`/_lyn/studio`) & Admin Console (`/_lyn/admin`) (`--host`, `--port`, `--no-hot`, `--reuse`, `--split`, `--replicas=N`, `--service=name`) |
 | `lyn split:plan [target]` | Inspect discovered `//lyn:service` groups and print worker commands + `LYN_SPLIT_SERVICES` (`--replicas=N`, `--port=P`, `--json`) |
 | `lyn lsp` | Start built-in **LSP 3.17** JSON-RPC 2.0 language server over stdio |
-| `lyn check [target]` | Run cross-file compiler & route diagnostics (`--format=text\|github\|json`) |
+| `lyn check [target]` | Run cross-file compiler & route diagnostics, and let Go check the types (`--format=text\|github\|json`) |
 | `lyn list [target]` | List pages, JSON endpoints, components, and server RPC functions (`--json`) |
 | `lyn compile <file\|dir>` | Compile `.lyng` to Go & JS (`--out-go`, `--out-js`) |
 | `lyn debug [target] [-- dlv args]` | Run the app in the Delve debugger, with breakpoints on `.lyng` lines (see [docs/dev.md](docs/dev.md#3-step-through-a-server-function-with-delve)) |
-| `lyn build [target]` | Compile all `.lyng` files and produce a single native Go binary (`--out`) |
+| `lyn build [target]` | Compile all `.lyng` files and produce a single native Go binary (`--out`), with `lyn.json`, `public/` and the `.sql` migrations in it; it runs in production unless `APP_ENV` says otherwise |
 | `lyn queue:status` / `queue:failed` / `queue:retry` / `queue:work` | Inspect queue stats & dead-lettered jobs, retry failed jobs (`--all\|<id>`), or run background worker(s) (`--queue=a,b`, `--concurrency=N`, `--stop-when-empty`), in your app's own binary |
 | `lyn schedule:list` / `schedule:run` / `schedule:work` | List registered cron tasks (`--json`), run due tasks once, or start the foreground scheduler loop, in your app's own binary |
 | `lyn migrate` / `migrate:rollback` / `migrate:status` | Run, undo or list migrations with your app's connection (`--database=name`, `--step=N`, `--json`) |
 | `lyn make:crud <Model>` | Write a page to search, create, edit and delete a table's rows, behind sign-in, and the table's migration (`--fields=title:string,done:boolean`, `--ability=x`, `--public`) |
-| `lyn make <Folder/Name>` | Scaffold a static or `--island` `.lyng` component |
+| `lyn make:page <Name>` / `make:component <Folder/Name>` | Scaffold a page, or a static or `--island` `.lyng` component (`lyn make` is the old name) |
 | `lyn make:model` / `make:migration` / `make:seeder` / `make:job` / `make:workflow` / `make:mail` | Generate typed models, SQL migrations, seeders, queue jobs, durable workflows, and mailers (`--force` to overwrite) |
 | `lyn ui:list` / `ui:add` / `ui:export` / `ui:install` | Browse, install, and bundle shareable `.lyng` UI Kit components |
 | `lyn clear [target]` | Remove `.lyn-cache/` and any generated artifacts |

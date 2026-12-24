@@ -55,7 +55,8 @@ use `auth.SetIdentitySource` (see [Reference](#reference)) instead of passwords.
 ## Quick start
 
 A complete app with sign-up, sign-in, sign-out and a page only signed-in users can see. Create a project
-with `lyn new app` and add these files. If you pick another name, change `app/` in the imports to the
+with `lyn new app --minimal` and add these files. (Without `--minimal`, `lyn new` writes a sign-in for you: `app/users/users.go` and
+`ui/pages/account.lyng`, with the accounts in the database.) If you pick another name, change `app/` in the imports to the
 module name in your `go.mod`.
 
 **File: `users/users.go`** stores users. It's plain Go, kept in memory so the example runs anywhere.

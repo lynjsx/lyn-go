@@ -480,7 +480,7 @@ Fix: let the handler change one variable and compute another from it (`shown := 
 Cause: `lyn.State` (or `lyn.Context`, `lyn.Live`, `lyn.LiveChannel`, `lyn.Call`) is inside an `if`, a loop or a helper function.
 Fix: declare all state at the top of the component function, then use it in conditions.
 
-**`lyn build` fails with `undefined: n` although `lyn check` passed.**
+**`lyn build` fails with `undefined: n`.**
 Cause: an early `return` (for example after `lyn.PageRedirect`) comes before a `lyn.State` line.
 Fix: declare every `lyn.State`, `lyn.Live` and `lyn.LiveChannel` before the first `return`.
 

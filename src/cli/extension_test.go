@@ -79,7 +79,7 @@ func TestNewAppWithTheOtherExtension(t *testing.T) {
 	}
 	only := t.TempDir()
 	writeTree(t, only, map[string]string{"ui/pages/index.lyng": "package pages\n"})
-	if err := ScaffoldApp(only, "minimal", ScaffoldOptions{Extension: "lgo"}); err == nil || !strings.Contains(err.Error(), "index.lyng") {
+	if err := ScaffoldApp(only, "minimal", ScaffoldOptions{Extension: "lgo"}); err == nil || !strings.Contains(err.Error(), "(it has ui)") {
 		t.Errorf("beside the other: %v", err)
 	}
 }
