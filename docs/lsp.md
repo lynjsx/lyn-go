@@ -37,7 +37,7 @@ printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize",
 ```text
 Content-Length: 323
 
-{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["\u003c",":","."," "]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":{"change":1,"openClose":true,"save":{"includeText":true}}},"serverInfo":{"name":"lyn-lsp","version":"0.11.0"}}}
+{"id":1,"jsonrpc":"2.0","result":{"capabilities":{"completionProvider":{"triggerCharacters":["\u003c",":","."," "]},"definitionProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"textDocumentSync":{"change":1,"openClose":true,"save":{"includeText":true}}},"serverInfo":{"name":"lyn-lsp","version":"0.12.0"}}}
 ```
 
 If you see `"name":"lyn-lsp"`, the server works. The `version` is the Lyn-Go release; `lyn version` prints the same number. The command ends by itself because its input ends.
@@ -241,9 +241,9 @@ Pass the file's absolute path: with a relative path the analyzer may not find th
 - Fix: run `lyn test`, keep `lyn serve` running, or run `lyn compile . && go vet -overlay=.lyn-cache/overlay.json ./...`.
 
 **A misspelled component name is not underlined.**
-- Symptom: `<Helo />` (instead of `<Hello />`) shows no error in the editor or in `lyn check`.
-- Cause: the Lyn checks do not report unknown component names today; Go reports them when it builds (`undefined: Helo`).
-- Fix: use completion after `<` to pick component names, and watch the `lyn serve` output.
+- Symptom: `<Helo />` (instead of `<Hello />`) shows no error in the editor.
+- Cause: Go reports unknown component names when it builds (`undefined: Helo`); so do `lyn check` and `lyn serve`.
+- Fix: use completion after `<` to pick component names, and run `lyn check`.
 
 **Components from other files are missing from completion.**
 - Cause: the file is not inside a project, so the server checks it alone. It looks upward from the file for `lyn.json` or `go.mod`.
@@ -283,7 +283,7 @@ Yes. Each message is handled on its own, so an internal error answers that one r
 lyn lsp
 ```
 
-The server communicates over `stdin`/`stdout` with JSON-RPC 2.0 messages and `Content-Length` framing (reporting `serverInfo: { "name": "lyn-lsp", "version": "0.11.0" }`, the Lyn-Go release, which `lyn version` also prints). It exits cleanly on `shutdown` + `exit` (exit code `0`) or EOF; `exit` without `shutdown` exits with code `1`. Unknown requests get a `-32601 Method not found` error; unknown notifications are ignored.
+The server communicates over `stdin`/`stdout` with JSON-RPC 2.0 messages and `Content-Length` framing (reporting `serverInfo: { "name": "lyn-lsp", "version": "0.12.0" }`, the Lyn-Go release, which `lyn version` also prints). It exits cleanly on `shutdown` + `exit` (exit code `0`) or EOF; `exit` without `shutdown` exits with code `1`. Unknown requests get a `-32601 Method not found` error; unknown notifications are ignored.
 
 ### Robustness
 
@@ -306,7 +306,7 @@ Message bodies are capped at `lsp.MaxContentLength` (64 MiB; larger frames are s
 ### Go package API (`src/lsp`)
 
 ```go
-const Version = lyn.Version // the Lyn-Go release, e.g. "0.11.0"
+const Version = lyn.Version // the Lyn-Go release, e.g. "0.12.0"
 var MaxContentLength = 64 << 20
 
 func NewServer(analyzer ...*Analyzer) *Server

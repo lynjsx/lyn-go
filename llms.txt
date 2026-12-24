@@ -1,6 +1,6 @@
-# Lyn Go (.lyng · v0.11.0)
+# Lyn Go (.lyng · v0.12.0)
 
-> Version: v0.11.0 · Canonical: https://lynjsx.com/go/llms.txt · Pinned: https://lynjsx.com/go/v0.11.0/llms.txt
+> Version: v0.12.0 · Canonical: https://lynjsx.com/go/llms.txt · Pinned: https://lynjsx.com/go/v0.12.0/llms.txt
 > Interactive web apps in plain Go with JSX in `.lyng` files. Components are Go functions returning `lyn.Node`; plain/server functions return any other type. The server renders HTML with full Go static typing; reactive expressions/handlers compile to small JavaScript on top of an embedded 3.9 KB gzipped runtime; Go functions called from event handlers become typed RPC endpoints at `POST /_lyn/rpc`. Zero external Go dependencies; Node.js is not required.
 
 ## Verification Loop
@@ -47,7 +47,7 @@ The same keys in every Lyn port ([docs/project-structure.md](docs/project-struct
 }
 ```
 
-`lyn new` writes `lyn.json`, `.env` (random `APP_KEY`), `.gitignore`, `main.go` (package main, calls `app.Boot()`), `app/boot.go` (`.env`, `lyn.FromConfig`, `db.UseProject(app)`, auth), `ui/pages/`, `ui/components/`, `public/`, `database/migrations/`. `"navigation": "mpa"` (old name `"ssr"`) loads whole pages. `"database"` is used only when a SQLite driver is linked in (`import _ "modernc.org/sqlite"`).
+`lyn new` writes `lyn.json`, `.env` (random `APP_KEY`), `.gitignore`, `main.go` (package main, calls `app.Boot()`), `app/boot.go` (`.env`, `lyn.FromConfig`, `db.UseProject(app)`, auth), `ui/pages/`, `ui/components/`, `public/`, `database/migrations/`. `"navigation": "mpa"` (old name `"ssr"`) loads whole pages. `"database"` is used only when a SQLite driver is linked in: `app/sqlite.go` with `package app` and `import _ "modernc.org/sqlite"`, then `go get modernc.org/sqlite`. The default and `--saas` starters have `/login`, `/register` and `/dashboard` (`app/users/users.go`, `ui/pages/account.lyng`).
 
 ## Writing `.lyng` Files
 
@@ -116,7 +116,7 @@ func Index() lyn.Node {
 - **Storage** keys containing `..`, `.`, `\`, `?`, `#` or control characters return `storage.ErrInvalidPath`.
 - **Jobs & data**: database queue jobs are delivered at least once (make handlers idempotent); `Repo[T]` needs `Fillable`, `Guarded` or `Unguarded: true`; notify webhooks cannot reach private addresses unless `AllowPrivateWebhooks`; split-service workers require `INTERNAL_SERVICE_KEY`.
 - **WebSockets/SSE**: cross-origin pages must be listed in `Hub.AllowedOrigins` / `live.SetAllowedOrigins`.
-- **CLI**: `lyn new`, `make:*` and `ui:add` never overwrite existing files without `--force`.
+- **CLI**: `lyn new`, `make:*` and `ui:add` never overwrite existing files without `--force`; `lyn new` refuses a folder with files. Unknown options are errors. `lyn build` embeds `lyn.json`, `public/` and `.sql` migrations, and its binary runs in production by default.
 
 ## Conditions in a component's body
 

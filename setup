@@ -16,7 +16,7 @@ echo "  in $bin"
 
 found=$(command -v lyn || true)
 if [ "$found" = "$bin/lyn" ]; then
-	echo "Create an app:  lyn new my-app && cd my-app && ./dev"
+	echo "Create an app:  lyn new my-app     (it says what comes next)"
 	exit 0
 fi
 echo
@@ -28,4 +28,4 @@ fi
 echo "Run this line now, and add it to your shell's startup file (such as ~/.zshrc or ~/.bashrc) to keep it:"
 echo "  export PATH=\"$bin:\$PATH\""
 echo
-echo "Then create an app:  lyn new my-app && cd my-app && ./dev"
+echo "Then create an app:  lyn new my-app     (it says what comes next)"

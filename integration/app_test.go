@@ -37,7 +37,7 @@ func lynCommand(t *testing.T, args ...string) string {
 }
 
 // newApp makes an app whose files change gives; its go.mod has this module's drivers.
-func newApp(t *testing.T, files map[string]string) *app {
+func newApp(t *testing.T, files map[string]string, options ...string) *app {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds an app")
@@ -47,7 +47,7 @@ func newApp(t *testing.T, files map[string]string) *app {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "shop")
-	lynCommand(t, "new", dir)
+	lynCommand(t, append([]string{"new", dir}, options...)...)
 	mod, err := os.ReadFile("go.mod")
 	if err != nil {
 		t.Fatal(err)
@@ -56,14 +56,10 @@ func newApp(t *testing.T, files map[string]string) *app {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boot, err := os.ReadFile(filepath.Join(dir, "app/boot.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	all := map[string]string{
-		"go.mod":      strings.Replace(strings.Replace(string(mod), "module lyn-integration", "module shop", 1), "lyn-go => ..", "lyn-go => "+root, 1),
-		"go.sum":      string(sum),
-		"app/boot.go": strings.Replace(string(boot), `// _ "modernc.org/sqlite"`, `_ "modernc.org/sqlite"`, 1),
+		"go.mod":        strings.Replace(strings.Replace(string(mod), "module lyn-integration", "module shop", 1), "lyn-go => ..", "lyn-go => "+root, 1),
+		"go.sum":        string(sum),
+		"app/sqlite.go": "package app\n\nimport _ \"modernc.org/sqlite\"\n", // what lyn new says to write
 	}
 	for name, content := range files {
 		all[name] = content
@@ -160,6 +156,18 @@ func (a *app) start(t *testing.T, env ...string) *server {
 		return err == nil
 	})
 	return s
+}
+
+// console runs a command of the built app and returns what it says.
+func (a *app) console(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(a.bin, args...)
+	cmd.Dir = a.dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out)
+	}
+	return string(out)
 }
 
 // ask sends a request and returns the answer's status, headers and body. Redirects are answers too.

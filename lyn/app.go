@@ -28,6 +28,7 @@ import (
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
 	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/internal/source"
+	"github.com/lynjsx/lyn-go/src/config"
 )
 
 // ProjectConfig mirrors `lyn.json` in a Lyn Go project.
@@ -376,7 +377,11 @@ func FromConfig(path string) *App {
 	if err == nil {
 		app.BaseDir = filepath.Dir(abs)
 	}
+	setEmbedBase(app.BaseDir)
 	cfg, err := ReadProjectConfig(path)
+	if built := embeddedConfig(); built != nil && missingFolder(path) {
+		_, err = cfg.read(built) // the binary of `lyn build`, without the project beside it
+	}
 	if err != nil {
 		log.Printf("lyn: %v", err)
 	}
@@ -936,15 +941,15 @@ func (a *App) servePublicFile(w http.ResponseWriter, r *http.Request) bool {
 	}
 	full := filepath.Join(pub, cleaned)
 	info, err := os.Stat(full)
-	if err != nil || info.IsDir() {
-		return false
+	if err != nil {
+		return r.URL.Path == plainPath(cleaned) && serveEmbedded(w, r, pub, filepath.ToSlash(cleaned))
 	}
-	if !withinRealRoot(pub, full) {
+	if info.IsDir() || !withinRealRoot(pub, full) {
 		return false
 	}
 	// One path per file: middleware that guards "/private/" saw what was asked for ("//private/x"),
 	// not the cleaned path that is served.
-	if plain := "/" + strings.TrimLeft(filepath.ToSlash(cleaned), "/"); r.URL.Path != plain {
+	if plain := plainPath(cleaned); r.URL.Path != plain {
 		target := a.basePath + (&url.URL{Path: plain, RawQuery: r.URL.RawQuery}).String()
 		w.Header().Set("Location", target)
 		w.WriteHeader(http.StatusPermanentRedirect)
@@ -1027,6 +1032,9 @@ func (a *App) ListenAndServe(addr string) error {
 func (a *App) MustRun() {
 	RunConsole()
 	addr := a.listenAddr()
+	if IsProduction() && len(config.Env("APP_KEY")) < MinSecretBytes {
+		log.Printf("lyn: WARNING: APP_KEY isn't set (or is shorter than %d bytes): in production, tokens and sealed cookies are refused without it. Set it in the environment, or in .env beside the app", MinSecretBytes)
+	}
 	log.Printf("Lyn listening on http://%s", addr)
 	if err := a.ListenAndServe(addr); err != nil {
 		log.Fatal(err)

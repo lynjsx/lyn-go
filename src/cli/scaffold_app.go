@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/lynjsx/lyn-go/src/db"
 )
 
 // The files `lyn new` writes: the standard layout every Lyn port shares (docs/project-structure.md).
@@ -53,7 +55,7 @@ func appFiles(folder, modName, preset string) map[string]string {
 	name := appTitle(folder)
 	withAuth := preset == "default" || preset == "saas"
 
-	goMod := fmt.Sprintf("module %s\n\ngo 1.24\n", modName)
+	goMod := fmt.Sprintf("module %s\n\ngo 1.24.0\n", modName)
 	if req, ok := lynGoRequirement(); ok {
 		goMod += "\n" + req
 	}
@@ -86,8 +88,12 @@ APP_KEY=` + newAppKey() + `
 		".gitignore": `.env
 .lyn-cache/
 dist/
-database/*.sqlite
-database/*.sqlite-*
+build/
+*.sqlite
+*.sqlite-*
+*.db
+cover.out
+__debug_bin*
 `,
 		"main.go": `package main
 
@@ -105,7 +111,7 @@ func main() {
 	a.MustRun()
 }
 `,
-		"app/boot.go": bootFile(withAuth),
+		"app/boot.go": bootFile(modName, withAuth),
 		"public/site.css": `body { margin: 0; font: 16px/1.6 system-ui, -apple-system, sans-serif; color: #1f2937; background: #fff; }
 .site { max-width: 780px; margin: 0 auto; padding: 24px; }
 nav { display: flex; gap: 16px; align-items: center; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; margin-bottom: 28px; }
@@ -212,43 +218,58 @@ func Index() lyn.Node {
 	case "minimal":
 		files["database/migrations/.gitkeep"] = ""
 	case "default":
-		files["ui/pages/dashboard.lyng"] = dashboardPage
-		files["database/migrations/20260101_000000_create_users.sql"] = usersMigration
+		files["ui/pages/dashboard.lyng"] = strings.ReplaceAll(dashboardPage, "MODULE", modName)
+		files["database/migrations/2026_01_01_000000_create_users.sql"] = usersMigration
 	case "saas":
-		files["ui/pages/dashboard.lyng"] = dashboardPage
+		files["ui/pages/dashboard.lyng"] = strings.ReplaceAll(dashboardPage, "MODULE", modName)
 		files["ui/pages/projects.lyng"] = projectsPage
-		files["ui/pages/settings.lyng"] = settingsPage
-		files["database/migrations/20260101_000000_create_users.sql"] = usersMigration
-		files["database/migrations/20260101_000100_create_projects.sql"] = projectsMigration
+		files["ui/pages/settings.lyng"] = strings.ReplaceAll(settingsPage, "MODULE", modName)
+		files["database/migrations/2026_01_01_000000_create_users.sql"] = usersMigration
+		files["database/migrations/2026_01_01_000100_create_projects.sql"] = projectsMigration
 	case "api":
 		files["ui/api/items.lyng"] = itemsAPI
-		files["database/migrations/20260101_000000_create_items.sql"] = itemsMigration
+		files["database/migrations/2026_01_01_000000_create_items.sql"] = itemsMigration
+	}
+	if withAuth {
+		files["app/users/users.go"] = usersFile
+		files["ui/pages/account.lyng"] = strings.ReplaceAll(accountPages, "MODULE", modName)
 	}
 	return files
 }
 
-func bootFile(withAuth bool) string {
+func bootFile(modName string, withAuth bool) string {
 	imports := `	"github.com/lynjsx/lyn-go/lyn"
-`
-	if withAuth {
-		imports += `	"github.com/lynjsx/lyn-go/src/auth"
-`
-	}
-	imports += `	"github.com/lynjsx/lyn-go/src/config"
-	"github.com/lynjsx/lyn-go/src/db"
-	// A SQLite driver for lyn.json's "database" (database/app.sqlite). lyn-go has no dependencies of its own,
-	// so the app picks one: run   go get modernc.org/sqlite   and remove the // on the next line.
-	// _ "modernc.org/sqlite"
 `
 	authCode := ""
 	if withAuth {
+		imports = `	"log"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+	"github.com/lynjsx/lyn-go/src/cache"
+`
 		authCode = `
-	// Sign-in: tokens and signed cookies use APP_KEY; //lyn:auth admin asks this gate
+	// Sign-in: the accounts are the users table (app/users), and a session lives in the database, so it outlasts a
+	// restart. Tokens use APP_KEY; //lyn:auth admin asks this gate
+	auth.Default.Provider = users.Store{}
+	if conn := db.Default(); conn != nil {
+		auth.DefaultSessions.Backend = cache.NewDatabaseStore(conn, "_lyn_sessions")
+	} else if steps := db.MissingDriver(); steps != "" && !lyn.InConsole() {
+		log.Println(steps)
+	}
 	if key := config.Env("APP_KEY"); len(key) >= 32 {
 		auth.Default.TokenSecret = []byte(key)
 	}
 	auth.Default.DefineGate("admin", func(u *auth.User) bool { return u != nil && u.Role == "admin" })
 	app.Enforcer = auth.Default
+`
+	}
+	imports += `	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/db"
+`
+	if withAuth {
+		imports += `
+	"` + modName + `/app/users"
 `
 	}
 	return `// Package app starts the app: .env, lyn.json, the database and auth. main.go calls Boot; so do tests and
@@ -264,6 +285,8 @@ func Boot() *lyn.App {
 	app := lyn.FromConfig("lyn.json")
 
 	// The database: DB_DRIVER and DB_DSN from .env when set, else lyn.json's "database" (SQLite).
+	// SQLite needs a driver, which is the app's own choice, as lyn-go has no dependencies. These two commands add it:
+	//   ` + strings.Join(db.SQLiteSteps(""), "\n\t//   ") + `
 	// lyn.json's "migrations" is the folder lyn migrate and Studio use.
 	if driver, dsn := config.Env("DB_DRIVER"), config.Env("DB_DSN"); driver != "" && dsn != "" {
 		db.Register(driver, dsn)
@@ -275,33 +298,283 @@ func Boot() *lyn.App {
 `
 }
 
-const dashboardPage = `package pages
+// usersFile keeps the accounts in the users table.
+const usersFile = `// Package users keeps the app's accounts in the users table (database/migrations). Boot gives it to auth.
+package users
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"log"
+	"net/http"
+	"net/mail"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/db"
 )
 
+// Store finds accounts for auth: at the sign-in, and again at every request, so a deleted one is signed out at once.
+type Store struct{}
+
+// Ready is an error that says what to do when the app has no database, or no users table yet.
+func Ready(ctx context.Context) error {
+	conn := db.Default()
+	if conn == nil {
+		log.Println(db.MissingDriver())
+		return lyn.NewRpcError("There is no database yet. The terminal says what to do.", http.StatusServiceUnavailable)
+	}
+	if _, err := conn.Table("users").Limit(1).Get(ctx); err != nil {
+		log.Printf("users: %v (did you run the migrations? ./dev migrate)", err)
+		return lyn.NewRpcError("The users table can't be read. Run the migrations: ./dev migrate", http.StatusServiceUnavailable)
+	}
+	return nil
+}
+
+func normal(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
+
+func find(ctx context.Context, column, value string) (*auth.User, error) {
+	conn := db.Default()
+	if conn == nil {
+		return nil, errors.New("no database")
+	}
+	row, err := conn.Table("users").WhereEq(column, value).First(ctx)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	return &auth.User{
+		ID:           lyn.Str(row["id"]),
+		Email:        lyn.Str(row["email"]),
+		Name:         lyn.Str(row["name"]),
+		Role:         lyn.Str(row["role"]),
+		PasswordHash: lyn.Str(row["password_hash"]),
+	}, nil
+}
+
+// FindByEmail returns nil without an error when nobody has that address.
+func (Store) FindByEmail(email string) (*auth.User, error) {
+	return find(context.Background(), "email", normal(email))
+}
+
+// FindByID returns nil without an error for an unknown ID.
+func (Store) FindByID(id string) (*auth.User, error) { return find(context.Background(), "id", id) }
+
+// UpdatePasswordHash stores a stronger hash of the same password, when auth has made one at a sign-in.
+func (Store) UpdatePasswordHash(id, hash string) error {
+	_, err := db.Default().Table("users").WhereEq("id", id).Update(context.Background(), map[string]any{"password_hash": hash})
+	return err
+}
+
+// ListUsers lists accounts for Studio's "see the app as" menu while you develop.
+func (Store) ListUsers() ([]*auth.User, error) {
+	conn := db.Default()
+	if conn == nil {
+		return nil, nil
+	}
+	rows, err := conn.Table("users").OrderBy("id", "ASC").Limit(200).Get(context.Background())
+	list := make([]*auth.User, 0, len(rows))
+	for _, row := range rows {
+		list = append(list, &auth.User{ID: lyn.Str(row["id"]), Email: lyn.Str(row["email"]), Name: lyn.Str(row["name"]), Role: lyn.Str(row["role"])})
+	}
+	return list, err
+}
+
+func wrong(message string) error { return lyn.NewRpcError(message, http.StatusUnprocessableEntity) }
+
+// CheckName returns the name without spaces around it, or what is wrong with it.
+func CheckName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 100 {
+		return "", wrong("Your name needs 1 to 100 characters.")
+	}
+	return name, nil
+}
+
+// Create makes an account with the role "member".
+func Create(ctx context.Context, name, email, password string) (*auth.User, error) {
+	if err := Ready(ctx); err != nil {
+		return nil, err
+	}
+	name, err := CheckName(name)
+	if err != nil {
+		return nil, err
+	}
+	email = normal(email)
+	if at, err := mail.ParseAddress(email); err != nil || at.Address != email || len(email) > 200 {
+		return nil, wrong("Enter an email address, such as you@example.com.")
+	}
+	if utf8.RuneCountInString(password) < 8 || len(password) > 1000 {
+		return nil, wrong("The password needs at least 8 characters.")
+	}
+	// First the hash, which takes the time: the answer is as slow for an address that has an account as for a new one.
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	_, inserr := db.Default().Table("users").Insert(ctx, map[string]any{
+		"name": name, "email": email, "password_hash": hash, "role": "member",
+		"created_at": db.Default().TimeValue(time.Now()),
+	})
+	u, err := find(ctx, "email", email)
+	switch {
+	case err != nil:
+		return nil, err
+	case u != nil && u.PasswordHash != hash: // the column is UNIQUE: somebody has it already
+		return nil, wrong("An account can't be made with this address. Sign in, or use another one.")
+	case inserr != nil:
+		return nil, inserr
+	}
+	return u, nil
+}
+
+// Rename changes the name of an account.
+func Rename(ctx context.Context, id, name string) (string, error) {
+	name, err := CheckName(name)
+	if err != nil {
+		return "", err
+	}
+	_, err = db.Default().Table("users").WhereEq("id", id).Update(ctx, map[string]any{"name": name})
+	return name, err
+}
+`
+
+const accountPages = `package pages
+
+import (
+	"context"
+	"strings"
+
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+
+	"MODULE/app/users"
+)
+
+// SignUp makes an account and signs it in.
+//
+//lyn:ratelimit 5 60
+func SignUp(ctx context.Context, name, email, password string) (bool, error) {
+	u, err := users.Create(ctx, name, email, password)
+	if err != nil {
+		return false, err
+	}
+	auth.Default.Login(lyn.ResponseWriter(ctx), lyn.Request(ctx), u)
+	return true, nil
+}
+
+// SignIn checks the address and the password. The answer and the time it takes are the same for a wrong password and
+// for an address without an account.
+//
+//lyn:ratelimit 10 60
+func SignIn(ctx context.Context, email, password string) (bool, error) {
+	if err := users.Ready(ctx); err != nil {
+		return false, err
+	}
+	w := lyn.ResponseWriter(ctx)
+	// Also at most 10 tries for one account in 15 minutes, from wherever they come
+	if err := auth.Default.RateLimiter.Hit(w, "signin:"+strings.ToLower(strings.TrimSpace(email)), 10, 15*60); err != nil {
+		return false, err
+	}
+	_, err := auth.Default.Attempt(w, lyn.Request(ctx), email, password)
+	return err == nil, err
+}
+
+// SignOut ends the session.
+func SignOut(ctx context.Context) bool {
+	auth.Default.Logout(lyn.ResponseWriter(ctx), lyn.Request(ctx))
+	return true
+}
+
+// Login is the page /login.
+func Login() lyn.Node {
+	lyn.PageTitle("Sign in")
+	email := lyn.State("")
+	password := lyn.State("")
+	problem := lyn.State("")
+	if auth.Default.User(lyn.PageRequest()) != nil {
+		lyn.PageRedirect("/dashboard")
+	}
+	return (
+		<section>
+			<h1>Sign in</h1>
+			<form onSubmit={(e) => {
+				e.preventDefault()
+				_, err := SignIn(email, password)
+				if err != nil {
+					problem = err.Error()
+					return
+				}
+				lyn.Navigate("/dashboard")
+			}}>
+				<p><label>Email<br /><input type="email" value={email} onInput={(e) => email = e.target.value} autocomplete="email" required={true} /></label></p>
+				<p><label>Password<br /><input type="password" value={password} onInput={(e) => password = e.target.value} autocomplete="current-password" required={true} /></label></p>
+				<button type="submit">Sign in</button>
+			</form>
+			{problem != "" ? <p role="alert">{problem}</p> : nil}
+			<p>New here? <a href="/register">Make an account</a></p>
+		</section>
+	)
+}
+
+// Register is the page /register.
+func Register() lyn.Node {
+	lyn.PageTitle("Make an account")
+	name := lyn.State("")
+	email := lyn.State("")
+	password := lyn.State("")
+	problem := lyn.State("")
+	if auth.Default.User(lyn.PageRequest()) != nil {
+		lyn.PageRedirect("/dashboard")
+	}
+	return (
+		<section>
+			<h1>Make an account</h1>
+			<form onSubmit={(e) => {
+				e.preventDefault()
+				_, err := SignUp(name, email, password)
+				if err != nil {
+					problem = err.Error()
+					return
+				}
+				lyn.Navigate("/dashboard")
+			}}>
+				<p><label>Your name<br /><input type="text" value={name} onInput={(e) => name = e.target.value} autocomplete="name" required={true} /></label></p>
+				<p><label>Email<br /><input type="email" value={email} onInput={(e) => email = e.target.value} autocomplete="email" required={true} /></label></p>
+				<p><label>Password (at least 8 characters)<br /><input type="password" value={password} onInput={(e) => password = e.target.value} autocomplete="new-password" required={true} /></label></p>
+				<button type="submit">Make an account</button>
+			</form>
+			{problem != "" ? <p role="alert">{problem}</p> : nil}
+			<p>You have one? <a href="/login">Sign in</a></p>
+		</section>
+	)
+}
+`
+
+const dashboardPage = `package pages
+
+import (
+	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
+)
+
+// Dashboard is for people who are signed in; others are sent to /login.
+//
+//lyn:auth redirect=/login
 func Dashboard() lyn.Node {
 	lyn.PageTitle("Dashboard")
-	status := "No database yet: link a SQLite driver in app/boot.go, then run lyn migrate."
-	if conn := db.Default(); conn != nil {
-		if tables, err := conn.Tables(lyn.PageContext()); err == nil {
-			status = fmt.Sprintf("The database has %d table(s). Browse them in Studio.", len(tables))
-		} else {
-			log.Printf("dashboard: %v", err) // (the reason is for you, not for every visitor)
-			status = "The database can't be read. The terminal has the reason."
-		}
-	}
+	u := auth.Default.User(lyn.PageRequest())
 
 	return (
 		<section>
-			<h1>Dashboard</h1>
-			<p>{status}</p>
-			<p><a href="/_lyn/studio">Open Lyn Studio</a> · <a href="/_lyn/admin">Admin Console</a></p>
+			<h1>Welcome, {u.Name}!</h1>
+			<p>You are signed in as {u.Email}.</p>
+			<p><button onClick={() => {
+				SignOut()
+				lyn.Navigate("/login")
+			}}>Sign out</button></p>
 		</section>
 	)
 }
@@ -311,41 +584,102 @@ const projectsPage = `package pages
 
 import (
 	"context"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/lyn"
+	"github.com/lynjsx/lyn-go/src/auth"
 	"github.com/lynjsx/lyn-go/src/db"
 )
 
-// projectNames lists the projects in the database (none without one).
-func projectNames(ctx context.Context) []string {
-	conn := db.Default()
-	if conn == nil {
-		return nil
-	}
-	rows, err := conn.Table("projects").OrderBy("name", "ASC").Get(ctx)
-	if err != nil {
-		return nil
-	}
-	names := []string{}
-	for _, row := range rows {
-		if n, ok := row["name"].(string); ok {
-			names = append(names, n)
-		}
-	}
-	return names
+// Project is one row of the projects table.
+type Project struct {
+	ID   string ` + "`json:\"id\"`" + `
+	Name string ` + "`json:\"name\"`" + `
 }
 
+// myProjects lists the projects of the person who is signed in. The functions below ask for a sign-in themselves, as the
+// browser can call them without the page, and each one looks only at rows with this person's owner_id.
+func myProjects(ctx context.Context) ([]Project, error) {
+	list := []Project{}
+	rows, err := db.Default().Table("projects").WhereEq("owner_id", auth.Default.User(lyn.Request(ctx)).ID).OrderBy("name", "ASC").Get(ctx)
+	for _, row := range rows {
+		list = append(list, Project{ID: lyn.Str(row["id"]), Name: lyn.Str(row["name"])})
+	}
+	return list, err
+}
+
+// AddProject makes a project of the person who is signed in.
+//
+//lyn:auth
+func AddProject(ctx context.Context, name string) ([]Project, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 100 {
+		return nil, lyn.NewRpcError("The name needs 1 to 100 characters.", http.StatusUnprocessableEntity)
+	}
+	if _, err := db.Default().Table("projects").Insert(ctx, map[string]any{
+		"name": name, "owner_id": auth.Default.User(lyn.Request(ctx)).ID, "created_at": db.Default().TimeValue(time.Now()),
+	}); err != nil {
+		return nil, err
+	}
+	return myProjects(ctx)
+}
+
+// DeleteProject deletes a project, if it is this person's.
+//
+//lyn:auth
+func DeleteProject(ctx context.Context, id string) ([]Project, error) {
+	if _, err := db.Default().Table("projects").WhereEq("id", id).WhereEq("owner_id", auth.Default.User(lyn.Request(ctx)).ID).Delete(ctx); err != nil {
+		return nil, err
+	}
+	return myProjects(ctx)
+}
+
+// Projects is for people who are signed in; others are sent to /login.
+//
+//lyn:auth redirect=/login
 func Projects() lyn.Node {
 	lyn.PageTitle("Projects")
-	names := projectNames(lyn.PageContext())
+	mine, err := myProjects(lyn.PageContext())
+	list := lyn.State(mine)
+	draft := lyn.State("")
+	problem := lyn.State("")
+	if err != nil {
+		return <section><h1>Projects</h1><p>The projects can't be read. Run the migrations: ./dev migrate</p></section>
+	}
 
 	return (
 		<section>
 			<h1>Projects</h1>
-			{len(names) == 0 ? <p>No projects yet. Run lyn migrate, then add rows in Studio's Database tab.</p> : nil}
+			<form onSubmit={(e) => {
+				e.preventDefault()
+				rows, err := AddProject(draft)
+				if err != nil {
+					problem = err.Error()
+					return
+				}
+				list = rows
+				draft = ""
+				problem = ""
+			}}>
+				<input value={draft} onInput={(e) => draft = e.target.value} placeholder="A new project" aria-label="Name" />
+				{" "}
+				<button type="submit">Add</button>
+			</form>
+			{problem != "" ? <p role="alert">{problem}</p> : nil}
+			{len(list) == 0 ? <p>No projects yet.</p> : nil}
 			<ul>
-				{lyn.Map(names, func(n string) lyn.Node {
-					return <li>{n}</li>
+				{lyn.Map(list, func(p Project) lyn.Node {
+					return (
+						<li key={p.ID}>{p.Name}{" "}<button onClick={() => {
+							rows, err := DeleteProject(p.ID)
+							if err == nil {
+								list = rows
+							}
+						}}>Delete</button></li>
+					)
 				})}
 			</ul>
 		</section>
@@ -356,17 +690,48 @@ func Projects() lyn.Node {
 const settingsPage = `package pages
 
 import (
+	"context"
+
 	"github.com/lynjsx/lyn-go/lyn"
-	"github.com/lynjsx/lyn-go/src/config"
+	"github.com/lynjsx/lyn-go/src/auth"
+
+	"MODULE/app/users"
 )
 
+// SaveSettings changes the name of the person who is signed in.
+//
+//lyn:auth
+func SaveSettings(ctx context.Context, name string) (string, error) {
+	return users.Rename(ctx, auth.Default.User(lyn.Request(ctx)).ID, name)
+}
+
+// Settings is for people who are signed in; others are sent to /login.
+//
+//lyn:auth redirect=/login
 func Settings() lyn.Node {
 	lyn.PageTitle("Settings")
+	u := auth.Default.User(lyn.PageRequest())
+	name := lyn.State(u.Name)
+	status := lyn.State("")
+
 	return (
 		<section>
 			<h1>Settings</h1>
-			<p>App name: <strong>{config.Env("APP_NAME", "Lyn App")}</strong> (from .env)</p>
-			<Counter label="Seats" />
+			<form onSubmit={(e) => {
+				e.preventDefault()
+				saved, err := SaveSettings(name)
+				if err != nil {
+					status = err.Error()
+					return
+				}
+				name = saved
+				status = "Saved."
+			}}>
+				<label>Your name <input value={name} onInput={(e) => name = e.target.value} autocomplete="name" /></label>
+				{" "}
+				<button type="submit">Save</button>
+			</form>
+			{status != "" ? <p role="status">{status}</p> : nil}
 		</section>
 	)
 }
@@ -390,9 +755,10 @@ const projectsMigration = `-- up
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    owner_id INTEGER,
+    owner_id INTEGER NOT NULL,
     created_at TEXT
 );
+CREATE INDEX IF NOT EXISTS projects_owner ON projects (owner_id);
 
 -- down
 DROP TABLE IF EXISTS projects;
@@ -413,6 +779,7 @@ const itemsAPI = `package api
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strings"
 
@@ -423,7 +790,10 @@ import (
 func items() (*db.Connection, error) {
 	conn := db.Default()
 	if conn == nil {
-		return nil, lyn.NewRpcError("No database: link a SQLite driver in app/boot.go, then run lyn migrate", http.StatusServiceUnavailable)
+		if steps := db.MissingDriver(); steps != "" {
+			log.Println(steps)
+		}
+		return nil, lyn.NewRpcError("There is no database yet. The terminal says what to do.", http.StatusServiceUnavailable)
 	}
 	return conn, nil
 }
@@ -436,7 +806,11 @@ func ListItems(ctx context.Context) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return conn.Table("items").OrderBy("id", "ASC").Get(ctx)
+	rows, err := conn.Table("items").OrderBy("id", "ASC").Get(ctx)
+	if rows == nil {
+		rows = []map[string]any{} // [] and not null
+	}
+	return rows, err
 }
 
 // CreateItem answers POST /api/items with the new item's name.

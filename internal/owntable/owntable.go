@@ -34,7 +34,14 @@ func (t *Table) Use(ctx context.Context, c *db.Connection, name string, prepare 
 	if err == nil || !ready || c.InTransaction(ctx) {
 		return err
 	}
-	if tables, lerr := c.Tables(ctx); lerr != nil || slices.Contains(tables, name) {
+	tables, lerr := c.Tables(ctx)
+	if lerr != nil {
+		return err
+	}
+	if slices.Contains(tables, name) {
+		if db.IsMissingTable(err, name) { // another process made it between do and the look: only do has to run again
+			return do()
+		}
 		return err
 	}
 	if perr := t.prepare(ctx, c, name, prepare); perr != nil {

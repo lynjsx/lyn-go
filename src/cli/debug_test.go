@@ -78,21 +78,17 @@ func TestServeOptions(t *testing.T) {
 	}
 	// A page's own path is a target too, and lyn.json's port counts although another key is wrong
 	want := dev.ServeOptions{Target: page, Host: "127.0.0.1", Port: 9123, Hot: true}
-	if got := parseServeOptions([]string{page}); got != want {
+	if got, err := parseServeOptions([]string{page}); err != nil || got != want {
 		t.Errorf("%+v", got)
 	}
 	want = dev.ServeOptions{Target: dir, Host: "0.0.0.0", Port: 9200, RootComp: "Home", Replicas: 3, Service: "api", Reuse: true, Split: true}
-	got := parseServeOptions([]string{"--host=0.0.0.0", "--port", "9200", "--root", "Home", "--replicas=3", "--service", "api", "--no-hot", "--reuse", "--split", dir})
+	got, _ := parseServeOptions([]string{"--host=0.0.0.0", "--port", "9200", "--root", "Home", "--replicas=3", "--service", "api", "--no-hot", "--reuse", "--split", dir})
 	if got != want {
-		t.Errorf("%+v", got)
-	}
-	// What isn't a number keeps the default
-	if got := parseServeOptions([]string{"--port=abc", "--replicas=many", dir}); got.Port != 8080 || got.Replicas != 0 {
 		t.Errorf("%+v", got)
 	}
 }
 
-// `lyn new` in a folder with other files keeps them.
+// `lyn new` leaves a folder with other files alone; .git by itself is fine, and --force adds the app to the files.
 func TestNewInAFolderWithOtherFiles(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "my shop")
 	if err := os.MkdirAll(filepath.Join(dir, "notes"), 0o755); err != nil {
@@ -105,7 +101,20 @@ func TestNewInAFolderWithOtherFiles(t *testing.T) {
 		}
 	}
 	var out, errOut bytes.Buffer
-	if code := Run([]string{"new", dir}, &out, &errOut); code != 0 {
+	if code := Run([]string{"new", dir}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "isn't empty") {
+		t.Fatalf("%d %s", code, errOut.String())
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 3 {
+		t.Errorf("files were written: %v", entries)
+	}
+	cloned := filepath.Join(t.TempDir(), "cloned")
+	if err := os.MkdirAll(filepath.Join(cloned, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code := Run([]string{"new", cloned}, &out, &errOut); code != 0 {
+		t.Errorf("beside .git: %d %s", code, errOut.String())
+	}
+	if code := Run([]string{"new", dir, "--force"}, &out, &errOut); code != 0 {
 		t.Fatalf("%d %s", code, errOut.String())
 	}
 	for rel, body := range mine {
@@ -121,7 +130,7 @@ func TestNewInAFolderWithOtherFiles(t *testing.T) {
 	if err := os.WriteFile(page, []byte("mine now"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code := Run([]string{"new", dir}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "already exists") {
+	if code := Run([]string{"new", dir}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "isn't empty") {
 		t.Errorf("a second time: %d %s", code, errOut.String())
 	}
 	if b, _ := os.ReadFile(page); string(b) != "mine now" {
@@ -147,4 +156,13 @@ func TestCommandsRefuseAFolderThatIsNotThere(t *testing.T) {
 	if _, err := os.Stat(missing); err == nil {
 		t.Error("the folder was created")
 	}
+}
+
+func serveOptionsOf(t *testing.T, args []string) dev.ServeOptions {
+	t.Helper()
+	opts, err := parseServeOptions(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return opts
 }

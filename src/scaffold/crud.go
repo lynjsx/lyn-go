@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/lynjsx/lyn-go/internal/source"
@@ -142,6 +141,8 @@ type CrudResult struct {
 	Component string   // "my-app/ui/pages/blogposts.Index"
 	Table     string   // "blog_posts"
 	LeftOut   []string // columns that look like secrets or rights
+	Ability   string   // what the page asks for besides the sign-in; "admin" for the users table
+	Login     bool     // the project has a page /login, which guests are sent to
 }
 
 // CheckModel refuses a model name that isn't a plain CamelCase word.
@@ -174,6 +175,9 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 			return nil, fmt.Errorf("table name %q must be letters, digits and _, e.g. blog_posts", opt.Table)
 		}
 		c.table = opt.Table
+	}
+	if c.table == "users" && c.opt.Ability == "" && !c.opt.Public {
+		c.opt.Ability = "admin" // the accounts of everybody aren't for everybody
 	}
 	c.noun = strings.ReplaceAll(snakeCase(model), "_", " ")
 	c.title = strings.ReplaceAll(c.table, "_", " ")
@@ -223,6 +227,7 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		login = login || p.Pattern == "/login"
 	}
 
+	res.Ability, res.Login = c.opt.Ability, login
 	res.Component = path.Join(project.ModulePath, pagesDir, pkg) + ".Index"
 
 	migrations := ""
@@ -235,7 +240,7 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		if old, _ := filepath.Glob(filepath.Join(dir, "*_create_"+c.table+".*")); len(old) > 0 {
 			return nil, fmt.Errorf("%s creates the table already: leave --fields out to make the page from it", old[0])
 		}
-		name := time.Now().UTC().Format("20060102_150405") + "_create_" + c.table
+		name := MigrationStamp(dir) + "_create_" + c.table
 		res.Migration = filepath.Join(dir, name+".go")
 		migration = c.migration(name)
 		migrations = path.Join(project.ModulePath, migrationsDir)

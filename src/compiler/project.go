@@ -19,6 +19,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/lynjsx/lyn-go/internal/cachefolder"
 	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -502,6 +503,9 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 			cacheDir = filepath.Join(absDir, cacheDir)
 		}
 		genDir := filepath.Join(cacheDir, "gen")
+		if overlay := filepath.Join(cacheDir, "overlay.json"); cachefolder.Theirs(overlay) {
+			return res, fmt.Errorf(`%s isn't one of Lyn's files, and Lyn would write over it: give "cache" in lyn.json a folder of its own`, overlay)
+		}
 		if err := os.MkdirAll(genDir, 0o755); err != nil {
 			return res, err
 		}
@@ -538,12 +542,15 @@ func compileProject(dir string, writeFiles bool, overrides map[string]string) (*
 			writtenGen[diskApp] = true
 		}
 
-		// Remove stale generated files in .lyn-cache/gen/ (e.g. from deleted .lyn files)
+		// Remove stale generated files in .lyn-cache/gen/ (e.g. from deleted .lyn files). In another cache folder, gen/ can
+		// be the app's own: only files that Lyn generated go there.
+		real, _ := filepath.EvalSymlinks(cacheDir)
+		lyns := filepath.Base(real) == cachefolder.Name
 		_ = filepath.WalkDir(genDir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
 			}
-			if strings.HasSuffix(d.Name(), ".go") && !writtenGen[p] {
+			if strings.HasSuffix(d.Name(), ".go") && !writtenGen[p] && (lyns || source.IsGeneratedFile(p)) {
 				_ = os.Remove(p)
 			}
 			return nil

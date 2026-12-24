@@ -111,6 +111,13 @@ func TestUse(t *testing.T) {
 	s.tables["own"], fail = true, nil
 	step("there again", use(ctx), true, 1)
 	step("another error", table.Use(ctx, conn, "own", prepare, func() error { runs++; return errors.New("busy") }), false, 1)
+	raced := func() error {
+		if runs++; runs == 1 {
+			return errors.New("no such table: own") // another process makes it before the look
+		}
+		return nil
+	}
+	step("made by another process meanwhile", table.Use(ctx, conn, "own", prepare, raced), true, 2)
 	table = Table{}
 	step("a table that is there", use(ctx), true, 1, false)
 }

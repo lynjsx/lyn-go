@@ -148,6 +148,9 @@ func TestColumnsCommand(t *testing.T) {
 		if fmt.Sprint(args) == "[locked]" {
 			return nil, errors.New("access denied")
 		}
+		if fmt.Sprint(args) == "[missing]" {
+			return newMockRows([]string{"name", "kind", "nullable", "def"}, nil, nil), nil
+		}
 		return newMockRows([]string{"name", "kind", "nullable", "def"}, [][]driver.Value{
 			{[]byte("id"), []byte("bigint"), []byte("NO"), nil}, {[]byte("naïve \"name\""), []byte("varchar(80)"), []byte("YES"), nil},
 		}, nil), nil
@@ -171,6 +174,7 @@ func TestColumnsCommand(t *testing.T) {
 	}
 
 	for want, args := range map[string][]string{
+		`has no table "missing": name the columns to make one, --fields=`: {on, "missing"},
 		"Usage: db:columns":                 {on},
 		"no database connection \"nobody\"": {"--database=nobody", "posts"},
 		"access denied":                     {on, "locked"},

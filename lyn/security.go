@@ -14,7 +14,8 @@ import (
 // IsProduction reports whether the process runs in production. LYN_ENV and APP_ENV say so, in any case of the letters:
 // "development", "dev", "local", "test" and "testing" are development, every other name is production, and one of the
 // two is enough. A misspelled name must not open Lyn Studio on a server, so a name that isn't "production" or "prod" gets a
-// warning in the log. Without either variable it is development, unless there is a .env file that config.LoadEnv couldn't read.
+// warning in the log. Without either variable it is development, unless `lyn build` made this binary or there is a .env file that
+// config.LoadEnv couldn't read.
 //
 // In production Lyn never sends debug output (panic pages, error details, Studio), refuses to sign with missing or
 // short secrets, and ignores LYN_HOT / LYN_STUDIO.
@@ -36,7 +37,7 @@ func IsProduction() bool {
 		}
 		return true
 	}
-	return !named && config.EnvUnreadable()
+	return !named && (builtFor == "production" || config.EnvUnreadable())
 }
 
 // unknownEnvironments has the names that IsProduction has warned of.

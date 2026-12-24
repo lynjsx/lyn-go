@@ -80,6 +80,23 @@ func TestTablesAreMadeAgainInAnotherDatabase(t *testing.T) {
 	if err := drv.Push(ctx, env("b")); err != nil || len(st.jobs) != 1 {
 		t.Errorf("a new job: %v, %d kept", err, len(st.jobs))
 	}
+	// Another process makes the tables between the failure and the look for them: nothing is lost either
+	st.raced = true
+	replace()
+	if err := drv.Push(ctx, env("c")); err != nil || len(st.jobs) != 1 {
+		t.Errorf("a new job beside another process: %v, %d kept", err, len(st.jobs))
+	}
+	replace()
+	if job, err := drv.Pop(ctx, "default"); err != nil || job != nil {
+		t.Errorf("a look for jobs beside another process: %v %v", job, err)
+	}
+	st.raced = false
+	// Another error with the tables in their place isn't tried again
+	st.insertErr = errors.New("disk full")
+	if err := drv.Push(ctx, env("d")); err == nil {
+		t.Error("a full disk went unnoticed")
+	}
+	st.insertErr = nil
 	// Inside the app's transaction the error is the app's to handle
 	replace()
 	_ = conn.TransactionWithOptions(ctx, db.TxOptions{}, func(tx context.Context) error {

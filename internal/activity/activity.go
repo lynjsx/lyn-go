@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -334,12 +335,15 @@ func random(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// files lists the files of a folder with this ending, oldest first.
+var stamped = regexp.MustCompile(`^[0-9]{16}-`)
+
+// files lists the files of a folder with this ending, oldest first. The cache folder can be one of the app's: a .json that
+// doesn't begin with a time is somebody else's.
 func files(dir, end string) []string {
 	entries, _ := os.ReadDir(dir)
 	var out []string
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), end) {
+		if strings.HasSuffix(e.Name(), end) && (end != ".json" || stamped.MatchString(e.Name())) {
 			out = append(out, filepath.Join(dir, e.Name()))
 		}
 	}
