@@ -52,6 +52,53 @@ func TestReadTable(t *testing.T) {
 	}
 }
 
+// The table is made by another process between a reading that fails and the look for it: the reading runs again.
+func TestReadTableBesideAnotherProcess(t *testing.T) {
+	conn, mock := newMockConn(t, "lynmock_sqlite", "read_table_raced")
+	mock.onQuery = func(string, []any) (driver.Rows, error) {
+		return &mockRows{cols: []string{"name"}, data: [][]driver.Value{{"_own"}}}, nil
+	}
+	missing := errors.New("no such table: _own")
+	for _, c := range []struct {
+		second error
+		ok     bool
+	}{{nil, true}, {errors.New("down"), false}} {
+		runs := 0
+		ok, err := conn.ReadTable(context.Background(), "_own", func() error {
+			if runs++; runs == 1 {
+				return missing
+			}
+			return c.second
+		})
+		if ok != c.ok || err != c.second || runs != 2 {
+			t.Errorf("then %v: %v %v after %d", c.second, ok, err, runs)
+		}
+	}
+}
+
+func TestIsMissingTable(t *testing.T) {
+	for text, want := range map[string]bool{
+		"SQL logic error: no such table: _own (1)":                             true,
+		`ERROR: relation "_own" does not exist (SQLSTATE 42P01)`:               true,
+		`pq: relation "_own" does not exist`:                                   true,
+		"FEHLER: Relation »_own« existiert nicht (SQLSTATE 42P01)":             true,
+		"Error 1146 (42S02): Table 'app._own' doesn't exist":                   true,
+		"mssql: Invalid object name '_own'.":                                   true,
+		"no such table: other":                                                 false,
+		"UNIQUE constraint failed: _own.id":                                    false,
+		`ERROR: column "x" of relation "_own" is unknown (SQLSTATE 42703)`:     false,
+		`ERROR: column "x" of relation "_own" does not exist (SQLSTATE 42703)`: false,
+		"disk full": false,
+	} {
+		if got := db.IsMissingTable(errors.New(text), "_own"); got != want {
+			t.Errorf("%s: %v", text, got)
+		}
+	}
+	if db.IsMissingTable(nil, "_own") {
+		t.Error("no error")
+	}
+}
+
 // Looking at the migrations of a new database makes nothing in it.
 func TestStatusMakesNoTable(t *testing.T) {
 	conn, mock := newMockConn(t, "lynmock_sqlite", "status_new")
