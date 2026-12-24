@@ -22,6 +22,10 @@ var DefaultZLayers = map[string]int{
 	"tooltip":  800,
 }
 
+// maxOpenZ is how many numbers of a layer can be open at once: as many as fit below the next one of the default layers.
+// After that they begin again, so that neither they nor the memory they take grow for as long as the server runs.
+const maxOpenZ = 99
+
 var (
 	zMu           sync.RWMutex
 	zLayers       = cloneZMap(DefaultZLayers)
@@ -117,6 +121,10 @@ func ZIndexNext(layer ...string) int {
 		}
 	}
 	next := top + 1
+	if len(stack) >= maxOpenZ || next > base+maxOpenZ {
+		// On the server nothing gives the numbers back: they came from component bodies, one for each page view
+		stack, next = nil, base+1
+	}
 	zStacks[key] = append(stack, next)
 	return next
 }

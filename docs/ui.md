@@ -321,8 +321,8 @@ func Dashboard() lyn.Node {
 Cause: the layer name doesn't exist. The server panics with `unknown z-index layer "..." (known layers: ...)`, and the browser throws. Names are trimmed and lower-cased, so `"Modal "` works but `"modals"` does not.
 Fix: use one of the [default layers](#z-index-manager), or add yours with `lyn.ZIndexConfigure` at startup.
 
-**Dialog z-indexes keep growing (501, 502, ... 900) across page views.**
-Cause: `lyn.ZIndexNext` was called in the component body. The body runs on the server, where the stack is shared by every request and is never released.
+**Dialog z-indexes differ from one page view to the next (501, 502, ... 599, then 501 again).**
+Cause: `lyn.ZIndexNext` was called in the component body. The body runs on the server, where the stack is shared by every request and is never released. After 99 numbers it begins again.
 Fix: call `ZIndexNext` and `ZIndexRelease` only in event handlers, which run in the browser. In the body, use `lyn.ZIndex(layer)`, which only reads.
 
 **After `ZIndexConfigure(..., true)` the kit's `Modal` crashes.**
@@ -377,7 +377,7 @@ func ZIndexReset()
 
 - `ZIndex(layer, offset)` returns the layer's base value plus the optional offset. `""` means `base`. An unknown layer panics on the server and throws in the browser.
 - `ZIndexNext(layer)` returns one more than the highest number still open in that layer (or the base + 1) and records it. `ZIndexRelease(layer, value)` removes it again and reports whether it was there. `ZIndexCurrent` returns the highest open number, or the base when none is open. `ZIndexStack` returns a copy of the open numbers.
-- `ZIndex`, `ZIndexNext`, `ZIndexCurrent` and `ZIndexRelease` also compile to browser code. In the browser each tab has its own stacks; on the server the stacks are global to the process.
+- `ZIndex`, `ZIndexNext`, `ZIndexCurrent` and `ZIndexRelease` also compile to browser code. In the browser each tab has its own stacks; on the server the stacks are global to the process, and after 99 open numbers a layer begins again with its first one.
 - `ZIndexConfigure(layers)` merges layers into the current set; with `replace = true` it replaces the whole set. Names are trimmed, lower-cased and must match `^[a-z][a-z0-9_-]*$`, otherwise it returns an error. Once layers are configured, pages whose browser code uses a `lyn.ZIndex*` helper receive them.
 - `ZIndexCSSVars(selector)` returns one CSS rule such as `:root{--z-base:0;--z-sticky:100;...}`, sorted by value.
 - `ZIndexReset()` restores the default layers and clears every stack (useful in tests).

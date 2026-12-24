@@ -575,3 +575,38 @@ func TestZIndexAdditionalEdgeCases(t *testing.T) {
 		t.Fatalf("expected alpha before zeta in tie-breaker sort: %s", css)
 	}
 }
+
+// A component body that calls ZIndexNext does it once for each page view, and nothing on the server gives the number back.
+func TestZIndexNextOnTheServerDoesNotGrowForever(t *testing.T) {
+	lyn.ZIndexReset()
+	t.Cleanup(lyn.ZIndexReset)
+	for i := 0; i < 1000; i++ {
+		if got, want := lyn.ZIndexNext("modal"), 501+i%99; got != want {
+			t.Fatalf("call %d: %d, want %d", i+1, got, want)
+		}
+		if got := lyn.ZIndexCurrent("modal"); got >= lyn.ZIndex("popover") {
+			t.Fatalf("call %d: a dialog at %d is above the popovers", i+1, got)
+		}
+	}
+	if n := len(lyn.ZIndexStack("modal")); n > 99 {
+		t.Fatalf("%d numbers are kept", n)
+	}
+	// Those that are given back make room as before, whatever their order
+	lyn.ZIndexReset()
+	for i := 0; i < 1000; i++ {
+		a, b := lyn.ZIndexNext("modal"), lyn.ZIndexNext("modal")
+		if a != 501 || b != 502 || !lyn.ZIndexRelease("modal", a) || !lyn.ZIndexRelease("modal", b) {
+			t.Fatalf("round %d: %d and %d", i, a, b)
+		}
+	}
+	// One that stays open while others come and go: the numbers stay below the next layer
+	lyn.ZIndexNext("modal")
+	for i := 0; i < 1000; i++ {
+		z := lyn.ZIndexNext("modal")
+		w := lyn.ZIndexNext("modal")
+		lyn.ZIndexRelease("modal", z)
+		if w >= 600 {
+			t.Fatalf("round %d: %d", i, w)
+		}
+	}
+}
