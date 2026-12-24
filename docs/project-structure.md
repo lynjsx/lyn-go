@@ -79,7 +79,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `components` | The components folder: where `lyn make`, `lyn ui:add`, Studio's UI kit and the generators put components | `ui/components` |
 | `extension` | What the files that the generators write end in: `lyng` or `lgo` ([above](#file-extensions)). Both are always read | `lyng` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Compiled files (`.lyn-cache/gen`, the build overlay) | `.lyn-cache` |
+| `cache` | Compiled files (`.lyn-cache/gen`, the build overlay). Give it a folder of its own: `lyn clear` deletes nothing when it holds something of the app (`.`, `ui`, `public`), and only Lyn's files when it isn't named `.lyn-cache` | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The file with the code every entry point runs first: `.env`, the database, auth. In Go it is `main.go` that calls it ([below](#the-code-entry-maingo-and-appbootgo)): naming another file here doesn't run that one. A file that isn't there is named in the terminal | none (`lyn new` writes `app/boot.go`) |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
@@ -173,6 +173,8 @@ Projects made before this layout keep working unchanged:
   means what it meant. Components anywhere under a source folder are found as before; `components` only
   says where new ones go. The one old spelling, `"navigation": "ssr"`, still works and prints one line:
   `lyn.json: "navigation": "ssr" is now "mpa" (both work)`.
+- `lyn clear` (after 0.11.0) clears the app in the folder you name. It leaves `node_modules`, `vendor` and folders with a
+  `lyn.json` of their own alone, and deletes `*_lyn.go` files only when Lyn generated them.
 - Other ports read their old keys and folders too (for example COBOL's `src/`, Lua's `sourceDir`, Java's and
   OCaml's `title`, `data/`, `storage/`) and print one line naming the new key or folder, such as
   `lyn.json: "title" is now "name"`.

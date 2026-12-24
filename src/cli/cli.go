@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -16,7 +15,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/lynjsx/lyn-go/internal/source"
+	"github.com/lynjsx/lyn-go/internal/cachefolder"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/dev"
@@ -367,23 +366,16 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 			target = rest[0]
 		}
-		removed := 0
-		_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() && d.Name() == ".lyn-cache" {
-				_ = os.RemoveAll(p)
-				removed++
-				return filepath.SkipDir
-			}
-			if !d.IsDir() && source.IsGenerated(d.Name()) {
-				_ = os.Remove(p)
-				removed++
-			}
-			return nil
-		})
-		fmt.Fprintf(stdout, "Cleared %d generated artifact(s) in %s\n", removed, target)
+		done, err := cachefolder.Clear(target)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		stay := ""
+		if done.Stays != "" {
+			stay = " (files that aren't Lyn's stay in " + done.Stays + ")"
+		}
+		fmt.Fprintf(stdout, "Cleared %d generated artifact(s) in %s%s\n", done.Removed, target, stay)
 		return 0
 
 	case "make":
@@ -673,7 +665,7 @@ Usage:
   lyn test [go test flags] [packages]         Compile, then go test with the overlay (-cover and -coverprofile work)
   lyn cover -func=<profile> | -html=<profile> [-o file.html]
                                               Coverage report by function or as HTML, with .lyng files and lines
-  lyn clear [target]                          Remove .lyn-cache and any generated artifacts
+  lyn clear [target]                          Remove .lyn-cache and the Go files Lyn generated, nothing else
   lyn queue:work [--queue=a,b] [--concurrency=N] [--stop-when-empty]
                                               Run the app's queued jobs (builds the app and runs its handlers)
   lyn queue:status [--json]                   Show queue depth, delayed, failed, and progress counts

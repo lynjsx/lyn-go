@@ -621,3 +621,23 @@ func TestRunsThatStartWhileStudioLooks(t *testing.T) {
 		t.Errorf("left: %v", left)
 	}
 }
+
+// With "cache": "." in lyn.json the folder is the app's own studio/mail.
+func TestClearMailsKeepsOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "studio", "mail")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"welcome.json", "1700000000000000-0a1b2c3d.json"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(dir)
+	s.PruneMails()
+	s.ClearMails()
+	if left := files(folder, ""); len(left) != 1 || filepath.Base(left[0]) != "welcome.json" {
+		t.Errorf("left: %v", left)
+	}
+}

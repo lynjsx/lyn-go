@@ -145,7 +145,7 @@ Build a standalone production binary:
 | `lyn make <Folder/Name>` | Scaffold a static or `--island` `.lyng` component |
 | `lyn make:model` / `make:migration` / `make:seeder` / `make:job` / `make:workflow` / `make:mail` | Generate typed models, SQL migrations, seeders, queue jobs, durable workflows, and mailers (`--force` to overwrite) |
 | `lyn ui:list` / `ui:add` / `ui:export` / `ui:install` | Browse, install, and bundle shareable `.lyng` UI Kit components |
-| `lyn clear [target]` | Remove `.lyn-cache/` and any generated artifacts |
+| `lyn clear [target]` | Remove the cache folder and the Go files Lyn generated. A `cache` folder that holds something of the app is refused |
 
 ## License
 
