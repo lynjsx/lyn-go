@@ -54,7 +54,7 @@ func NewSMTPMailer(cfg SMTPConfig) *SMTPMailer {
 
 // Send validates and delivers msg. The conversation honours ctx (cancellation and deadline) and is
 // always bounded by SMTPConfig.Timeout.
-func (s *SMTPMailer) Send(ctx context.Context, msg Message) error {
+func (s *SMTPMailer) Send(ctx context.Context, msg Message) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -70,10 +70,15 @@ func (s *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	if len(recipients) == 0 {
 		return fmt.Errorf("mail: missing recipients")
 	}
-	raw, err := EncodeMIME(from, msg)
-	if err != nil {
+	if err := ValidateMessage(from, msg); err != nil {
 		return err
 	}
+	raw, headers := buildMIME(from, msg)
+	defer func() {
+		kept := msg
+		kept.From = from
+		keep(ctx, kept, "smtp", "sent", headers, err)
+	}()
 
 	timeout := s.Cfg.Timeout
 	if timeout <= 0 {

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,6 +20,7 @@ type ColumnDef struct {
 	PrimaryKey bool
 	Default    string
 	HasDefault bool
+	First      int64 // id: the number of the first row, 1 when it isn't set
 }
 
 // TableBlueprint collects columns and indexes for CREATE TABLE.
@@ -157,6 +159,10 @@ func (t *TableBlueprint) Index(cols ...string) {
 
 func (c *ColumnDef) SetNullable() *ColumnDef { c.Nullable = true; return c }
 func (c *ColumnDef) SetUnique() *ColumnDef   { c.Unique = true; return c }
+
+// SetFirst lets the numbers of an ID column begin at n in a new table, in the same step as the table is made: no other
+// process finds the table with a counter that begins at 1. SQLite has no such setting and ignores it.
+func (c *ColumnDef) SetFirst(n int64) *ColumnDef { c.First = n; return c }
 func (c *ColumnDef) SetDefault(sqlExpr string) *ColumnDef {
 	c.Default = sqlExpr
 	c.HasDefault = true
@@ -200,6 +206,11 @@ func (c *Connection) CreateTable(ctx context.Context, name string, build func(t 
 		sqlStr = fmt.Sprintf("IF OBJECT_ID(N'%s', N'U') IS NULL CREATE TABLE %s (%s)", name, tbl, strings.Join(defs, ", "))
 	} else {
 		sqlStr = fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s)", tbl, strings.Join(defs, ", "))
+		for _, col := range bp.columns {
+			if c.Dialect == DialectMySQL && col.Kind == "id" && col.First > 0 { // an option of the table there
+				sqlStr += fmt.Sprintf(" AUTO_INCREMENT = %d", col.First)
+			}
+		}
 	}
 	if err := c.execDDL(ctx, sqlStr); err != nil {
 		return err
@@ -334,7 +345,8 @@ func (c *Connection) Tables(ctx context.Context) ([]string, error) {
 	var sqlStr string
 	switch c.Dialect {
 	case DialectPostgres:
-		sqlStr = `SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`
+		// (the first schema of the search_path, where CREATE TABLE puts one)
+		sqlStr = `SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename`
 	case DialectMySQL:
 		sqlStr = `SHOW TABLES`
 	case DialectSQLServer:
@@ -356,27 +368,48 @@ func (c *Connection) Tables(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// ColumnInfo describes a column of an existing table.
-type ColumnInfo struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`     // as the database writes it: "INTEGER", "character varying"
-	Required   bool   `json:"required"` // NOT NULL without a default
-	PrimaryKey bool   `json:"primaryKey,omitempty"`
+// lacksTable reports whether the database has no such table.
+func (c *Connection) lacksTable(ctx context.Context, table string) (bool, error) {
+	names, err := c.Tables(ctx)
+	return err == nil && !slices.Contains(names, table), err
 }
 
-// Columns lists the columns of table in their order; none when there is no such table.
+// ReadTable runs read, which reads table, and forgives that there is no such table: ok is false then. It is for reading
+// a table that Lyn makes itself when it first writes to it, without making it.
+func (c *Connection) ReadTable(ctx context.Context, table string, read func() error) (ok bool, err error) {
+	if err = read(); err == nil {
+		return true, nil
+	}
+	if missing, lerr := c.lacksTable(ctx, table); lerr == nil && missing {
+		return false, nil
+	}
+	return false, err
+}
+
+// ColumnInfo describes a column of an existing table.
+type ColumnInfo struct {
+	Name       string  `json:"name"`
+	Type       string  `json:"type"`     // as the database writes it: "INTEGER", "character varying"
+	Required   bool    `json:"required"` // NOT NULL without a default
+	Nullable   bool    `json:"nullable"`
+	Default    *string `json:"default"` // as the database writes it: "0", "CURRENT_TIMESTAMP"; nil without one
+	PrimaryKey bool    `json:"primaryKey,omitempty"`
+}
+
+// Columns lists the columns of table (its exact name, with any characters) in their order; none when there is no
+// such table.
 func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, error) {
-	qt, err := c.QuoteIdent(table)
-	if err != nil {
-		return nil, err
+	if table == "" || strings.ContainsRune(table, 0) {
+		return nil, fmt.Errorf("invalid SQL identifier %q", table)
 	}
 	var out []ColumnInfo
 	if c.Dialect == DialectSQLite {
-		rows, err := c.QueryRows(ctx, "PRAGMA table_info("+qt+")")
+		rows, err := c.QueryRows(ctx, "PRAGMA table_info("+c.QuoteName(table)+")")
 		for _, r := range rows {
 			out = append(out, ColumnInfo{
 				Name: fmt.Sprint(r["name"]), Type: fmt.Sprint(r["type"]),
 				Required: fmt.Sprint(r["notnull"]) == "1" && r["dflt_value"] == nil, PrimaryKey: fmt.Sprint(r["pk"]) != "0",
+				Nullable: fmt.Sprint(r["notnull"]) == "0", Default: textOrNil(r["dflt_value"]),
 			})
 		}
 		return out, err
@@ -388,13 +421,52 @@ func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, e
 	}
 	rows, err := c.QueryRows(ctx, "SELECT column_name AS name, "+kind+" AS kind, is_nullable AS nullable, column_default AS def"+
 		" FROM information_schema.columns WHERE table_schema = "+schema+" AND table_name = "+c.placeholder(1)+" ORDER BY ordinal_position", table)
+	if err != nil {
+		return nil, err
+	}
+	// The information schema tells the keys of a table to who may change it. PostgreSQL's own catalog and MySQL's
+	// indexes tell them to who may only read it too.
+	keySQL := "SELECT k.column_name AS name FROM information_schema.table_constraints t" +
+		" JOIN information_schema.key_column_usage k ON k.constraint_schema = t.constraint_schema" +
+		" AND k.constraint_name = t.constraint_name AND k.table_schema = t.table_schema AND k.table_name = t.table_name" +
+		" WHERE t.constraint_type = 'PRIMARY KEY' AND t.table_schema = " + schema + " AND t.table_name = " + c.placeholder(1)
+	switch c.Dialect {
+	case DialectPostgres:
+		keySQL = "SELECT a.attname AS name FROM pg_catalog.pg_constraint k" +
+			" JOIN pg_catalog.pg_class t ON t.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace" +
+			" JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY (k.conkey)" +
+			" WHERE k.contype = 'p' AND n.nspname = " + schema + " AND t.relname = " + c.placeholder(1)
+	case DialectMySQL:
+		keySQL = "SELECT column_name AS name FROM information_schema.statistics" +
+			" WHERE index_name = 'PRIMARY' AND table_schema = " + schema + " AND table_name = " + c.placeholder(1)
+	}
+	keys, err := c.QueryRows(ctx, keySQL, table)
+	if err != nil {
+		return nil, err
+	}
+	inKey := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		inKey[fmt.Sprint(k["name"])] = true
+	}
 	for _, r := range rows {
+		nullable, name := !strings.EqualFold(fmt.Sprint(r["nullable"]), "NO"), fmt.Sprint(r["name"])
+		if c.Dialect == DialectMySQL && nullable && r["def"] == "NULL" {
+			r["def"] = nil // MariaDB writes out that there is none (a default text would have quotes)
+		}
 		out = append(out, ColumnInfo{
-			Name: fmt.Sprint(r["name"]), Type: fmt.Sprint(r["kind"]),
-			Required: strings.EqualFold(fmt.Sprint(r["nullable"]), "NO") && r["def"] == nil,
+			Name: name, Type: fmt.Sprint(r["kind"]), Required: !nullable && r["def"] == nil,
+			Nullable: nullable, Default: textOrNil(r["def"]), PrimaryKey: inKey[name],
 		})
 	}
-	return out, err
+	return out, nil
+}
+
+func textOrNil(v any) *string {
+	if v == nil {
+		return nil
+	}
+	s := fmt.Sprint(v)
+	return &s
 }
 
 func columnSQL(col *ColumnDef, d Dialect) string {
@@ -403,11 +475,14 @@ func columnSQL(col *ColumnDef, d Dialect) string {
 	case "id":
 		switch d {
 		case DialectPostgres:
+			if col.First > 0 {
+				return fmt.Sprintf("BIGINT GENERATED BY DEFAULT AS IDENTITY (START WITH %d) PRIMARY KEY", col.First)
+			}
 			return "BIGSERIAL PRIMARY KEY"
 		case DialectMySQL:
 			return "BIGINT AUTO_INCREMENT PRIMARY KEY"
 		case DialectSQLServer:
-			return "BIGINT IDENTITY(1,1) PRIMARY KEY"
+			return fmt.Sprintf("BIGINT IDENTITY(%d,1) PRIMARY KEY", max(col.First, 1))
 		default:
 			return "INTEGER PRIMARY KEY AUTOINCREMENT"
 		}

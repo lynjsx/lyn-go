@@ -44,6 +44,18 @@ type LiveTrackResult struct {
 // ctx that carries the per-call read tracker; reads must use that context to be attributed.
 var LiveTracker func(ctx context.Context, fn func(ctx context.Context)) LiveTrackResult
 
+// LiveCursor is an optional hook installed by `src/live`: the number of the newest live event.
+var LiveCursor func(ctx context.Context) int64
+
+type liveFromKey struct{}
+
+// LiveFrom returns the number that a page being rendered took before it read its live values (RenderContext.BeginLive).
+// ok is false when it has none.
+func LiveFrom(ctx context.Context) (from int64, ok bool) {
+	from, ok = ctx.Value(liveFromKey{}).(int64)
+	return from, ok
+}
+
 // TrackLiveReads executes fn while tracking live channel reads via LiveTracker when installed.
 // fn receives the context that DB reads must use (ctx itself when no tracker is installed).
 func TrackLiveReads(ctx context.Context, fn func(ctx context.Context)) LiveTrackResult {

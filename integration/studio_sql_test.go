@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -89,4 +90,72 @@ func TestStudioSQLCannotWrite(t *testing.T) {
 			_ = os.Remove(f)
 		}
 	})
+}
+
+// An endless SELECT in the SQL Runner is stopped after ten seconds, and the app's connection works afterwards.
+func TestStudioStopsAnEndlessSelect(t *testing.T) {
+	t.Parallel()
+	conn := openFile(t, filepath.Join(t.TempDir(), "app.sqlite"), "")
+	app := lyn.NewApp()
+	app.Hot = true
+	st := dev.NewStudio(t.TempDir(), app)
+	st.DB = conn
+	r := httptest.NewRequest("POST", "http://localhost/_lyn/studio/api/db/query", strings.NewReader(`{"sql":"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"}`))
+	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Lyn-Studio", "1")
+	w := httptest.NewRecorder()
+	start := time.Now()
+	st.ServeHTTP(w, r)
+	if took := time.Since(start); w.Code != 422 || !strings.Contains(w.Body.String(), "took longer than 10s") || took > 20*time.Second {
+		t.Errorf("%d after %v: %s", w.Code, took, w.Body)
+	}
+	run(t, conn, "CREATE TABLE still_writable (id INT)")
+}
+
+// A write in the SQL Runner that begins a transaction and doesn't end it, or fails in one, leaves none open: the app's
+// next writes would be part of it, and never be stored.
+func TestStudioWriteLeavesNoTransactionOpen(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "app.sqlite")
+	conn := openFile(t, path, "")
+	run(t, conn, "CREATE TABLE notes (id INTEGER PRIMARY KEY)")
+	other, err := sql.Open("sqlite", path) // as another process has it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	app := lyn.NewApp()
+	app.Hot = true
+	st := dev.NewStudio(t.TempDir(), app)
+	st.DB = conn
+	for i, c := range []struct {
+		sql, says string
+		status    int
+	}{
+		{"BEGIN", "what it did since then was rolled back", 422},
+		{"BEGIN IMMEDIATE; INSERT INTO notes VALUES (1)", "what it did since then was rolled back", 422},
+		{"SAVEPOINT s; INSERT INTO notes VALUES (1)", "what it did since then was rolled back", 422},
+		{"BEGIN; INSERT INTO notes VALUES (1); INSERT INTO notes VALUES (1)", "UNIQUE", 500},
+		{"INSERT INTO notes VALUES (2)", `"affected":1`, 200},
+		{"BEGIN; INSERT INTO notes VALUES (3); COMMIT", "statement", 200},
+	} {
+		payload, _ := json.Marshal(map[string]any{"sql": c.sql, "allowWrite": true})
+		r := httptest.NewRequest("POST", "http://localhost/_lyn/studio/api/db/query", strings.NewReader(string(payload)))
+		r.RemoteAddr = "127.0.0.1:1"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Lyn-Studio", "1")
+		w := httptest.NewRecorder()
+		st.ServeHTTP(w, r)
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.says) {
+			t.Errorf("%s: %d %s", c.sql, w.Code, w.Body)
+		}
+		if _, err := conn.Exec(t.Context(), "INSERT INTO notes VALUES (?)", 100+i); err != nil {
+			t.Errorf("%s: the app's next write: %v", c.sql, err)
+		}
+		var kept, lost int
+		if err := other.QueryRow("SELECT COUNT(*) FILTER (WHERE id = ?), COUNT(*) FILTER (WHERE id = 1) FROM notes", 100+i).Scan(&kept, &lost); err != nil || kept != 1 || lost != 0 {
+			t.Errorf("%s: another process sees %d of the app's row and %d of the typed one: %v", c.sql, kept, lost, err)
+		}
+	}
 }

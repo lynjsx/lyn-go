@@ -333,7 +333,8 @@ func ListenerCount() map[string]int {
 }
 ```
 
-`GET /api/listeners` then answers `{"clock":3,"private-staff":1}`. Lyn Studio shows the same numbers.
+`GET /api/listeners` then answers `{"clock":3,"private-staff":1}`. Studio's **Activity → Live Hub** shows them
+too, for the server process it runs in.
 
 ### Test that a message is delivered
 

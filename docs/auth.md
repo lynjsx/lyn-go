@@ -720,7 +720,7 @@ func Toolbar() lyn.Node {
 
 **2. Define Permission Objects, Roles, and User Groups in Go:**
 
-When a database is attached (`db.SetDefault(conn)` or `auth.DefaultPermissions.SetDB(conn)`), `src/auth`
+When a database is attached (`db.Connect(driver, dsn)` or `auth.DefaultPermissions.SetDB(conn)`), `src/auth`
 auto-creates and persists to 7 SQL tables (`lyn_permission_objects`, `lyn_roles`, `lyn_role_permissions`,
 `lyn_user_groups`, `lyn_user_group_members`, `lyn_group_roles`, `lyn_user_roles`). Without a database, it
 uses a thread-safe in-memory store automatically.
@@ -739,6 +739,7 @@ report, _ := auth.InspectUser(ctx, "2") // Groups, Roles, and effective Permissi
 
 - **Wildcards & OR expressions**: `*` matches everything; `catalog.*` and `billing:*` match prefixes; `a|b` allows either key.
 - **`Manager.Can` delegation**: `auth.Default.Can(u, ability)` checks explicit `DefineGate` rules, `u.Role`, and `u.Abilities` first, then delegates to `auth.DefaultPermissions.Allowed(ability, u)`. Both `//lyn:auth <ability>` and `//lyn:permission <key>` therefore work seamlessly with RBAC Roles and User Groups.
+- **Ids that don't exist**: `CreateUserGroup`, `UpdateUserGroup`, `SetUserRoles` and the like return an error such as `Role #9 not found.` and change nothing. Each change is one transaction, also when two administrators work at once.
 - **Testing overrides**: use `auth.GrantPermissions([]string{"catalog.*"})` / `auth.ClearPermissionGrants()`, or `auth.SetPermissionResolver(fn)` for custom permission sources.
 
 See [admin.md](admin.md) for the full `/_lyn/admin` Access Control UI and discovery guide.
@@ -1569,7 +1570,8 @@ Behaviour worth knowing:
 | `//lyn:middleware A,B` | Run named middlewares registered with `auth.RegisterMiddleware`. |
 
 A directive that would not guard anything is a compile error: a misspelled name, one separated from its
-`func` by a blank line, a guard on a layout or on a component that isn't a page, or a value that can't be read.
+`func` by a blank line, a guard on a layout or on a component that isn't a page, a value or an option that can't be read,
+the same guard twice, another sign where the colon belongs (`//lyn.auth`), or a `permission` attribute without a value.
 
 ```go
 // Register a named middleware once in main.go, then use //lyn:middleware AuditLog.

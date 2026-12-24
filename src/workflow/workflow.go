@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/owntable"
 	"github.com/lynjsx/lyn-go/src/db"
 )
 
@@ -673,36 +674,31 @@ const runsTable = "_lyn_workflow_runs"
 type DatabaseJournal struct {
 	Conn *db.Connection
 
-	mu    sync.Mutex
-	ready bool
+	own owntable.Table
 }
 
 func NewDatabaseJournal(conn *db.Connection) *DatabaseJournal {
 	return &DatabaseJournal{Conn: conn}
 }
 
-func (d *DatabaseJournal) ensureTable() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.ready {
-		return nil
-	}
-	ctx := context.Background() // DDL never runs inside a caller's transaction
-	if err := d.Conn.CreateTable(ctx, runsTable, func(t *db.TableBlueprint) {
-		t.String("id").SetUnique()
-		t.String("name")
-		t.String("status")
-		t.Text("state_json")
-		t.Integer("wake_at")
-		t.Integer("updated_at")
-	}); err != nil {
-		return err
-	}
-	if err := d.ensureLeaseColumns(ctx); err != nil {
-		return err
-	}
-	d.ready = true
-	return nil
+// use runs do, which needs the table: it is made or brought up to date before that.
+func (d *DatabaseJournal) use(ctx context.Context, do func() error) error {
+	return d.own.Use(ctx, d.Conn, runsTable, func(missing bool) error {
+		ctx := context.Background() // DDL never runs inside a caller's transaction
+		if missing {
+			if err := d.Conn.CreateTable(ctx, runsTable, func(t *db.TableBlueprint) {
+				t.String("id").SetUnique()
+				t.String("name")
+				t.String("status")
+				t.Text("state_json")
+				t.Integer("wake_at")
+				t.Integer("updated_at")
+			}); err != nil {
+				return err
+			}
+		}
+		return d.ensureLeaseColumns(ctx)
+	}, do)
 }
 
 func (d *DatabaseJournal) ensureLeaseColumns(ctx context.Context) error {
@@ -798,10 +794,15 @@ func toInt64(v any) int64 {
 
 // AcquireRun leases run id to owner for ttl with a compare-and-set UPDATE (RowsAffected == 1), so
 // concurrent engines in different processes never execute the same run at once.
-func (d *DatabaseJournal) AcquireRun(ctx context.Context, id, owner string, ttl time.Duration) (bool, error) {
-	if err := d.ensureTable(); err != nil {
-		return false, err
-	}
+func (d *DatabaseJournal) AcquireRun(ctx context.Context, id, owner string, ttl time.Duration) (got bool, err error) {
+	err = d.use(ctx, func() (err error) {
+		got, err = d.acquireRun(ctx, id, owner, ttl)
+		return err
+	})
+	return got, err
+}
+
+func (d *DatabaseJournal) acquireRun(ctx context.Context, id, owner string, ttl time.Duration) (bool, error) {
 	now := time.Now()
 	res, err := d.Conn.Exec(ctx, d.dialectSQL(`UPDATE "`+runsTable+`" SET "locked_by" = ?, "locked_until" = ? WHERE "id" = ? AND ("locked_until" < ? OR "locked_by" = ?)`),
 		owner, now.Add(ttl).UnixMilli(), id, now.UnixMilli(), owner)
@@ -824,21 +825,21 @@ func (d *DatabaseJournal) AcquireRun(ctx context.Context, id, owner string, ttl 
 
 // ReleaseRun clears the lease on id if owner still holds it.
 func (d *DatabaseJournal) ReleaseRun(ctx context.Context, id, owner string) error {
-	if err := d.ensureTable(); err != nil {
+	return d.use(ctx, func() error {
+		_, err := d.Conn.Exec(ctx, d.dialectSQL(`UPDATE "`+runsTable+`" SET "locked_by" = ?, "locked_until" = ? WHERE "id" = ? AND "locked_by" = ?`),
+			"", int64(0), id, owner)
 		return err
-	}
-	_, err := d.Conn.Exec(ctx, d.dialectSQL(`UPDATE "`+runsTable+`" SET "locked_by" = ?, "locked_until" = ? WHERE "id" = ? AND "locked_by" = ?`),
-		"", int64(0), id, owner)
-	return err
+	})
 }
 
 // SaveRun upserts the run inside a transaction (UPDATE, INSERT when missing). When ctx carries an
 // executor lease (LeaseOwner) the UPDATE is fenced: a stale executor gets ErrLeaseLost instead of
 // overwriting the state written by the executor that took the run over.
 func (d *DatabaseJournal) SaveRun(ctx context.Context, st RunState) error {
-	if err := d.ensureTable(); err != nil {
-		return err
-	}
+	return d.use(ctx, func() error { return d.saveRun(ctx, st) })
+}
+
+func (d *DatabaseJournal) saveRun(ctx context.Context, st RunState) error {
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -886,10 +887,11 @@ func (d *DatabaseJournal) SaveRun(ctx context.Context, st RunState) error {
 }
 
 func (d *DatabaseJournal) LoadRun(ctx context.Context, id string) (*RunState, error) {
-	if err := d.ensureTable(); err != nil {
-		return nil, err
-	}
-	row, err := d.Conn.Table(runsTable).WhereEq("id", id).First(ctx)
+	var row map[string]any
+	err := d.use(ctx, func() (err error) {
+		row, err = d.Conn.Table(runsTable).WhereEq("id", id).First(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -904,10 +906,11 @@ func (d *DatabaseJournal) LoadRun(ctx context.Context, id string) (*RunState, er
 }
 
 func (d *DatabaseJournal) ListRuns(ctx context.Context) ([]RunState, error) {
-	if err := d.ensureTable(); err != nil {
-		return nil, err
-	}
-	rows, err := d.Conn.Table(runsTable).OrderBy("updated_at", "DESC").Get(ctx)
+	var rows []map[string]any
+	err := d.use(ctx, func() (err error) {
+		rows, err = d.Conn.Table(runsTable).OrderBy("updated_at", "DESC").Get(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -922,13 +925,14 @@ func (d *DatabaseJournal) ListRuns(ctx context.Context) ([]RunState, error) {
 }
 
 func (d *DatabaseJournal) DueSleeping(ctx context.Context, now time.Time) ([]RunState, error) {
-	if err := d.ensureTable(); err != nil {
-		return nil, err
-	}
-	rows, err := d.Conn.Table(runsTable).
-		WhereEq("status", string(StatusSleeping)).
-		Where("wake_at", "<=", now.Unix()).
-		Get(ctx)
+	var rows []map[string]any
+	err := d.use(ctx, func() (err error) {
+		rows, err = d.Conn.Table(runsTable).
+			WhereEq("status", string(StatusSleeping)).
+			Where("wake_at", "<=", now.Unix()).
+			Get(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

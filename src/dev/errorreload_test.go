@@ -14,7 +14,7 @@ import (
 func TestErrorPagesReloadThemselves(t *testing.T) {
 	page := func(method, title string) string {
 		w := httptest.NewRecorder()
-		RenderErrorPage(w, httptest.NewRequest(method, "/", nil), title, "m", "", 0, "", "")
+		RenderErrorPage(w, localDevReq(method, "/"), title, "m", "", 0, "", "")
 		return w.Body.String()
 	}
 	if b := page("GET", "Compile Error"); !strings.Contains(b, `("/_lyn/hmr", true)</script></body>`) {
@@ -33,7 +33,7 @@ func TestErrorPageScript(t *testing.T) {
 	if err != nil {
 		t.Skip("node not installed")
 	}
-	script := strings.TrimSuffix(strings.TrimPrefix(errorReloadScript(httptest.NewRequest("GET", "/", nil), true), "<script>"), "</script>")
+	script := strings.TrimSuffix(strings.TrimPrefix(errorReloadScript(localDevReq("GET", "/"), true), "<script>"), "</script>")
 	out, err := exec.Command(node, "-e", "const SCRIPT = "+jsString(script)+";"+`
 const assert = require('assert');
 const sources = [], on = {}; let reloads = 0, status = 500, timer = null;

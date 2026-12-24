@@ -4,21 +4,30 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"log"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
 const runtimePanicTitle = "Runtime Panic"
 
-// RenderErrorPage renders a dark-mode `.lyn`-mapped dev error page (or JSON when client expects JSON).
+// RenderErrorPage renders the development error page (JSON for a client that expects it), without the passwords in it.
+// Source code, paths, the stack, SQL and headers are for a visitor at this computer only (IsLocalDevRequest): everybody
+// else gets a plain page that says where the details are. Write them to the log too.
 func RenderErrorPage(w http.ResponseWriter, r *http.Request, title, message, sourceFile string, errLine int, extraTrace string, rootDir string) {
+	if !IsLocalDevRequest(r) {
+		renderPlainError(w, r)
+		return
+	}
+	message, extraTrace = mask.Secrets(message), mask.Secrets(extraTrace)
+	w.Header().Set("Cache-Control", "no-store")
 	if expectsJSON(r) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -35,7 +44,7 @@ func RenderErrorPage(w http.ResponseWriter, r *http.Request, title, message, sou
 	if conn := defaultDB(); conn != nil {
 		for _, q := range conn.QueryLog() {
 			sqlHTML.WriteString(fmt.Sprintf(`<div class="row"><code>%s</code> <span class="muted">%.2f ms</span></div>`,
-				html.EscapeString(q.SQL), q.DurationMs))
+				html.EscapeString(mask.Secrets(q.SQL)), q.DurationMs))
 		}
 	}
 
@@ -47,7 +56,7 @@ func RenderErrorPage(w http.ResponseWriter, r *http.Request, title, message, sou
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusInternalServerError)
-	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>%s — Lyn Dev Error</title>
+	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>%s</title>
 <style>
 body{margin:0;background:#0d1117;color:#e6edf3;font:14px/1.55 ui-sans-serif,system-ui,-apple-system,sans-serif}
 .wrap{max-width:980px;margin:0 auto;padding:28px 20px}
@@ -80,7 +89,7 @@ a{color:#58a6ff;text-decoration:none}
 <div class="card"><h2>Request (%s %s)</h2><table>%s</table></div>
 %s
 </div>%s</body></html>`,
-		html.EscapeString(title),
+		html.EscapeString(errorTitle(title, message, sourceFile, errLine)),
 		html.EscapeString(title),
 		html.EscapeString(message),
 		html.EscapeString(formatLoc(sourceFile, errLine)),
@@ -111,39 +120,47 @@ func RenderCompileErrors(w http.ResponseWriter, r *http.Request, errs []*compile
 
 // PanicHook returns a lyn.ErrorPageHook that renders panics with a mapped stack trace.
 //
-// The detailed page (stack trace, request headers, SQL log) is only shown to local developer
-// requests (see IsLocalDevRequest); everyone else gets a generic 500 while the details are
-// logged server-side.
+// Only a visitor at this computer sees it (see RenderErrorPage). The app writes every panic to the log itself.
 func PanicHook(rootDir string) func(w http.ResponseWriter, r *http.Request, recovered any) {
 	return func(w http.ResponseWriter, r *http.Request, recovered any) {
-		stack := string(debug.Stack())
-		if !IsLocalDevRequest(r) {
-			log.Printf("[lyn] panic serving %s: %v\n%s", RedactURL(requestURI(r)), recovered, stack)
-			renderGenericError(w, r, http.StatusInternalServerError, "Internal Server Error")
-			return
-		}
-		RenderErrorPage(w, r, runtimePanicTitle, fmt.Sprint(recovered), "", 0, stack, rootDir)
+		RenderErrorPage(w, r, runtimePanicTitle, fmt.Sprint(recovered), "", 0, string(debug.Stack()), rootDir)
 	}
 }
 
-func requestURI(r *http.Request) string {
-	if r == nil || r.URL == nil {
-		return ""
+// errorTitle is the title of the page: it is what a page that is open already shows over itself (errorText in
+// runtime/hmr.js), with its line breaks.
+func errorTitle(title, message, file string, line int) string {
+	text := title + ": " + strings.TrimSpace(message)
+	if loc := formatLoc(file, line); loc != "" {
+		text += "\n\n" + loc
 	}
-	return r.URL.RequestURI()
+	return text
 }
 
-// renderGenericError writes a detail-free error (JSON for RPC/JSON clients).
-func renderGenericError(w http.ResponseWriter, r *http.Request, status int, msg string) {
+// renderPlainError is what everybody but the developer gets for an error: it says nothing about it.
+func renderPlainError(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if expectsJSON(r) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": msg})
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "Internal Server Error"})
 		return
 	}
-	http.Error(w, msg, status)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = io.WriteString(w, plainErrorPage)
 }
+
+// (the title and the line breaks: see errorText in runtime/hmr.js)
+const plainErrorPage = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Lyn error</title></head>
+<body>
+<h1>Something went wrong</h1>
+<p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>
+</body>
+</html>
+`
 
 func renderSourceSnippet(rootDir, file string, targetLine int) string {
 	if file == "" || targetLine <= 0 {

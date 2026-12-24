@@ -402,6 +402,7 @@ func Demo() lyn.Node {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cf.GoCode = withoutLines(cf.GoCode)
 	for _, want := range []string{`__lyn.ReactiveBlock(0, Badge__lyn(__lyn.Child("demo.Badge"), count))`, `Badge__lyn(__lyn.Child("demo.Badge"), 3)`} {
 		if !strings.Contains(cf.GoCode, want) {
 			t.Errorf("expected Go to contain %q:\n%s", want, cf.GoCode)

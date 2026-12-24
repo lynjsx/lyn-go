@@ -29,7 +29,7 @@ func TestRenderErrorPageHTMLAndJSON(t *testing.T) {
 	}
 
 	// 1. JSON mode via Accept header
-	reqJSON := httptest.NewRequest("GET", "/broken", nil)
+	reqJSON := localDevReq("GET", "/broken")
 	reqJSON.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	RenderErrorPage(w, reqJSON, "Compile Error", "bad tag", relFile, 12, "trace info", dir)
@@ -42,7 +42,7 @@ func TestRenderErrorPageHTMLAndJSON(t *testing.T) {
 	}
 
 	// 2. JSON mode via X-Lyn-Rpc header
-	reqRPC := httptest.NewRequest("POST", "/_lyn/rpc", nil)
+	reqRPC := localDevReq("POST", "/_lyn/rpc")
 	reqRPC.Header.Set("X-Lyn-Rpc", "1")
 	w = httptest.NewRecorder()
 	RenderErrorPage(w, reqRPC, "RPC Error", "boom", relFile, 12, "", dir)
@@ -51,7 +51,7 @@ func TestRenderErrorPageHTMLAndJSON(t *testing.T) {
 	}
 
 	// 3. HTML mode with relative file snippet, trace card, and redacted headers
-	reqHTML := httptest.NewRequest("GET", "/about?x=1", nil)
+	reqHTML := localDevReq("GET", "/about?x=1")
 	reqHTML.Header.Set("Authorization", "Bearer top-secret")
 	reqHTML.Header.Set("User-Agent", "LynTest")
 	w = httptest.NewRecorder()
@@ -84,7 +84,7 @@ func TestRenderErrorPageHTMLAndJSON(t *testing.T) {
 
 func TestRenderCompileErrorsAndPanicHook(t *testing.T) {
 	dir := t.TempDir()
-	req := httptest.NewRequest("GET", "/", nil)
+	req := localDevReq("GET", "/")
 
 	// Empty error slice
 	w := httptest.NewRecorder()
@@ -114,5 +114,44 @@ func TestRenderCompileErrorsAndPanicHook(t *testing.T) {
 		!strings.Contains(w.Body.String(), "Runtime Panic") ||
 		!strings.Contains(w.Body.String(), "nil pointer boom") {
 		t.Fatalf("unexpected panic hook page: %s", w.Body.String())
+	}
+}
+
+// What an error page tells goes to a browser on this computer only, and never with a password in it. The title is what
+// a page that is already open shows over itself.
+func TestErrorPagesTellOnlyTheDeveloper(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "shop.lyng"), []byte("package main\n// the source line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errs := []*compiler.CompileError{{File: "shop.lyng", Line: 2, Message: "no such tag at postgres://shop:hunter2pass@db.internal/shop"}}
+	ask := func(accept string, change func(*http.Request)) *httptest.ResponseRecorder {
+		r := localDevReq("GET", "/")
+		r.Header.Set("Accept", accept)
+		change(r)
+		w := httptest.NewRecorder()
+		RenderCompileErrors(w, r, errs, dir)
+		return w
+	}
+	here := func(*http.Request) {}
+	page := ask("text/html", here).Body.String()
+	if !strings.Contains(page, "the source line") || strings.Contains(page, "hunter2pass") ||
+		!strings.Contains(page, "<title>Compile Error: no such tag at postgres://••••••••@db.internal/shop\n\nshop.lyng:2</title>") {
+		t.Fatalf("the developer's page: %s", page)
+	}
+	if body := ask("application/json", here).Body.String(); !strings.Contains(body, `"line":2`) || strings.Contains(body, "hunter2pass") {
+		t.Fatalf("the developer's JSON: %s", body)
+	}
+	for who, change := range map[string]func(*http.Request){
+		"another computer": func(r *http.Request) { r.RemoteAddr = "192.0.2.7:4000" },
+		"a tunnel":         func(r *http.Request) { r.Header.Set("X-Forwarded-For", "192.0.2.7") },
+	} {
+		for accept, want := range map[string]string{"text/html": "in the terminal of the development server", "application/json": `{"error":"Internal Server Error"}`} {
+			w := ask(accept, change)
+			body := w.Body.String()
+			if w.Code != 500 || !strings.Contains(body, want) || strings.Contains(body, "shop") || strings.Contains(body, "source line") || strings.Contains(body, "Compile") {
+				t.Errorf("%s got %d %s", who, w.Code, body)
+			}
+		}
 	}
 }

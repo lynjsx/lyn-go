@@ -18,6 +18,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
@@ -49,7 +50,7 @@ type Response struct {
 func JSONResponse(status int, v any) *Response {
 	b, err := jsonx.Marshal(v)
 	if err != nil {
-		log.Printf("lyn: can't encode the JSON response: %s", logText(err))
+		log.Printf("lyn: can't encode the JSON response: %s", logError(err))
 		status = http.StatusInternalServerError
 		b, _ = jsonx.Marshal(map[string]any{"error": "Internal server error: the response can't be encoded as JSON"})
 	}
@@ -395,7 +396,8 @@ func (rt *RouteTable) RenderPage(route *PageRoute, pathParams map[string]string,
 	head.WriteString(fmt.Sprintf(`<meta name="lyn-layouts" content="%s">`, EscapeAttr(strings.Join(layoutNames, ","))))
 	head.WriteString(fmt.Sprintf(`<meta name="lyn-version" content="%s">`, EscapeAttr(rt.Version())))
 	head.WriteString(`<meta name="lyn-rpc" content="` + EscapeAttr(BasePath()) + `/_lyn/rpc">`)
-	if PermissionsActive() || session.HasPermissions() {
+	// Making the list reads the visitor's session and roles: only for a page whose browser code uses it.
+	if session.asksForPermissions() && hasPermissionEvaluator() {
 		perms := EffectivePermissions(session.Ctx)
 		if perms == nil {
 			perms = []string{}
@@ -452,7 +454,7 @@ func (h headResponseWriter) Unwrap() http.ResponseWriter { return h.ResponseWrit
 
 // ServeEndpointWith executes a matched EndpointRoute with explicit options and writes its HTTP response.
 func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute, pathParams map[string]string, opts EndpointOptions) {
-	debug := opts.Debug
+	debug := tellsErrors(opts.Debug, r)
 	if r.Method == http.MethodHead {
 		w = headResponseWriter{w}
 	}
@@ -573,7 +575,7 @@ func ServeEndpointWith(w http.ResponseWriter, r *http.Request, ep *EndpointRoute
 func writeEndpointJSON(w http.ResponseWriter, status int, v any) {
 	b, err := jsonx.Marshal(v)
 	if err != nil {
-		log.Printf("lyn: can't encode the endpoint's response as JSON: %s", logText(err))
+		log.Printf("lyn: can't encode the endpoint's response as JSON: %s", logError(err))
 		status = http.StatusInternalServerError
 		b, _ = jsonx.Marshal(map[string]any{"error": "Internal server error: the response can't be encoded as JSON"})
 	}
@@ -645,9 +647,10 @@ func writeEndpointError(w http.ResponseWriter, err error, debug bool) {
 		writeEndpointJSON(w, status, payload)
 		return
 	}
+	log.Printf("lyn: a request failed: %s", logError(err))
 	msg := "Internal server error"
 	if debug {
-		msg = err.Error()
+		msg = mask.Message(err.Error())
 	}
 	writeEndpointJSON(w, http.StatusInternalServerError, map[string]any{"error": msg})
 }

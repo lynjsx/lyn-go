@@ -110,6 +110,11 @@ func TestElementAndAttrs(t *testing.T) {
 	if got := lyn.Render(ta); got != `<textarea name="bio">&lt;b&gt;hi&lt;/b&gt;</textarea>` {
 		t.Errorf("textarea = %q", got)
 	}
+	for _, text := range []string{"\nsecond", "\r\nsecond"} { // (browsers drop the first line break)
+		if got := lyn.Render(lyn.Element("textarea", []lyn.Attr{{Name: "value", Value: text}})); got != "<textarea>\n"+text+"</textarea>" {
+			t.Errorf("textarea with a line break first = %q", got)
+		}
+	}
 	taNil := lyn.Element("textarea", []lyn.Attr{{Name: "value", Value: nil}})
 	if got := lyn.Render(taNil); got != `<textarea></textarea>` {
 		t.Errorf("textarea nil = %q", got)
@@ -413,6 +418,22 @@ func TestTextOfBoolsAndPointers(t *testing.T) {
 		}
 		if got := lyn.ChildHTML(tc.val); got != tc.want {
 			t.Errorf("ChildHTML(%#v) = %q, want %q", tc.val, got, tc.want)
+		}
+	}
+}
+
+// A float has 53 bits: whole numbers don't go through one.
+func TestIntKeepsLargeNumbers(t *testing.T) {
+	const big = 9007199254740993 // 2^53 + 1
+	type id int64
+	for _, v := range []any{int64(big), int(big), uint64(big), id(big), "9007199254740993", " 9007199254740993 ", "+9007199254740993"} {
+		if got := lyn.Int(v); got != big {
+			t.Errorf("%T %v is %d", v, v, got)
+		}
+	}
+	for v, want := range map[any]int{nil: 0, "": 0, "x": 0, "-3.9": -3, "1e3": 1000, true: 1, 2.9: 2, float32(1.5): 1, int64(-big): -big, int32(-4): -4, uint(5): 5} {
+		if got := lyn.Int(v); got != want {
+			t.Errorf("%T %v is %d, want %d", v, v, got, want)
 		}
 	}
 }

@@ -31,10 +31,12 @@ func TestRenderPageHydratesLynPermissionsMeta(t *testing.T) {
 	defer lyn.SetPermissionEvaluator(nil)
 
 	app := lyn.NewApp()
-	app.Routes = lyn.NewRouteTable()
+	app.Routes, app.Components = lyn.NewRouteTable(), lyn.NewComponentRegistry()
+	app.Components.Register("Demo", `def(()=>__pe.go.is_allowed("orders.view"))`, "")
 	app.Routes.RegisterPage(lyn.PageRoute{
 		Pattern: "/perm-demo",
 		Render: func(rc *lyn.RenderContext, _ map[string]string) lyn.Node {
+			rc.BeginIsland("Demo")
 			if rc.IsAllowed("catalog.manage") {
 				return lyn.Element("div", nil, lyn.Text("Allowed"))
 			}
@@ -63,10 +65,12 @@ func TestRenderPageHydratesEmptyPermissionsSliceWhenNil(t *testing.T) {
 	defer lyn.SetPermissionEvaluator(nil)
 
 	app := lyn.NewApp()
-	app.Routes = lyn.NewRouteTable()
+	app.Routes, app.Components = lyn.NewRouteTable(), lyn.NewComponentRegistry()
+	app.Components.Register("Demo", `def(()=>__pe.go.is_allowed("orders.view"))`, "")
 	app.Routes.RegisterPage(lyn.PageRoute{
 		Pattern: "/perm-empty",
 		Render: func(rc *lyn.RenderContext, _ map[string]string) lyn.Node {
+			rc.BeginIsland("Demo")
 			return lyn.Element("div", nil, lyn.Text("Empty"))
 		},
 	})
@@ -82,6 +86,34 @@ func TestRenderPageHydratesEmptyPermissionsSliceWhenNil(t *testing.T) {
 		t.Fatalf("expected empty JSON array in meta tag, got:\n%s", w.Body.String())
 	}
 }
+
+// The visitor's permissions are looked up only for browser code that asks for them.
+func TestPageThatAsksForNoPermission(t *testing.T) {
+	looked := 0
+	lyn.SetPermissionEvaluator(countedPermEval{&looked})
+	defer lyn.SetPermissionEvaluator(nil)
+	app := lyn.NewApp()
+	app.Routes, app.Components = lyn.NewRouteTable(), lyn.NewComponentRegistry()
+	app.Components.Register("Counter", "def(()=>1)", "")
+	app.Routes.RegisterPage(lyn.PageRoute{Pattern: "/counter", Render: func(rc *lyn.RenderContext, _ map[string]string) lyn.Node {
+		rc.BeginIsland("Counter")
+		return lyn.Element("div", nil)
+	}})
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/counter", nil))
+	if w.Code != http.StatusOK || looked != 0 || strings.Contains(w.Body.String(), "lyn-permissions") {
+		t.Errorf("%d, looked %d times:\n%s", w.Code, looked, w.Body)
+	}
+}
+
+type countedPermEval struct{ looked *int }
+
+func (e countedPermEval) IsAllowed(context.Context, string) bool { *e.looked++; return true }
+func (e countedPermEval) EffectivePermissions(context.Context) []string {
+	*e.looked++
+	return nil
+}
+func (e countedPermEval) IsActive() bool { *e.looked++; return true }
 
 func TestPermissionsHooksAndHelpers(t *testing.T) {
 	// With nil evaluator.

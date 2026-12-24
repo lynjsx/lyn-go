@@ -93,7 +93,7 @@ func NewMailgunMailer(apiKey, domain, defaultFrom string, opts ...HTTPMailerOpti
 }
 
 // Send delivers msg through the configured HTTP mail provider API.
-func (m *HTTPAPIMailer) Send(ctx context.Context, msg Message) error {
+func (m *HTTPAPIMailer) Send(ctx context.Context, msg Message) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -118,7 +118,6 @@ func (m *HTTPAPIMailer) Send(ctx context.Context, msg Message) error {
 		targetURL string
 		headers   map[string]string
 		body      []byte
-		err       error
 	)
 
 	switch m.Provider {
@@ -135,6 +134,11 @@ func (m *HTTPAPIMailer) Send(ctx context.Context, msg Message) error {
 		return err
 	}
 
+	defer func() {
+		kept := msg
+		kept.From = from
+		keep(ctx, kept, m.Provider, "sent", nil, err)
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return err

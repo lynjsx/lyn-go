@@ -480,7 +480,8 @@ TLS and no Redis ACL user names. It suits a Redis on a private network with mode
 TLS, put a TLS proxy in front of Redis or implement `cache.Store` with the Redis library of your
 choice: any type with the five `Store` methods works with `cache.Use`.
 
-**Can I see what is cached?** Under `lyn serve`, Lyn Studio lists the keys of the in-memory store.
+**Can I see what is cached?** Under `lyn serve`, **Overview → Cache** in Lyn Studio lists the
+keys of the in-memory and the database store, with their size and end, and can forget them.
 In code, `*cache.MemoryStore` has `Keys()`, `Len()` and `Evictions()`.
 
 **Where is the database store's data?** In a table named `_lyn_cache` (or the name you pass to

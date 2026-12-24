@@ -2,12 +2,13 @@ package cache
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"strconv"
-	"sync"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/owntable"
 	"github.com/lynjsx/lyn-go/src/db"
 )
 
@@ -15,7 +16,7 @@ import (
 type DatabaseStore struct {
 	Conn  *db.Connection
 	Table string
-	once  sync.Once
+	own   owntable.Table
 }
 
 // NewDatabaseStore creates a SQL-backed cache Store.
@@ -27,19 +28,26 @@ func NewDatabaseStore(conn *db.Connection, table ...string) *DatabaseStore {
 	return &DatabaseStore{Conn: conn, Table: tbl}
 }
 
-func (d *DatabaseStore) ensureTable(ctx context.Context) {
-	d.once.Do(func() {
-		_ = d.Conn.CreateTable(ctx, d.Table, func(t *db.TableBlueprint) {
+// use runs do, which needs the table: it is made before that where it isn't there.
+func (d *DatabaseStore) use(ctx context.Context, do func() error) error {
+	return d.own.Use(ctx, d.Conn, d.Table, func(missing bool) error {
+		if !missing {
+			return nil
+		}
+		return d.Conn.CreateTable(ctx, d.Table, func(t *db.TableBlueprint) {
 			t.String("cache_key").SetUnique()
 			t.Text("value")
 			t.Integer("expires_at")
 		})
-	})
+	}, do)
 }
 
 func (d *DatabaseStore) Get(ctx context.Context, key string) ([]byte, error) {
-	d.ensureTable(ctx)
-	row, err := d.Conn.Table(d.Table).WhereEq("cache_key", key).First(ctx)
+	var row map[string]any
+	err := d.use(ctx, func() (err error) {
+		row, err = d.Conn.Table(d.Table).WhereEq("cache_key", key).First(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -91,12 +99,11 @@ func (d *DatabaseStore) ph(i int) string {
 // so concurrent readers never observe a missing key and concurrent writers never
 // collide on the unique cache_key index.
 func (d *DatabaseStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
-	d.ensureTable(ctx)
 	var exp int64
 	if ttl > 0 {
 		exp = time.Now().Add(ttl).Unix()
 	}
-	return d.upsert(ctx, key, base64.StdEncoding.EncodeToString(value), exp)
+	return d.use(ctx, func() error { return d.upsert(ctx, key, base64.StdEncoding.EncodeToString(value), exp) })
 }
 
 func (d *DatabaseStore) upsert(ctx context.Context, key, encoded string, exp int64) error {
@@ -123,9 +130,10 @@ func (d *DatabaseStore) upsert(ctx context.Context, key, encoded string, exp int
 }
 
 func (d *DatabaseStore) Delete(ctx context.Context, key string) error {
-	d.ensureTable(ctx)
-	_, err := d.Conn.Table(d.Table).WhereEq("cache_key", key).Delete(ctx)
-	return err
+	return d.use(ctx, func() error {
+		_, err := d.Conn.Table(d.Table).WhereEq("cache_key", key).Delete(ctx)
+		return err
+	})
 }
 
 // incrementAttempts bounds the retries of an Increment transaction that lost an
@@ -137,8 +145,15 @@ const incrementAttempts = 5
 // SELECT ... FOR UPDATE on Postgres/MySQL, UPDLOCK/HOLDLOCK on SQL Server), then
 // updated in place so a live key keeps its expiry; a missing or expired key starts
 // from 0 and never expires. Lost insert races are retried.
-func (d *DatabaseStore) Increment(ctx context.Context, key string, delta int64) (int64, error) {
-	d.ensureTable(ctx)
+func (d *DatabaseStore) Increment(ctx context.Context, key string, delta int64) (next int64, err error) {
+	err = d.use(ctx, func() (err error) {
+		next, err = d.increment(ctx, key, delta)
+		return err
+	})
+	return next, err
+}
+
+func (d *DatabaseStore) increment(ctx context.Context, key string, delta int64) (int64, error) {
 	tbl, k, v, e, err := d.sqlNames()
 	if err != nil {
 		return 0, err
@@ -192,16 +207,20 @@ func encodeInt(n int64) string {
 }
 
 func (d *DatabaseStore) Flush(ctx context.Context) error {
-	d.ensureTable(ctx)
-	_, err := d.Conn.Table(d.Table).Delete(ctx)
-	return err
+	return d.use(ctx, func() error {
+		_, err := d.Conn.Table(d.Table).Delete(ctx)
+		return err
+	})
 }
 
 // PruneExpired deletes the entries that have expired and returns how many. Reading an expired entry deletes it
 // too; this is for those nobody reads any more.
 func (d *DatabaseStore) PruneExpired(ctx context.Context) (int, error) {
-	d.ensureTable(ctx)
-	res, err := d.Conn.Table(d.Table).Where("expires_at", ">", 0).Where("expires_at", "<", time.Now().Unix()).Delete(ctx)
+	var res sql.Result
+	err := d.use(ctx, func() (err error) {
+		res, err = d.Conn.Table(d.Table).Where("expires_at", ">", 0).Where("expires_at", "<", time.Now().Unix()).Delete(ctx)
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}

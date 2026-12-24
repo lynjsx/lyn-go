@@ -257,6 +257,41 @@ func graphProps(comp *ComponentInfo) []GraphProp {
 	return out
 }
 
+// ComponentsUsedBy names the project's components that the components of file render and that are in another file,
+// sorted.
+func (res *ProjectResult) ComponentsUsedBy(file string) []string {
+	var out []string
+	same, err := os.Stat(file)
+	if err != nil {
+		return nil
+	}
+	for _, u := range res.Units {
+		path := u.File
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(res.RootDir, path)
+		}
+		if fi, err := os.Stat(path); err != nil || !os.SameFile(fi, same) {
+			continue
+		}
+		own := map[string]bool{}
+		for _, c := range u.Components {
+			own[c.FQN] = true
+		}
+		for _, c := range u.Components {
+			for _, r := range res.graphRenders(u, c) {
+				if r.Component == nil || own[*r.Component] {
+					continue
+				}
+				if name := r.Tag[strings.LastIndexByte(r.Tag, '.')+1:]; !containsStr(out, name) {
+					out = append(out, name)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // graphRenders lists the component tags of comp's markup, nested ones (in {...} and attribute values) included,
 // in source order, each resolved the way the compiler resolves it.
 func (res *ProjectResult) graphRenders(u *SourceUnit, comp *ComponentInfo) []GraphRender {

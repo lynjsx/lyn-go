@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/src/jsonx"
 )
 
@@ -181,6 +182,10 @@ func DecodeArg[T any](pos []json.RawMessage, named map[string]json.RawMessage, i
 		if decodeStringInteger(raw, dst) {
 			return nil
 		}
+		// ... and so are those inside a struct, a list or a map, such as the id of a row that a form sends back
+		if exact, changed := exactIntegers(raw, reflect.TypeOf(dst).Elem(), 0); changed && json.Unmarshal(exact, dst) == nil {
+			return nil
+		}
 		return NewRpcError(fmt.Sprintf("Invalid type for argument %q: %v", name, err), http.StatusBadRequest)
 	}
 	return nil
@@ -213,6 +218,90 @@ func decodeStringInteger(raw json.RawMessage, dst any) bool {
 		return true
 	}
 	return false
+}
+
+// maxIntegerDepth is how deep exactIntegers looks: each level reads what is below it again, and a type that holds itself (a
+// tree) goes as deep as the visitor likes.
+const maxIntegerDepth = 32
+
+var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
+
+// exactIntegers is raw with the integers beyond ±2^53 that the browser holds as decimal strings written as numbers, where
+// a value of type t takes a 64-bit integer. Everything else stays as it is, also strings of digits that are meant as text.
+func exactIntegers(raw json.RawMessage, t reflect.Type, depth int) (_ json.RawMessage, changed bool) {
+	if depth > maxIntegerDepth {
+		return raw, false
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Implements(jsonUnmarshaler) || reflect.PointerTo(t).Implements(jsonUnmarshaler) {
+		return raw, false
+	}
+	switch t.Kind() {
+	case reflect.Int, reflect.Int64, reflect.Uint, reflect.Uint64:
+		n := reflect.New(t)
+		if !decodeStringInteger(raw, n.Interface()) {
+			return raw, false
+		}
+		text := fmt.Sprint(n.Elem().Interface())
+		if len(strings.TrimPrefix(text, "-")) < len("9007199254740992") {
+			return raw, false // the browser sends a number
+		}
+		return json.RawMessage(text), true
+	case reflect.Slice, reflect.Array:
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) != nil {
+			return raw, false
+		}
+		for i := range list {
+			var c bool
+			list[i], c = exactIntegers(list[i], t.Elem(), depth+1)
+			changed = changed || c
+		}
+		return again(raw, list, changed)
+	case reflect.Map, reflect.Struct:
+		var all map[string]json.RawMessage
+		if json.Unmarshal(raw, &all) != nil {
+			return raw, false
+		}
+		var fields []reflect.StructField
+		if t.Kind() == reflect.Struct {
+			fields = reflect.VisibleFields(t)
+		}
+		for key, value := range all {
+			if t.Kind() == reflect.Map {
+				var c bool
+				all[key], c = exactIntegers(value, t.Elem(), depth+1)
+				changed = changed || c
+				continue
+			}
+			for _, f := range fields {
+				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if name == "" {
+					name = f.Name
+				}
+				if f.IsExported() && strings.EqualFold(name, key) {
+					var c bool
+					all[key], c = exactIntegers(value, f.Type, depth+1)
+					changed = changed || c
+					break
+				}
+			}
+		}
+		return again(raw, all, changed)
+	}
+	return raw, false
+}
+
+// again is v as JSON when something in it changed, else raw.
+func again(raw json.RawMessage, v any, changed bool) (json.RawMessage, bool) {
+	if changed {
+		if b, err := json.Marshal(v); err == nil {
+			return b, true
+		}
+	}
+	return raw, false
 }
 
 // CheckExactArgs ensures no unexpected extra positional or named arguments were passed.
@@ -328,6 +417,7 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		}
 		results := make([]map[string]any, len(env.Batch))
 		for i, item := range env.Batch {
+			noteRPC(r.Context(), item.Fn, item.Args, true)
 			res, rpcErr := s.invoke(w, r, enforcer, item.Fn, item.Args)
 			if rpcErr != nil {
 				entry := map[string]any{
@@ -354,6 +444,7 @@ func (s *ServerRegistry) handleHTTP(w http.ResponseWriter, r *http.Request, enfo
 		writeRPCError(w, http.StatusBadRequest, "Missing 'fn' field", nil)
 		return
 	}
+	noteRPC(r.Context(), env.Fn, env.Args, false)
 	res, rpcErr := s.invoke(w, r, enforcer, env.Fn, env.Args)
 	if rpcErr != nil {
 		writeRPCError(w, rpcErr.Status, rpcErr.Message, rpcErr.Data)
@@ -413,11 +504,11 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 	// Enforcer runs for local functions and for Fallback-forwarded (service mesh)
 	// calls alike; forwarded calls have no local directives, so meta is empty.
 	if err := enforcePolicy(enforcer, w, r, fnName, meta.Auth, meta.RateLimit, meta.Middleware); err != nil {
-		return nil, s.mapError(fnName, err)
+		return nil, s.mapError(r, fnName, err)
 	}
 	if ok && len(meta.Permissions) > 0 {
 		if err := EnforcePermissions(w, r, fnName, meta.Permissions); err != nil {
-			return nil, s.mapError(fnName, err)
+			return nil, s.mapError(r, fnName, err)
 		}
 	}
 
@@ -430,7 +521,7 @@ func (s *ServerRegistry) invoke(w http.ResponseWriter, r *http.Request, enforcer
 
 	res, err := meta.Call(r.Context(), pos, named)
 	if err != nil {
-		return nil, s.mapError(fnName, err)
+		return nil, s.mapError(r, fnName, err)
 	}
 	return res, nil
 }
@@ -520,7 +611,7 @@ func parseRPCArgs(raw json.RawMessage) ([]json.RawMessage, map[string]json.RawMe
 	return nil, nil, nil, NewRpcError("RPC 'args' must be a JSON array or object", http.StatusBadRequest)
 }
 
-func (s *ServerRegistry) mapError(fnName string, err error) *RpcError {
+func (s *ServerRegistry) mapError(r *http.Request, fnName string, err error) *RpcError {
 	var rpcErr *RpcError
 	if errors.As(err, &rpcErr) {
 		if rpcErr.Status == 0 {
@@ -536,10 +627,10 @@ func (s *ServerRegistry) mapError(fnName string, err error) *RpcError {
 			return mapped
 		}
 	}
-	if s.Debug && !IsProduction() {
-		return NewRpcError(fmt.Sprintf("%s() failed: %v", fnName, err), http.StatusInternalServerError)
+	log.Printf("lyn: server function %s() failed: %s", fnName, logError(err))
+	if tellsErrors(s.Debug, r) {
+		return NewRpcError(mask.Message(fmt.Sprintf("%s() failed: %v", fnName, err)), http.StatusInternalServerError)
 	}
-	log.Printf("lyn: server function %s() failed: %s", fnName, logText(err))
 	return NewRpcError(fmt.Sprintf("Server function %s() failed", fnName), http.StatusInternalServerError)
 }
 

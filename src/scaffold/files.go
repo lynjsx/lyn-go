@@ -12,11 +12,17 @@ import (
 // ErrFileExists is returned (wrapped) when a scaffold target already exists and Force is off.
 var ErrFileExists = errors.New("file already exists (use --force to overwrite)")
 
-// WriteNewFile creates path exclusively (O_CREATE|O_EXCL) unless force is set.
+// WriteNewFile creates path exclusively (O_CREATE|O_EXCL) unless force is set. With force, a symbolic link in its
+// place is replaced: the file it points to, maybe outside the project, isn't written.
 func WriteNewFile(path string, content []byte, force bool) error {
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if force {
 		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+		}
 	}
 	f, err := os.OpenFile(path, flags, 0o644)
 	if err != nil {

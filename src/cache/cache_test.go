@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"sort"
 	"strconv"
@@ -301,6 +302,15 @@ func (c *cacheStubConn) ExecContext(_ context.Context, query string, args []driv
 	}
 	switch {
 	case strings.HasPrefix(query, "DELETE FROM"):
+		if strings.Contains(query, " > ") && strings.Contains(query, " < ") && len(args) == 2 {
+			// what has expired: expires_at > ? AND expires_at < ?
+			n := len(c.st.rows)
+			maps.DeleteFunc(c.st.rows, func(_ string, r cacheStubRow) bool {
+				at, _ := r.expiresAt.(int64)
+				return at > args[0].Value.(int64) && at < args[1].Value.(int64)
+			})
+			return driver.RowsAffected(n - len(c.st.rows)), nil
+		}
 		if strings.Contains(query, "WHERE") && len(args) == 2 {
 			// conditional delete: cache_key = ? AND expires_at = ?
 			k := fmt.Sprint(args[0].Value)

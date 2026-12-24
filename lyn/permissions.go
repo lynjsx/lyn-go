@@ -101,6 +101,12 @@ func PermissionsActive() bool {
 	return ev.IsActive()
 }
 
+func hasPermissionEvaluator() bool {
+	permHookMu.RLock()
+	defer permHookMu.RUnlock()
+	return permEvaluator != nil
+}
+
 // EnforcePermissions runs the installed PermissionEnforcer for all enforced PermissionMeta items.
 func EnforcePermissions(w http.ResponseWriter, r *http.Request, name string, perms []PermissionMeta) error {
 	if len(perms) == 0 {

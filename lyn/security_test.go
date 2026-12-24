@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lynjsx/lyn-go/lyn"
 )
@@ -53,6 +54,13 @@ func TestTrailingSlashRedirectNeverLeavesOrigin(t *testing.T) {
 		"/%2F%2Fevil.com/":    "/%2F%2Fevil.com",
 		"/a/../..//evil.com/": "/evil.com",
 		"//":                  "/",
+		"/%09/evil.com/":      "/%09/evil.com",
+		"/%0A/evil.com/":      "/%0A/evil.com",
+		"/%00/evil.com/":      "/%00/evil.com",
+		"/%5C%5Cevil.com/":    "/%5C%5Cevil.com",
+		"/%09%5Cevil.com/":    "/%09%5Cevil.com",
+		"//%09/evil.com":      "/%09/evil.com",
+		"/http:/evil.com/":    "/http:/evil.com",
 	}
 	for raw, want := range cases {
 		rec := httptest.NewRecorder()
@@ -157,7 +165,7 @@ func TestEndpointUploadLimitsAndLazyParsing(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, body)
 		req.Header.Set("Content-Type", ct)
 		rec := httptest.NewRecorder()
-		app.ServeHTTP(rec, req)
+		app.ServeHTTP(rec, fromHere(req))
 		return rec
 	}
 
@@ -615,6 +623,57 @@ func TestInvalidBodyError(t *testing.T) {
 	}
 }
 
+// The browser holds an integer beyond 2^53 as a decimal string and sends it as one, also inside a struct, a list or a map.
+func TestDecodeArgIntegersInside(t *testing.T) {
+	type place struct {
+		Shelf *int64 `json:"shelf"`
+	}
+	type own struct{ json.RawMessage }
+	type row struct {
+		place
+		ID    int64             `json:"id"`
+		Total uint64            `json:"total"`
+		Code  string            `json:"code"`
+		Seen  []int64           `json:"seen"`
+		Stock map[string]int    `json:"stock"`
+		Text  map[string]string `json:"text"`
+		Next  *row              `json:"next"`
+		Raw   json.RawMessage   `json:"raw"`
+		Small int32             `json:"small"`
+	}
+	const big = "9007199254740993"
+	in := `{"id":"` + big + `","total":"18446744073709551615","code":"` + big + `","seen":[1,"-` + big + `"],"stock":{"b":"` + big + `","a":2},` +
+		`"text":{"x":"` + big + `"},"next":{"ID":"` + big + `","shelf":"` + big + `"},"raw":{"b":"` + big + `","a":1},"small":7}`
+	var got row
+	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(in)}, nil, 0, "row", &got); err != nil {
+		t.Fatal(err)
+	}
+	const n = 9007199254740993
+	if got.ID != n || got.Total != math.MaxUint64 || got.Code != big || len(got.Seen) != 2 || got.Seen[0] != 1 || got.Seen[1] != -n || got.Stock["b"] != n || got.Stock["a"] != 2 ||
+		got.Text["x"] != big || got.Next == nil || got.Next.ID != n || got.Next.Shelf == nil || *got.Next.Shelf != n || string(got.Raw) != `{"b":"`+big+`","a":1}` || got.Small != 7 {
+		t.Errorf("%+v", got)
+	}
+	var list []row
+	if err := lyn.DecodeArg(nil, map[string]json.RawMessage{"rows": json.RawMessage(`[{"id":1},{"id":"` + big + `"}]`)}, 0, "rows", &list); err != nil || len(list) != 2 || list[1].ID != n {
+		t.Errorf("%v %+v", err, list)
+	}
+	// What the browser doesn't send stays an error
+	for _, in := range []string{`{"id":"5"}`, `{"id":"x"}`, `{"id":"99999999999999999999"}`, `{"id":"` + big + `","small":"` + big + `"}`, `{"id":"` + big + `","seen":5}`, `[]`, `{"id":"` + big + `","stock":[1]}`} {
+		if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(in)}, nil, 0, "row", new(row)); err == nil {
+			t.Errorf("%s is accepted", in)
+		}
+	}
+	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(`"` + big + `"`)}, nil, 0, "own", new(own)); err != nil {
+		t.Error(err)
+	}
+	// Levels without an end, over a large text, are given up soon (half a second, and ten times that with -race on CI; going on takes minutes)
+	deep := strings.Repeat(`{"next":`, 9000) + `{"id":"x","code":"` + strings.Repeat("a", 1<<20) + `"}` + strings.Repeat("}", 9000)
+	start := time.Now()
+	if err := lyn.DecodeArg([]json.RawMessage{json.RawMessage(deep)}, nil, 0, "row", new(row)); err == nil || time.Since(start) > 15*time.Second {
+		t.Errorf("%v after %v", err, time.Since(start))
+	}
+}
+
 func TestDecodeArgStringIntegers(t *testing.T) {
 	pos := []json.RawMessage{json.RawMessage(`"9007199254740993"`), json.RawMessage(`"18446744073709551615"`), json.RawMessage(`"abc"`), json.RawMessage(`" 42 "`)}
 	var i64 int64
@@ -653,5 +712,19 @@ func TestRecordCallSeedKeyMatchesJSONStringify(t *testing.T) {
 	rc.RecordCall("app.Bad", []any{func() {}}, 1)
 	if len(rc.Calls) != 1 {
 		t.Fatalf("unencodable args must not be seeded: %v", rc.Calls)
+	}
+}
+
+// Browsers leave control characters in front of an address, and tabs and line breaks anywhere, out of it.
+func TestRedirectTargets(t *testing.T) {
+	for target, want := range map[string]bool{
+		"/orders?page=2#top": true, "orders": true, "": true, "http://app.test/x": true, "https://pay.example/x": true,
+		"//other.example": false, `/\other.example`: false, `\\other.example`: false, "\x01//other.example": false, "\x1f\x00//other.example": false,
+		"/\t/other.example": false, "/\n/other.example": false, " //other.example": false, "ht\ntps://other.example": false,
+		"https://other.example": false, "https:other.example": false, "javascript:alert(1)": false, "\x01javascript:alert(1)": false,
+	} {
+		if got := lyn.SafeRedirectTarget(target, "app.test", []string{"pay.example"}); got != want {
+			t.Errorf("%q = %v", target, got)
+		}
 	}
 }

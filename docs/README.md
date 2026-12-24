@@ -84,6 +84,8 @@ After that, pick features as you need them from the table below.
 
 **Building the UI:** [components.md](components.md) (components, state, forms, lists, `lyn.Call`) · [browser-code.md](browser-code.md) (what runs in the browser) · [ui.md](ui.md) (ready-made components, z-index layers) · [ui-kit.md](ui-kit.md) (UI Kit components, one by one) · [live.md](live.md) (auto-updating data)
 
+**Your project:** [project-structure.md](project-structure.md) (the layout and `lyn.json` keys every Lyn port shares, what `lyn new` writes, upgrading)
+
 **Server and data:** [db.md](db.md) · [validate.md](validate.md) · [config.md](config.md) · [cache.md](cache.md) · [storage.md](storage.md)
 
 **Users, admin and messages:** [auth.md](auth.md) · [admin.md](admin.md) (Application Admin Console `/_lyn/admin` & Granular RBAC) · [mail.md](mail.md) · [notify.md](notify.md)

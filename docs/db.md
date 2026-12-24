@@ -545,11 +545,19 @@ lyn make:crud Task --ability=manage-tasks     # only users with this ability (//
 lyn make:crud Task --public                   # no sign-in: anyone can edit the rows
 ```
 
-The page and its three server functions [ask for sign-in](auth.md) unless you pass `--public`. Columns that look like
-secrets or rights (`password`, `token`, `role`, `is_admin`) are left out; field types are `string`, `text`, `integer`,
+From an existing table the page takes every column but those that hold secrets by their names (`password_hash`,
+`remember_token`, `api_key`, `card_number`...) and those that decide who may do what (`role`, `is_admin`,
+`permissions`...); the command lists them. They are in no answer of the page's functions either. Name columns with
+`--fields` to choose for yourself.
+
+The page and its three server functions [ask for sign-in](auth.md) unless you pass `--public`. Field types are `string`, `text`, `integer`,
 `float`, `boolean`, `email`, `date`, `datetime` and `enum(a|b)`.
 
-[Lyn Studio](dev.md) has the same as a form: **Database → New CRUD Page**.
+A table you already have needs an `id` column of whole numbers or text. When the ids are text and the column has no
+default, the page gives a new row a UUID. A column that is `NOT NULL` and has a default may stay empty in a new row: the
+table fills it in. Saving or deleting a row that is gone meanwhile, or that a trigger refuses, shows an error.
+
+[Lyn Studio](dev.md) has the same as a form: **UI & Generator → CRUD Generator**.
 
 Each migration runs in its own transaction. SQLite and PostgreSQL can roll back `CREATE TABLE`;
 MySQL commits DDL statements immediately, so a half-failed MySQL migration needs a manual fix.
@@ -989,9 +997,11 @@ and read `len(conn.QueryLog())` after it.
 | `Repo.Create` fails with `no such column: created_at` | `NewRepo` turns `Timestamps` on by default. | Add `t.Timestamps()` to the table, or set `repo.Timestamps = false`. |
 | `ErrMassAssignment` from `Repo.Create`/`Update` | Mass assignment is deny-by-default. | Set `repo.Fillable` (columns users may set), or `repo.Guarded`, or `repo.Unguarded = true`. |
 | A query inside `Transaction` is not rolled back | It used the outer `ctx`, or a different `Connection`. | Pass the callback's `tx` context to every query, on the same `conn`. |
-| `database is locked` (SQLite) | Two writers at once with no wait time. | Add `_pragma=busy_timeout(5000)` to the DSN, call `EnableWAL`, and use `TxOptions{Immediate: true}` for read-then-write transactions. |
+| `database is locked` (SQLite) | One writer waited longer than 5 seconds for another, or read first and then wrote in one transaction. (The wait is Lyn's for connections that `db.Connect`, `db.Register` or lyn.json's `database` opens; a `*sql.DB` of your own needs it in its DSN.) | For a longer wait, put `_pragma=busy_timeout(15000)` in the DSN; call `EnableWAL`, and use `TxOptions{Immediate: true}` for read-then-write transactions. |
 | "no such table" in tests that use `file::memory:` | Each pooled connection opens its **own** empty in-memory database. | Use a file in `t.TempDir()` (see the test use case), or call `conn.DB.SetMaxOpenConns(1)`. |
-| Foreign keys are not enforced on SQLite | SQLite turns them on per connection, and Lyn's `PRAGMA foreign_keys = ON` reaches only one pooled connection. | Put `_pragma=foreign_keys(1)` in the DSN (modernc.org/sqlite runs it on every new connection). |
+| Foreign keys are not enforced on SQLite | SQLite turns them on per connection. Lyn does so for every connection that `db.Connect`, `db.Register` or lyn.json's `database` opens, not for a `*sql.DB` of your own (`db.RegisterDB`). | With a `*sql.DB` of your own, put `_pragma=foreign_keys(1)` in the DSN. |
+| Old data after a backup was put back (SQLite) | `cp` writes into the file that the app has open, and its log (`app.sqlite-wal`) wins. | Copy the backup next to the database first and `mv` it over: the running app and its workers read the new file from the next statement on. (With a write-ahead log, a small file `app.sqlite-lyn` says which file the log belongs to, so that it isn't played into the backup. It needs no backup itself.) Do it while no long write runs: one that still works in the old file for more than a moment can make a write to the new one fail (`disk I/O error`). |
+| `db: the database file was replaced during the transaction` | What the transaction wrote is in the old file. | Run it again (`errors.Is(err, db.ErrDatabaseReplaced)`). |
 | `Migrate` returns no names and the tables don't exist | The migrations folder path is wrong. A missing folder is not an error. | Use a path that is correct from the working directory, or embed the files (see [Ship migrations inside the binary](#ship-migrations-inside-the-binary)). |
 | `WhereEq("a", 1).OrWhere("b", "=", 2).WhereEq("c", 3)` returns too many rows | The builder writes `a = ? OR b = ? AND c = ?` with no parentheses, and SQL evaluates `AND` before `OR`. | Use `WhereIn` for "one of these values", or write the condition in `QueryRows` with explicit parentheses. |
 | `invalid SQL identifier "..."` | Table and column names must be letters, digits and `_` (one optional `table.` prefix). | Never pass user input as a column name (for example a "sort by" query value); map it through an allow-list such as `map[string]string{"name": "name", "price": "price"}` first. |
@@ -1007,12 +1017,12 @@ also use `conn.DB`, the plain `*sql.DB`, with any library that accepts one.
 connection per request: `*sql.DB` is already a pool and is safe to share between goroutines.
 
 **How do I use two databases?** Give the second one a name: `db.Connect("pgx", dsn, "analytics")`,
-then `db.Get("analytics").Table("events")`.
+then `db.Get("analytics").Table("events")`. Lyn Studio's **Database** tab can show either.
 
 **How do I see the SQL that ran?** Under `lyn serve`, open [Lyn Studio](glossary.md#studio)
-(`/_lyn/studio`): the profiler shows each query and its time. In code, `conn.QueryLog()` returns the
+(`/_lyn/studio`): the profiler shows the queries of each request and their times. In code, `conn.QueryLog()` returns the
 last 200 statements. Bound values are shown as `"<string>"` unless you set `conn.LogBindings = true`
-(local debugging only). To run migrations from Studio, set `studio.Migrator = migrator` on the value
+(local debugging only; Studio still hides those of columns such as `password`). To run migrations from Studio, set `studio.Migrator = migrator` on the value
 returned by `dev.NewStudio(".", app)`.
 
 **Should I use SQLite in production?** SQLite works well for one server with moderate write
@@ -1078,6 +1088,7 @@ func Register(driver, dsn string, name ...string) // lazy: opens on first Get/De
 func IsConnected(name ...string) bool             // checks without triggering lazy open
 func RegisterDB(driver string, sqlDB *sql.DB, name ...string) *Connection
 func Default() *Connection        // nil when nothing is registered
+func Connections() []ConnectionInfo // Name and Driver of every registered connection, the default one first; opens none
 func Get(name string) *Connection // nil when not registered, or when a lazy sql.Open fails
 
 // Global zero-allocation atomic read/write hooks (used by src/live)
@@ -1092,7 +1103,8 @@ func (c *Connection) Transaction(ctx context.Context, fn func(ctx context.Contex
 func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions, fn func(ctx context.Context) error) error
 func (c *Connection) CreateTable(ctx context.Context, name string, build func(t *TableBlueprint)) error
 func (c *Connection) DropTableIfExists(ctx context.Context, name string) error
-func (c *Connection) QuoteIdent(ident string) (string, error)
+func (c *Connection) QuoteIdent(ident string) (string, error) // a plain identifier (table, or table.column), quoted; an error for anything else
+func (c *Connection) QuoteName(name string) string            // the exact name of a table or column the database gave you, whatever characters it has
 func (c *Connection) InTransaction(ctx context.Context) bool
 func (c *Connection) AfterCommit(ctx context.Context, fn func(ctx context.Context)) // after the outermost COMMIT; dropped on rollback
 func (c *Connection) OnQuery(fn func(QueryLogEntry))                      // single legacy slot
@@ -1101,15 +1113,17 @@ func (c *Connection) QueryLog() []QueryLogEntry
 func (c *Connection) ClearQueryLog()
 func (c *Connection) Tables(ctx context.Context) ([]string, error)
 func (c *Connection) Columns(ctx context.Context, table string) ([]ColumnInfo, error) // none when there is no such table
+func (c *Connection) ReadTable(ctx context.Context, table string, read func() error) (ok bool, err error) // runs read; ok is false, without an error, when there is no such table
 func (c *Connection) TimeValue(t time.Time) string // a time as this database's timestamp columns want it, in UTC
 func (c *Connection) Seed(ctx context.Context, seeders ...Seeder) error
 func RedactArgs(args []any) []any
 func SplitSQL(script string, d Dialect) []string
 ```
 
-On SQLite, `Connect`/`RegisterDB` run `PRAGMA foreign_keys = ON` once, which reaches one pooled
-connection; `EnableWAL`'s `synchronous=NORMAL` has the same per-connection scope. Put
-`_pragma=foreign_keys(1)` (and `_pragma=synchronous(NORMAL)` if you want it everywhere) in the DSN.
+On SQLite, `Connect` and `Register` turn foreign keys on for every connection of a file. `RegisterDB` runs
+`PRAGMA foreign_keys = ON` once, which reaches one pooled connection of your `*sql.DB`: put `_pragma=foreign_keys(1)`
+in its DSN. `EnableWAL`'s `synchronous=NORMAL` reaches one connection too: put `_pragma=synchronous(NORMAL)` in the DSN if
+you want it everywhere.
 
 #### Transactions
 
@@ -1223,6 +1237,7 @@ func (r *Repo[T]) Edit(ctx context.Context, id any) (*Tracked[T], error) // HTTP
   `attrs`, and `Guarded` also applies on top of `Fillable`.
 - Rows are decoded into `T` through its `json` tags, which must match the column names. Booleans stored as `0`/`1`,
   decimals and times a driver returns as text, and JSON columns fit `bool`, number, `time.Time` and struct fields.
+  A `[]byte` field gets the bytes of a binary column (`BLOB`, `BYTEA`) as they are.
 - `Create` returns the driver's `LastInsertId`. PostgreSQL drivers don't support it, so there the
   returned id is `0`; read the row back by another unique column.
 

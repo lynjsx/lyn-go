@@ -249,7 +249,7 @@ func TestH45AdminLoginIsLimitedPerAccount(t *testing.T) {
 // H-51: without configured authentication the console is for this machine only. A forged
 // "Host: localhost" must not be enough to reach its login and sign in as an ordinary user.
 func TestH51UnconfiguredConsoleRefusesRemoteClientsWithAForgedHost(t *testing.T) {
-	t.Setenv("APP_ENV", "staging")
+	t.Setenv("APP_ENV", "test") // (in production the console isn't mounted at all without a sign-in of its own)
 	a, _ := r2Console(t, AdminOptions{AllowLoopbackDev: lyn.BoolPtr(false)}, &auth.User{ID: "7", Email: "customer@example.com", Role: "customer"})
 	r := mkAdminReq(http.MethodPost, a.Prefix()+"/api/login", map[string]any{"email": "customer@example.com", "password": r2Password}, true)
 	r.Host = "localhost"
@@ -268,12 +268,17 @@ func TestH44CsvExportNeutralisesFormulas(t *testing.T) {
 	if err != nil {
 		t.Skip("node not available")
 	}
-	_, rest, ok := strings.Cut(adminUIHTML, "function csvCell(v) {")
-	if !ok {
-		t.Fatal("the CSV export has no csvCell: cells are exported as typed")
+	// The shared admin.html escapes cells with csvText and escCsv inside exportCsv
+	var lines []string
+	for _, l := range strings.Split(adminPageFile, "\n") {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "const csvText = ") || strings.HasPrefix(t, "const escCsv = ") {
+			lines = append(lines, t)
+		}
 	}
-	body, _, _ := strings.Cut(rest, "\n}\n")
-	script := "function csvCell(v) {" + body + "\n}\n" +
+	if len(lines) != 2 {
+		t.Fatal("the CSV export has no csvText/escCsv: cells are exported as typed")
+	}
+	script := strings.Join(lines, "\n") + "\nconst csvCell = escCsv;\n" +
 		`console.log(JSON.stringify(['=HYPERLINK("http://x")','+1+cmd','-2+3','@SUM(1)','\tx','\r=1','-5','-5.25',-7,'+3','1e5','plain','a=b',null].map(csvCell)))`
 	out, err := exec.Command(node, "-e", script).Output()
 	if err != nil {

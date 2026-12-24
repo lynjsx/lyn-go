@@ -6,15 +6,17 @@ root module so `github.com/lynjsx/lyn-go` keeps zero external dependencies; the 
 (`github.com/jackc/pgx/v5`, `github.com/go-sql-driver/mysql`) are required only here, and
 `replace github.com/lynjsx/lyn-go => ..` tests the working tree.
 
-Every test **skips** unless a DSN is set, so `go test ./...` is safe anywhere:
+Those tests **skip** unless a DSN is set, so `go test ./...` is safe anywhere. The tests of SQLite (`modernc.org/sqlite`, in
+temporary folders) always run:
 
 | Variable                | Example                                                   |
 | ----------------------- | --------------------------------------------------------- |
 | `LYN_TEST_POSTGRES_DSN` | `postgres://postgres@127.0.0.1:5432/lyn_it?sslmode=disable` |
 | `LYN_TEST_MYSQL_DSN`    | `root@tcp(127.0.0.1:3306)/lyn_it?parseTime=true`          |
+| `LYN_TEST_REDIS_ADDR` | `127.0.0.1:6379` (live events and the cache; keys that begin with `lyn_it:`) |
 
 Each test runs once per configured engine. Use an **empty, throwaway database**: the tests drop and recreate
-`_lyn_jobs`, `_lyn_failed_jobs`, `_lyn_workflow_runs`, `_lyn_migrations`, `_lyn_migration_lock` and `it_*`.
+`_lyn_jobs`, `_lyn_failed_jobs`, `_lyn_workflow_runs`, `_lyn_migrations`, `_lyn_migration_lock`, `_lyn_live_events`, `live_orders` and `it_*`, and make and drop the role `lyn_it_app` on PostgreSQL.
 
 ```bash
 cd integration
@@ -55,9 +57,17 @@ pg_ctl -D $D/pg stop; kill $(cat $D/my.pid)
 | `TestMigrationLockHeldAndStale` | a live lock blocks (`ErrMigrationLocked`), an expired one is taken over |
 | `TestDialectSchemaAndQueries` | `CreateTable` for every column kind, placeholders, the three `Upsert` forms, `LockForUpdate`, savepoints |
 | `TestSchemaKindsColumnsAndAggregates` | decimal, date, JSON, enum and foreign-key columns, `Columns`, `GroupBy`/`Having` and the aggregates |
+| `TestTheFirstLiveEventsOfSeveralProcesses` | the first live events of several processes that start together: the table and the number it begins with are made in one step |
+| `TestLiveEventsInATableThatIsThere` | the events of an older version's table: the numbers go on |
+| `TestCrudPageOf...` | generated CRUD pages on real tables: secrets, a table called `order`, large ids, writes that a trigger leaves out, defaults |
+| `TestDatabaseOfV0101` | a database made with v0.10.1 goes on |
+| `TestSQLite...` | a SQLite file that is replaced, deleted or damaged while the app runs; foreign keys on every connection |
 | `TestDatabaseSessions` | sessions in the database: shared by two managers, changed and revoked in both, expired rows pruned |
 | `TestRepoRelationsAndDirtyTracking` | the four relations with `With`, and `Edit`/`Save` writing only the changed columns |
 | `TestConcurrentCreateTableWithIndex` | 8 pools run `CreateTable` with a secondary index at once (first deploy): all succeed |
+| `TestStudioReadsASecondDatabase` | Studio on a second database: its own rows, no writes, its own migrations, and no table made by looking |
+| `TestColumnsForAUserWhoMayOnlyRead` | the primary key is known to a user with only `SELECT`, every column of a composite one |
+| `TestRolesThatAreGone` | roles and groups on both servers; an unknown or just deleted role is never stored |
 | `TestQueueAndWorkflowSchemaUpgrade` | pre-v0.8 queue/workflow tables are upgraded in place; envelope fields round-trip |
 
 Last verified with PostgreSQL 17.11 and MariaDB 12.3.3 (pgx v5.12.0, go-sql-driver/mysql v1.10.1).

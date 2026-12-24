@@ -167,8 +167,8 @@ Within a minute (at the next `:00` seconds) the terminal prints:
 hello from the scheduler, the time is 10:42
 ```
 
-and again every minute after that. Studio (http://127.0.0.1:3000/_lyn/studio, **Jobs & Queue**) lists
-the registered tasks with their timetable, last run and last error.
+and again every minute after that. While `lyn serve` runs, **Activity → Schedules** in Studio (`http://127.0.0.1:3000/_lyn/studio`)
+lists the tasks with their timetable, next run, last run and last error. **Run now** runs one at once, whatever its timetable says.
 
 > **The scheduler runs your app.** `lyn schedule:work`, `lyn schedule:run` and `lyn schedule:list` build your app and
 > run its binary, so they know your tasks. `schedule.Default.Start(ctx)` in `main.go`, as above, needs no second process.
@@ -610,7 +610,8 @@ once right after the gap; in a repeated hour it runs once, the first time. See
 [Semantics](#semantics). (Asia/Manila has no daylight saving.)
 
 **Where do I see the tasks and their last result?** `schedule.Default.Tasks()` returns them, with
-`Expr`, `Description`, `LastRun` and `LastError`. Studio's **Jobs & Queue** tab shows the same list.
+`Expr`, `Description`, `LastRun` and `LastError`; use `Last()` for the last two while tasks may be running. In
+development, Studio's **Activity → Schedules** shows them, also the runs of `lyn schedule:work` and `lyn schedule:run`.
 
 **Can I add or remove tasks while the app runs?** You can add tasks with `Call` at any time; they are
 picked up at the next minute. There is no method to remove a task. Use a flag checked inside the task
@@ -670,6 +671,10 @@ func (t *Task) WithoutOverlapping() *Task
 func (t *Task) OnOneServer(l Locker) *Task
 func (t *Task) Err() error
 func (t *Task) IsDue(at time.Time) bool
+func (t *Task) NextRun(from time.Time) (at time.Time, ok bool) // the next minute it is due; !ok: none within four years, or an invalid timetable
+func (t *Task) RunNow(ctx context.Context) (ran bool, err error) // once, whatever the timetable says; !ran: WithoutOverlapping holds it
+func (t *Task) GiveBackLock(ctx context.Context) error // after a run whose process crashed: ends its lock across instances before OverlapTTL does
+func (t *Task) Last() (at time.Time, failed string)              // LastRun and LastError, safe to read while it runs
 // Task.OverlapTTL time.Duration (cross-instance WithoutOverlapping lock TTL, default 24h)
 
 type Task struct {

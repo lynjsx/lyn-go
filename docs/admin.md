@@ -78,7 +78,7 @@ func AdminListProducts(search string) map[string]any {
 | `columns` | `columns=sku,name,price` | Preferred table column order or CSV import template columns |
 | `confirm` | `confirm="Clear all carts?"` | Inline confirmation bar before execution |
 | `danger` | `danger=true` | Red button and danger card highlight |
-| `autoLoad` | `autoLoad=true` | Override automatic loading on tab open |
+| `autoLoad` | `autoLoad=false` | Whether the card loads when its tab opens. Only for the types that read (`stats`, `table`, `chart`, `log`, `detail`): the others change something, so they always wait for a click |
 | `submitLabel` | `submitLabel="Save Product"` | Custom submit button text |
 | `hidden` | `hidden=true` | Exclude a convention-matched route/RPC from `/_lyn/admin` |
 | `fields` | `fields={"role":{"options":["admin","member"]}}` | JSON map of per-parameter form overrides |
@@ -163,7 +163,7 @@ Add `permission="key"` to any HTML element or component tag. The `.lyng` compile
 
 ### 2. Programmatic Checks (`isAllowed` / `is_allowed`)
 
-Use `isAllowed("key")` or `is_allowed("key")` in component bodies, JSX `{...}` expressions, and reactive browser updates. When permissions are active, `lyn` automatically injects `<meta name="lyn-permissions" content='[...]'>` into rendered pages so browser JS evaluates the same grants in real time:
+Use `isAllowed("key")` or `is_allowed("key")` in component bodies, JSX `{...}` expressions, and reactive browser updates. A page whose browser code asks for a permission also carries the visitor's list, `<meta name="lyn-permissions" content='[...]'>`, so that the browser decides as the server does. Other pages don't carry it, and don't ask the database for it:
 
 ```go
 func ProductsPage() lyn.Node {
@@ -194,7 +194,8 @@ func BillingCard() lyn.Node { ... }
 
 - **Wildcards**: `*` matches everything; `catalog.*` matches `catalog.view`, `catalog.manage`, etc.; `billing:*` matches `billing:export`.
 - **OR expressions**: `catalog.export|catalog.admin` allows either permission.
-- **Database & In-Memory Fallback**: When a SQL connection is configured (`db.SetDefault(conn)` or `auth.DefaultPermissions.SetDB(conn)`), Lyn auto-creates and persists to 7 tables:
+- **Roles and groups that aren't there**: creating or changing a role, a group or a user's roles with an id that doesn't exist is an error (`Role #9 not found.`) and changes nothing: an unknown id kept for later would be granted when a role gets it. In the console that is a `422`, or a `404` for the role or group being changed.
+- **Database & In-Memory Fallback**: When a SQL connection is configured (`db.Connect(driver, dsn)` or `auth.DefaultPermissions.SetDB(conn)`), Lyn auto-creates and persists to 7 tables:
   - `lyn_permission_objects`
   - `lyn_roles`
   - `lyn_role_permissions`
@@ -222,10 +223,12 @@ Manage Roles, User Groups, discovered/custom Permission Objects, and live effect
 - **No auth configured** (no `Ability`, `Guard`, `Authenticate` or `LYN_ADMIN_PASSWORD*`): The console then only answers visitors at the same computer, whatever `Host` they send, and only administrators can sign in: accounts with the role `admin`, `super`, `superadmin`, `super_admin` or `owner`, or the permission `*`.
 - **Built-in Login (`/_lyn/admin/login`)**: Rate-limited (`10 attempts / 60s` per IP or IPv6 /64, and `30 attempts / 10 min` per account from any address), constant-time password verification, and session ID rotation.
 - **Sessions follow the account**: The console re-reads the signed-in account on every request. A deleted account, a lost role or ability, a changed password and `RevokeUserTokens` take effect at once. Sessions from v0.10.0 and earlier don't say how they were made, so these accounts sign in once more. Logins through `LYN_ADMIN_PASSWORD` or `Authenticate` have no account to re-read and last until the session ends.
+- **Plain addresses**: `Prefix` and `StudioURL` of `dev.AdminOptions` are paths on this server (`/_lyn/admin`, `/tools/admin`), or `NewAdmin` returns an error. `StudioURL` may also be a whole `http(s)://` address.
 - **Function guards**: `//lyn:auth`, `//lyn:ratelimit` and `//lyn:middleware` on an admin function also apply when it is called from the console, even if `app.Enforcer` is not set.
 - **Managing access**: The Access Control tab and its API need an administrator (as above) or the `admin.rbac` permission. With `admin.rbac` somebody can only create, change, assign or remove roles and groups whose permissions they hold themselves. Others get `403` there. A console behind a `Guard` function with no signed-in account has full access.
 - **Request size**: Sign-in and Access Control requests are limited to 1 MiB, function calls (imports included) to 32 MiB.
 - **CSV export**: Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, tab or return) is prefixed with `'`. Plain numbers are not changed.
+- **Closed while the accounts can't be read**: When the app's database doesn't answer, or its `users` table can't be read, the console lets nobody in, in development either: pages answer `403` with the reason, the API and the sign-in `503`. The server's log says what is wrong. Only an app without a `users` table counts as one without accounts. A `Guard`, an `Authenticate` of your own and `LYN_ADMIN_PASSWORD` don't need the accounts and go on working.
 - **Localhost Dev Quick Admin Sign-In**: In local development, admin-role accounts appear as one-click sign-in buttons on `/_lyn/admin/login` (`POST /_lyn/admin/api/dev-login`). All of this must hold: no production mode; no `Ability`, `Guard`, `Authenticate` or `LYN_ADMIN_PASSWORD*` configured; a visitor at this computer (next point); and `localhost`, `*.localhost` or a loopback IP in the address bar (a name in `AllowedHosts` isn't enough). Non-admin roles are never listed. The session is marked as made without a password: it only works at this computer, and ends when one of those is configured.
 - **Tunnels and proxies in development**: ngrok, cloudflared and reverse proxies on your computer connect from `127.0.0.1` for visitors anywhere. A console without an access rule or password reads who they connect for and answers `403` unless that is this computer too. **Raw TCP forwards (`ssh -R`, `ngrok tcp`) and proxies that don't pass the address on (nginx with only `proxy_pass`) can't be detected, and open it to everyone they let in**: see [Tunnels and proxies](dev.md#tunnels-and-proxies) for the headers and for what a proxy of your own must send. To show the console to someone, use an HTTP tunnel, set `LYN_ADMIN_PASSWORD` and put the tunnel's name in `LYN_ADMIN_HOSTS`.
 - **Host check in development**: `localhost`, loopback addresses and `AllowedHosts` / `LYN_ADMIN_HOSTS` only, also when `LYN_ADMIN_PASSWORD*` is set (then any IP address too, for a phone on the same network). This keeps other websites from reaching the console through your browser. In production, and with an `Ability`, `Guard` or `Authenticate`, it answers to every name unless you list some.

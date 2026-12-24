@@ -31,7 +31,7 @@ func TestToIntAndStringHelpers(t *testing.T) {
 
 func TestFinalizeAndAllProgressTieBreak(t *testing.T) {
 	m := NewManager(NewMemoryDriver())
-	m.finalizeProgress("", "completed", "")
+	m.finalizeProgress("", "completed", nil)
 	now := time.Now().UTC()
 	m.progress = map[string]ProgressInfo{
 		"job_b": {JobID: "job_b", UpdatedAt: now},
@@ -121,7 +121,7 @@ func TestProgressMapIsPruned(t *testing.T) {
 	m.ProgressRetention, m.MaxTrackedProgress = -1, 3
 	for i := 0; i < 6; i++ {
 		m.ReportProgress(fmt.Sprint("cap", i), 1, "")
-		m.finalizeProgress(fmt.Sprint("cap", i), "completed", "")
+		m.finalizeProgress(fmt.Sprint("cap", i), "completed", nil)
 	}
 	if len(m.progress) != 3 {
 		t.Fatalf("expected 3 entries after cap, got %d", len(m.progress))

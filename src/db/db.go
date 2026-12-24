@@ -5,10 +5,14 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/lynjsx/lyn-go/internal/commitbatch"
+	"github.com/lynjsx/lyn-go/lyn"
 )
 
 // Dialect represents the SQL dialect for identifier quoting and bind placeholders.
@@ -69,6 +73,10 @@ type QueryLogEntry struct {
 	DurationMs float64   `json:"durationMs"`
 	Error      string    `json:"error,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
+
+	// Ctx is the context the statement ran with, for hooks only (the kept log doesn't have it): a tracing hook finds the
+	// span the statement belongs to.
+	Ctx context.Context `json:"-"`
 }
 
 // Connection wraps a *sql.DB with dialect, query profiling, and nested SAVEPOINT transaction support.
@@ -89,6 +97,8 @@ type Connection struct {
 	onQuery func(QueryLogEntry)
 	hooks   []queryHook
 	hookSeq uint64
+
+	file *sqliteFile // of a SQLite file opened by Connect or Register
 }
 
 type queryHook struct {
@@ -132,11 +142,14 @@ func newConnection(driver string, sqlDB *sql.DB, n string) *Connection {
 
 // Connect opens a database/sql connection and registers it (name defaults to "default").
 func Connect(driver, dsn string, name ...string) (*Connection, error) {
-	sqlDB, err := sql.Open(driver, dsn)
+	sqlDB, file, err := openPool(driver, dsn)
 	if err != nil {
 		return nil, err
 	}
-	return RegisterDB(driver, sqlDB, name...), nil
+	c := newConnection(driver, sqlDB, resolveConnName(name))
+	c.file = file
+	register(c)
+	return c, nil
 }
 
 // Register stores a lazy database connection factory; Get/Default opens it on first use.
@@ -160,13 +173,42 @@ func IsConnected(name ...string) bool {
 
 // RegisterDB wraps an existing *sql.DB as a named Connection.
 func RegisterDB(driver string, sqlDB *sql.DB, name ...string) *Connection {
-	n := resolveConnName(name)
-	c := newConnection(driver, sqlDB, n)
-	connMu.Lock()
-	delete(lazyConfigs, n)
-	conns[n] = c
-	connMu.Unlock()
+	c := newConnection(driver, sqlDB, resolveConnName(name))
+	register(c)
 	return c
+}
+
+func register(c *Connection) {
+	connMu.Lock()
+	defer connMu.Unlock()
+	delete(lazyConfigs, c.Name)
+	conns[c.Name] = c
+}
+
+// ConnectionInfo names a registered connection.
+type ConnectionInfo struct {
+	Name   string
+	Driver string // the dialect: sqlite, postgres, mysql or sqlsrv
+}
+
+// Connections lists the connections the app has, by name, the default one ("default") first. It opens none.
+func Connections() []ConnectionInfo {
+	connMu.RLock()
+	defer connMu.RUnlock()
+	out := make([]ConnectionInfo, 0, len(conns)+len(lazyConfigs))
+	for name, c := range conns {
+		out = append(out, ConnectionInfo{Name: name, Driver: string(c.Dialect)})
+	}
+	for name, cfg := range lazyConfigs {
+		out = append(out, ConnectionInfo{Name: name, Driver: string(detectDialect(cfg.driver))})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if first := out[i].Name == defName; first || out[j].Name == defName {
+			return first
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
 }
 
 // Default returns the default Connection (opening lazily if registered via Register, or nil).
@@ -193,11 +235,12 @@ func Get(name string) *Connection {
 	if !ok {
 		return nil
 	}
-	sqlDB, err := sql.Open(cfg.driver, cfg.dsn)
+	sqlDB, file, err := openPool(cfg.driver, cfg.dsn)
 	if err != nil {
 		return nil
 	}
 	c = newConnection(cfg.driver, sqlDB, name)
+	c.file = file
 	conns[name] = c
 	delete(lazyConfigs, name)
 	return c
@@ -301,7 +344,7 @@ func (c *Connection) ClearQueryLog() {
 	c.log = nil
 }
 
-func (c *Connection) recordQuery(sqlStr string, args []any, dur time.Duration, err error) {
+func (c *Connection) recordQuery(ctx context.Context, sqlStr string, args []any, dur time.Duration, err error) {
 	logged := RedactArgs(args)
 	if c.LogBindings && len(args) > 0 {
 		logged = append([]any(nil), args...)
@@ -326,6 +369,7 @@ func (c *Connection) recordQuery(sqlStr string, args []any, dur time.Duration, e
 		hooks = append(hooks, c.hooks...)
 	}
 	c.mu.Unlock()
+	entry.Ctx = ctx
 	if hook != nil {
 		hook(entry)
 	}
@@ -355,6 +399,7 @@ type txState struct {
 
 	mu          sync.Mutex
 	afterCommit []func(ctx context.Context) // AfterCommit callbacks registered at this level
+	afterEnd    []func(ctx context.Context) // AfterTransaction callbacks, of an outermost transaction
 }
 
 func (st *txState) addAfterCommit(fns ...func(ctx context.Context)) {
@@ -392,13 +437,6 @@ func (c *Connection) txFor(ctx context.Context) *txState {
 	return nil
 }
 
-func (c *Connection) executor(ctx context.Context) sqlExecutor {
-	if st := c.txFor(ctx); st != nil {
-		return st.exec
-	}
-	return c.DB
-}
-
 // InTransaction reports whether ctx carries an open transaction of this connection.
 func (c *Connection) InTransaction(ctx context.Context) bool {
 	return c.txFor(ctx) != nil
@@ -421,6 +459,39 @@ func (c *Connection) AfterCommit(ctx context.Context, fn func(ctx context.Contex
 	fn(ctx)
 }
 
+// AfterTransaction runs fn once no transaction of c that ctx carries is open any more, whether it committed or was
+// rolled back, with the context the outermost one was started with. Without such a transaction, fn runs now. It is for
+// work that needs a connection of its own and isn't part of the transaction.
+func (c *Connection) AfterTransaction(ctx context.Context, fn func(ctx context.Context)) {
+	st := c.txFor(ctx)
+	if st == nil {
+		fn(ctx)
+		return
+	}
+	for outer := st.parent; outer != nil; outer = outer.parent {
+		if outer.exec != nil && c.owns(outer) {
+			st = outer
+		}
+	}
+	st.mu.Lock()
+	st.afterEnd = append(st.afterEnd, fn)
+	st.mu.Unlock()
+}
+
+// runAfterEnd runs the AfterTransaction callbacks of a transaction that is over.
+func runAfterEnd(ctx context.Context, st *txState) {
+	st.mu.Lock()
+	fns := st.afterEnd
+	st.afterEnd = nil
+	st.mu.Unlock()
+	if len(fns) > 0 {
+		ctx = commitbatch.With(ctx)
+	}
+	for _, fn := range fns {
+		fn(ctx)
+	}
+}
+
 func (c *Connection) withTx(ctx context.Context, exec sqlExecutor, depth int) (context.Context, *txState) {
 	parent, _ := ctx.Value(txCtxKey{}).(*txState)
 	st := &txState{owner: c, exec: exec, depth: depth, parent: parent}
@@ -429,7 +500,11 @@ func (c *Connection) withTx(ctx context.Context, exec sqlExecutor, depth int) (c
 
 // runAfterCommit runs the callbacks of a committed top-level transaction.
 func runAfterCommit(ctx context.Context, st *txState) {
-	for _, fn := range st.takeAfterCommit() {
+	fns := st.takeAfterCommit()
+	if len(fns) > 0 {
+		ctx = commitbatch.With(ctx)
+	}
+	for _, fn := range fns {
 		fn(ctx)
 	}
 }
@@ -454,9 +529,14 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 		return c.immediateTx(ctx, fn)
 	}
 
-	tx, err := c.DB.BeginTx(ctx, nil)
+	tx, conn, err := c.begin(ctx)
 	if err != nil {
 		return err
+	}
+	txCtx, st := c.withTx(ctx, tx, 0)
+	defer runAfterEnd(ctx, st)
+	if conn != nil {
+		defer conn.Close()
 	}
 	finished := false
 	defer func() {
@@ -464,7 +544,6 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 			_ = tx.Rollback()
 		}
 	}()
-	txCtx, st := c.withTx(ctx, tx, 0)
 	err = fn(txCtx)
 	finished = true
 	if err != nil {
@@ -474,8 +553,32 @@ func (c *Connection) TransactionWithOptions(ctx context.Context, opts TxOptions,
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if conn != nil {
+		if c.file.moved(conn) {
+			return ErrDatabaseReplaced
+		}
+		c.file.noteLog()
+	}
 	runAfterCommit(ctx, st)
 	return nil
+}
+
+// begin starts a transaction. Of a SQLite file, it is on a connection of its own, which the caller closes afterwards.
+func (c *Connection) begin(ctx context.Context) (*sql.Tx, *sql.Conn, error) {
+	if c.file == nil {
+		tx, err := c.DB.BeginTx(ctx, nil)
+		return tx, nil, err
+	}
+	conn, err := c.Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return tx, conn, nil
 }
 
 func (c *Connection) savepoint(ctx context.Context, st *txState, fn func(ctx context.Context) error) error {
@@ -522,14 +625,13 @@ func discardConn(conn *sql.Conn) {
 }
 
 func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Context) error) error {
-	sqlConn, err := c.DB.Conn(ctx)
+	sqlConn, err := c.immediateConn(ctx)
 	if err != nil {
 		return err
 	}
+	txCtx, st := c.withTx(ctx, sqlConn, 0)
+	defer runAfterEnd(ctx, st)
 	defer sqlConn.Close()
-	if _, err := sqlConn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return err
-	}
 	cleanCtx := context.WithoutCancel(ctx)
 	rollback := func() {
 		if _, err := sqlConn.ExecContext(cleanCtx, "ROLLBACK"); err != nil {
@@ -542,7 +644,6 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 			rollback()
 		}
 	}()
-	txCtx, st := c.withTx(ctx, sqlConn, 0)
 	err = fn(txCtx)
 	finished = true
 	if err != nil {
@@ -554,33 +655,145 @@ func (c *Connection) immediateTx(ctx context.Context, fn func(ctx context.Contex
 		rollback()
 		return err
 	}
+	if c.file != nil {
+		if c.file.moved(sqlConn) {
+			return ErrDatabaseReplaced
+		}
+		c.file.noteLog()
+	}
 	runAfterCommit(ctx, st)
 	return nil
+}
+
+// immediateConn returns a connection on which BEGIN IMMEDIATE has run. When the database's file was replaced while that
+// waited for another program's transaction, it begins again in the new file.
+func (c *Connection) immediateConn(ctx context.Context) (*sql.Conn, error) {
+	for {
+		conn, err := c.Conn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+		if c.file != nil && c.file.moved(conn) && ctx.Err() == nil {
+			_ = conn.Close()
+			continue
+		}
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
 }
 
 // Exec runs a write SQL statement with query logging.
 func (c *Connection) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	start := time.Now()
-	res, err := c.executor(ctx).ExecContext(ctx, query, args...)
-	c.recordQuery(query, args, time.Since(start), err)
+	var res sql.Result
+	err := c.run(ctx, func(on sqlExecutor) (err error) {
+		res, err = on.ExecContext(ctx, query, args...)
+		return err
+	})
+	if c.file != nil {
+		c.file.noteLog()
+	}
+	dur := time.Since(start)
+	c.recordQuery(ctx, query, args, dur, err)
+	affected := -1
+	if err == nil && res != nil && lyn.NotingQueries(ctx) {
+		if n, e := res.RowsAffected(); e == nil {
+			affected = int(n)
+		}
+	}
+	c.noteQuery(ctx, query, args, dur, err, affected)
 	return res, err
+}
+
+// ExecTyped runs SQL that somebody typed, as Studio's SQL Runner does, on a connection of its own. When it leaves a
+// transaction open, that is rolled back: the pool would give the connection to a request, whose writes would be part of
+// the transaction and never be stored. leftOpen says so, on SQLite. Another database's connection isn't used again: the
+// server rolls back what was open on it, and forgets what the statement set.
+func (c *Connection) ExecTyped(ctx context.Context, query string) (res sql.Result, leftOpen bool, err error) {
+	conn, err := c.Conn(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer conn.Close()
+	onConn, _ := c.withTx(ctx, conn, 0)
+	res, err = c.Exec(onConn, query)
+	if c.Dialect != DialectSQLite {
+		discardConn(conn)
+		return res, false, err
+	}
+	if c.file != nil && c.file.moved(conn) {
+		if err == nil {
+			err = ErrDatabaseReplaced
+		}
+		return res, false, err
+	}
+	// SQLite says whether a transaction is open when another one is to begin
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, begin := conn.ExecContext(after, "BEGIN"); begin != nil {
+		leftOpen = strings.Contains(begin.Error(), "within a transaction")
+	}
+	if _, rollback := conn.ExecContext(after, "ROLLBACK"); rollback != nil {
+		discardConn(conn)
+	}
+	return res, leftOpen, err
+}
+
+// noteQuery tells the profiler of the request ctx belongs to (if any) about a statement: see lyn.NoteQuery.
+func (c *Connection) noteQuery(ctx context.Context, query string, args []any, dur time.Duration, err error, rows int) {
+	if !lyn.NotingQueries(ctx) {
+		return
+	}
+	bindings := RedactArgs(args)
+	if c.LogBindings && len(args) > 0 {
+		bindings = append([]any(nil), args...)
+	}
+	if bindings == nil {
+		bindings = []any{}
+	}
+	note := lyn.QueryNote{
+		Connection: c.Name, SQL: query, Bindings: bindings, Rows: rows, DurationMs: float64(dur.Microseconds()) / 1000.0,
+		Time: float64(time.Now().UnixMicro()) / 1e6,
+	}
+	if err != nil {
+		note.Error = err.Error()
+	}
+	lyn.NoteQuery(ctx, note)
 }
 
 // QueryRows runs a SELECT SQL statement and returns rows as []map[string]any.
 func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
 	start := time.Now()
-	rows, err := c.executor(ctx).QueryContext(ctx, query, args...)
-	c.recordQuery(query, args, time.Since(start), err)
-	if err != nil {
+	var out []map[string]any
+	ran := false
+	err := c.run(ctx, func(on sqlExecutor) error {
+		rows, err := on.QueryContext(ctx, query, args...)
+		c.recordQuery(ctx, query, args, time.Since(start), err)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		ran = true
+		out, err = scanRows(rows)
+		return err
+	})
+	if !ran {
+		c.noteQuery(ctx, query, args, time.Since(start), err, -1)
 		return nil, err
 	}
-	defer rows.Close()
+	c.noteQuery(ctx, query, args, time.Since(start), nil, len(out))
+	return out, err
+}
 
+func scanRows(rows *sql.Rows) (out []map[string]any, err error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
-	var out []map[string]any
 	for rows.Next() {
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -601,6 +814,19 @@ func (c *Connection) QueryRows(ctx context.Context, query string, args ...any) (
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// QuoteName quotes the exact name of a table or column that the database itself gave (see Tables and Columns),
+// whatever characters it has: `order-items`, quotes, spaces, other alphabets. For names that come from a request or
+// from code, QuoteIdent (which the query builder uses) refuses everything but plain identifiers.
+func (c *Connection) QuoteName(name string) string {
+	switch c.Dialect {
+	case DialectMySQL:
+		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+	case DialectSQLServer:
+		return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
+	}
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
 // QuoteIdent strictly validates and quotes a SQL identifier (table, col, or table.col).

@@ -365,7 +365,7 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, withSession(studioReq("GET", "/_lyn/studio/api/impersonation", "", false)))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"active":{`) || !strings.Contains(w.Body.String(), "alice@example.com") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"isImpersonating":true`) || !strings.Contains(w.Body.String(), "alice@example.com") {
 		t.Fatalf("GET impersonation failed: %d %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
@@ -375,7 +375,7 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, withSession(studioReq("GET", "/_lyn/studio/api/impersonation", "", false)))
-	if !strings.Contains(w.Body.String(), `"active":null`) {
+	if !strings.Contains(w.Body.String(), `"isImpersonating":false`) {
 		t.Fatalf("expected impersonation cleared for the session: %s", w.Body.String())
 	}
 
@@ -436,8 +436,8 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/db/rows?table=users;DROP", "", false))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid table name, got %d", w.Code)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for an unknown table, got %d", w.Code)
 	}
 
 	// db/query: write query blocked (403), SELECT & PRAGMA succeed, query error -> 400
@@ -461,18 +461,19 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	sharedStudioStub.mu.Unlock()
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/db/query", `{"sql":"SELECT 1"}`, true))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for db/query driver error, got %d", w.Code)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for db/query driver error, got %d", w.Code)
 	}
 	sharedStudioStub.mu.Lock()
 	sharedStudioStub.failQuery = false
 	sharedStudioStub.mu.Unlock()
 
-	// 4. Migrations: unconfigured, verifyMutate failures, configured success & errors
+	// 4. Migrations: the default migrator of the connection (no files yet), method checks, a migrator with
+	// a migration, and errors
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/migrations", "", false))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"configured":false`) {
-		t.Fatalf("expected unconfigured migrations, got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"connected":true`) || !strings.Contains(w.Body.String(), `"migrations":[]`) {
+		t.Fatalf("expected the default migrator, got %d %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/migrations/run", "", true))
@@ -481,8 +482,8 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/migrations/run", "", true))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on nil migrator run, got %d", w.Code)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applied":[]`) {
+		t.Fatalf("expected nothing to run, got %d %s", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/migrations/rollback", "", true))
@@ -491,8 +492,8 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/migrations/rollback", "", true))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on nil migrator rollback, got %d", w.Code)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"rolledBack":[]`) {
+		t.Fatalf("expected nothing to roll back, got %d %s", w.Code, w.Body.String())
 	}
 
 	s.Migrator = db.NewMigrator(conn, "", db.Migration{
@@ -520,11 +521,15 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	sharedStudioStub.mu.Lock()
 	sharedStudioStub.failExec = true
 	sharedStudioStub.mu.Unlock()
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/migrations", "", false))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET migrations writes to the database: %d %s", w.Code, w.Body.String())
+	}
 	for _, tc := range []struct {
 		method string
 		ep     string
 	}{
-		{"GET", "migrations"},
 		{"POST", "migrations/run"},
 		{"POST", "migrations/rollback"},
 	} {
@@ -560,7 +565,7 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	sEmptyRoot := &Studio{App: app, Profiler: s.Profiler}
 	w = httptest.NewRecorder()
 	sEmptyRoot.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/diagnostics", "", false))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"errors":[]`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"problems":[]`) {
 		t.Fatalf("GET diagnostics empty root failed: %d %s", w.Code, w.Body.String())
 	}
 
@@ -662,23 +667,6 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
-	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/live", "", false))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"orders"`) || !strings.Contains(w.Body.String(), `"published":1`) {
-		t.Fatalf("GET /api/live failed: %d %s", w.Code, w.Body.String())
-	}
-
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/live/notify", `{"channel":"orders","payload":{"ping":true}}`, true))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
-		t.Fatalf("POST /api/live/notify failed: %d %s", w.Code, w.Body.String())
-	}
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, studioReq("POST", "/_lyn/studio/api/live/notify", `{"channel":""}`, true))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for empty channel in /api/live/notify, got %d", w.Code)
-	}
-
-	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio/api/overview", "", false))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"live":`) {
 		t.Fatalf("expected live summary in /api/overview: %d %s", w.Code, w.Body.String())
@@ -687,7 +675,10 @@ func TestStudioGuardsRoutingAndAllEndpoints(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, studioReq("GET", "/_lyn/studio", "", false))
 	html := w.Body.String()
-	for _, want := range []string{"Live Subscriptions", "Queue Progress", `class="topbar"`, `class="php-mark"`, "toggle-theme", "toggle-sidebar", "lyn_studio_theme"} {
+	if html != renderStudioHTML() {
+		t.Fatal("the Studio page is not ui/studio.html with its placeholder filled")
+	}
+	for _, want := range []string{`class="topbar"`, "toggle-theme", "toggle-sidebar", "window.LynGraph"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("expected %q in Studio HTML", want)
 		}
@@ -748,10 +739,13 @@ func TestStudioEnvPartlyMaskedAndReveal(t *testing.T) {
 	if w := reveal("POST", `{"key":"LYN_ST_REVEAL_TOKEN"}`, func(r *http.Request) { r.Header.Set("Origin", "http://evil.example") }); w.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin reveal: want 403, got %d", w.Code)
 	}
-	for _, body := range []string{`{"key":"LYN_ST_PROCESS_ONLY_TOKEN"}`, `{"key":"PATH"}`, `{"key":"LYN_ST_NOPE"}`, `{}`, `not json`} {
+	for _, body := range []string{`{"key":"LYN_ST_PROCESS_ONLY_TOKEN"}`, `{"key":"PATH"}`, `{"key":"LYN_ST_NOPE"}`, `{}`} {
 		if w := reveal("POST", body, nil); w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "process-only-value") {
 			t.Fatalf("reveal %s: want 404, got %d %s", body, w.Code, w.Body.String())
 		}
+	}
+	if w := reveal("POST", `not json`, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("reveal without JSON: want 400, got %d %s", w.Code, w.Body.String())
 	}
 
 	// The page has the new controls

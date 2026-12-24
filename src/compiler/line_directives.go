@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"path/filepath"
@@ -20,15 +22,36 @@ import (
 // rewrites and gofmt, and applyLineMarkers then turns the markers into directives after formatting,
 // writing one only where the line mapping actually changes.
 
-var reLineMarker = regexp.MustCompile(`/\*lyn@(\d+|gen)\*/ ?`)
+// Each process has marks of its own, so that a source with /*lyn@5*/ in a text or a comment keeps it.
+var lineMark = "/*lyn@" + markSecret() + ":"
+
+func markSecret() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+var reLineMarker = regexp.MustCompile(regexp.QuoteMeta(lineMark) + `(\d+|gen)\*/ ?`)
 
 // reTrailingLineMarker matches a marker at the end of emitted text (just before a `return`).
-var reTrailingLineMarker = regexp.MustCompile(`/\*lyn@\d+\*/[ \t]*$`)
+var reTrailingLineMarker = regexp.MustCompile(regexp.QuoteMeta(lineMark) + `\d+\*/[ \t]*$`)
 
-const genLineMarker = "/*lyn@gen*/"
+// reInlineDirective matches a directive within a line; it always names the .lyng file.
+var reInlineDirective = regexp.MustCompile(`/\*line [^*]*:(\d+)\*/`)
+
+var genLineMarker = lineMark + "gen*/"
 
 func srcLineMarker(line int) string {
-	return "/*lyn@" + strconv.Itoa(line) + "*/"
+	return lineMark + strconv.Itoa(line) + "*/"
+}
+
+// exprMarker is the marker of an expression in markup that starts at off (or after the spaces there). Markup of many lines
+// is one line of Go, in which each expression says its own line.
+func (u *SourceUnit) exprMarker(off int) string {
+	for off < len(u.Original) && strings.IndexByte(" \t\r\n", u.Original[off]) >= 0 {
+		off++
+	}
+	return srcLineMarker(u.origLine(off)) + " "
 }
 
 // moveTrailingLineMarker returns prefix without a trailing line marker, plus that marker ("" if none),
@@ -113,7 +136,7 @@ func markNodeFuncBodies(expr string, line int) string {
 	for _, loc := range locs {
 		b.WriteString(expr[last:loc[1]])
 		last = loc[1]
-		if !strings.HasPrefix(strings.TrimLeft(expr[last:], " "), "/*lyn@") {
+		if !strings.HasPrefix(strings.TrimLeft(expr[last:], " "), lineMark) {
 			b.WriteString(" " + srcLineMarker(line))
 		}
 	}
@@ -177,7 +200,7 @@ func insertLineMarkers(src string, base int, marks map[int]int) string {
 // applyLineMarkers replaces the markers in formatted Go with `//line` directives. srcName is the
 // `.lyng` file and genName the generated file, both relative to the generated file's directory.
 func applyLineMarkers(code, srcName, genName string) string {
-	if !strings.Contains(code, "/*lyn@") {
+	if !strings.Contains(code, lineMark) {
 		return code
 	}
 	lines := strings.Split(code, "\n")
@@ -188,7 +211,7 @@ func applyLineMarkers(code, srcName, genName string) string {
 	for _, line := range lines {
 		// A marker that starts the line applies to it; one that ends the line (gofmt moved the statement
 		// after `{` to the next line) applies to the next line; a marker on its own line does both.
-		trailing := ""
+		trailing, inline := "", 0
 		if ms := reLineMarker.FindAllStringSubmatchIndex(line, -1); len(ms) > 0 {
 			first, last := ms[0], ms[len(ms)-1]
 			if pending == "" && strings.TrimSpace(line[:first[0]]) == "" {
@@ -197,10 +220,10 @@ func applyLineMarkers(code, srcName, genName string) string {
 			if strings.TrimSpace(line[last[1]:]) == "" {
 				trailing = line[last[2]:last[3]]
 			}
-			line = reLineMarker.ReplaceAllString(line, "")
-			if strings.TrimSpace(line) == "" {
+			if strings.TrimSpace(reLineMarker.ReplaceAllString(line, "")) == "" {
 				continue // a marker on its own line is leading: it applies to the next line
 			}
+			line, inline = inlineDirectives(line, srcName, at(pending, inSrc, next))
 		}
 		if pending != "" {
 			if pending == "gen" {
@@ -215,10 +238,47 @@ func applyLineMarkers(code, srcName, genName string) string {
 			pending = ""
 		}
 		out = append(out, strings.TrimRight(line, " \t"))
+		if inline > 0 {
+			inSrc, next = true, inline
+		}
 		next++
 		pending = trailing
 	}
 	return strings.Join(out, "\n")
+}
+
+// at is the .lyng line of the code at the start of a line, 0 for generated code.
+func at(pending string, inSrc bool, next int) int {
+	if n, err := strconv.Atoi(pending); err == nil {
+		return n
+	}
+	if pending == "" && inSrc {
+		return next
+	}
+	return 0
+}
+
+// inlineDirectives turns the markers within a line into directives of their own where the .lyng line changes, and
+// removes the others. It returns the line and the last .lyng line it named (0: none).
+func inlineDirectives(line, srcName string, cur int) (string, int) {
+	var b strings.Builder
+	last, named := 0, 0
+	for _, m := range reLineMarker.FindAllStringSubmatchIndex(line, -1) {
+		b.WriteString(line[last:m[0]])
+		last = m[1]
+		n, err := strconv.Atoi(line[m[2]:m[3]])
+		if err != nil || n == cur || strings.TrimSpace(line[:m[0]]) == "" || strings.TrimSpace(line[m[1]:]) == "" {
+			// (without the space that gofmt put before the marker)
+			if before := b.String(); strings.HasSuffix(before, "( ") || strings.HasSuffix(before, " ") && strings.HasPrefix(line[last:], ",") {
+				b.Reset()
+				b.WriteString(before[:len(before)-1])
+			}
+			continue
+		}
+		fmt.Fprintf(&b, "/*line %s:%d*/ ", srcName, n)
+		cur, named = n, n
+	}
+	return b.String() + line[last:], named
 }
 
 // stripLineMarkers removes the markers (for code shown in a syntax error).
@@ -241,6 +301,9 @@ func RelocateLineDirectives(code, srcPath, genPath string) string {
 	lines := strings.Split(code, "\n")
 	for i, l := range lines {
 		if !strings.HasPrefix(l, "//line ") {
+			if strings.Contains(l, "/*line ") {
+				lines[i] = reInlineDirective.ReplaceAllString(l, "/*line "+strings.ReplaceAll(srcName, "$", "$$")+":$1*/")
+			}
 			continue
 		}
 		spec := l[len("//line "):]

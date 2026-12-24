@@ -16,7 +16,7 @@ func TestStudioAndAdminInAFolder(t *testing.T) {
 	defer app.Mount("")
 	NewStudio(t.TempDir(), app)
 	for target, want := range map[string][]string{
-		"/shop/_lyn/studio":      {`const API = '/shop/_lyn/studio/api/'`, `const RPC_URL = '/shop/_lyn/rpc'`, `href="/shop/_lyn/admin"`},
+		"/shop/_lyn/studio":      {`const API = '/shop/_lyn/studio/api/'`, `fetch('/shop/_lyn/rpc'`, `href="/shop/_lyn/admin"`},
 		"/shop/_lyn/admin/login": {`"/shop/_lyn/admin"`},
 	} {
 		r := httptest.NewRequest("GET", "http://localhost"+target, nil)
@@ -28,7 +28,7 @@ func TestStudioAndAdminInAFolder(t *testing.T) {
 				t.Errorf("%s = %d, without %s", target, w.Code, s)
 			}
 		}
-		for _, s := range []string{`'/_lyn/`, `"/_lyn/admin`, `"/_lyn/studio`} {
+		for _, s := range []string{`const API = '/_lyn/`, `fetch('/_lyn/`, `"/_lyn/admin`, `"/_lyn/studio`} {
 			if i := strings.Index(w.Body.String(), s); i >= 0 {
 				t.Errorf("%s has an address outside the folder: %s", target, w.Body.String()[i:i+60])
 			}

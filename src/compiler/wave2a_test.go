@@ -40,9 +40,6 @@ func ChargeCard(ctx context.Context, amount int) (string, error) {
 	return "ok", nil
 }
 
-//lyn:service
-func IgnoredEmptyService() {}
-
 func Dashboard() lyn.Node {
 	return <button onClick={() => ChargeCard(100)}>Pay</button>
 }
@@ -54,11 +51,8 @@ func Dashboard() lyn.Node {
 	if !strings.Contains(cf.GoCode, `Service:`) || !strings.Contains(cf.GoCode, `"billing"`) {
 		t.Errorf("expected Service: \"billing\" in RegisterServerFunc:\n%s", cf.GoCode)
 	}
-	if len(cf.Unit.Functions) < 2 || cf.Unit.Functions[0].Service != "billing" || cf.Unit.Functions[0].Directives.Service != "billing" {
+	if len(cf.Unit.Functions) != 1 || cf.Unit.Functions[0].Service != "billing" || cf.Unit.Functions[0].Directives.Service != "billing" {
 		t.Errorf("expected FuncInfo.Service == billing, got %+v", cf.Unit.Functions)
-	}
-	if cf.Unit.Functions[1].Service != "" {
-		t.Errorf("expected empty service for bare //lyn:service, got %q", cf.Unit.Functions[1].Service)
 	}
 
 	// 2. Project-wide service discovery (including standalone //lyn:service without handler caller)
@@ -860,7 +854,7 @@ func Login(users []User) lyn.Node {
 		if err != nil {
 			t.Fatalf("%s: expected static lyn.Map capturing loop vars to compile as a block, got: %v", name, err)
 		}
-		if !strings.Contains(cf.GoCode, "__lyn.ReactiveBlock(0, ") {
+		if !strings.Contains(withoutLines(cf.GoCode), "__lyn.ReactiveBlock(0, ") {
 			t.Errorf("%s: expected a reactive block:\n%s", name, cf.GoCode)
 		}
 		js := strings.Join(mapValues(cf.ComponentJS), "\n")

@@ -185,10 +185,11 @@ func runOverflowSSE(t *testing.T, m *Manager, publish int, waitFor string) strin
 
 func TestLiveSSEOverflowRefetchesInsteadOfSkipping(t *testing.T) {
 	m := NewManager()
-	const n = 300
-	out := runOverflowSSE(t, m, n, fmt.Sprintf("id: %d\n", n))
+	const n, base = 300, 1 << 50 // (a number that the clock hasn't reached)
+	m.transport.(*MemoryTransport).seq = base
+	out := runOverflowSSE(t, m, n, fmt.Sprintf("id: %d\n", base+n))
 	for i := 1; i <= n; i++ {
-		if c := strings.Count(out, fmt.Sprintf("id: %d\n", i)); c != 1 {
+		if c := strings.Count(out, fmt.Sprintf("id: %d\n", base+i)); c != 1 {
 			t.Fatalf("event %d delivered %d times (expected exactly once)", i, c)
 		}
 	}
@@ -208,11 +209,11 @@ func TestLiveSSEOverflowTransportErrorEmitsResync(t *testing.T) {
 func TestSentIDsBounded(t *testing.T) {
 	s := newSentIDs(3)
 	for i := int64(1); i <= 5; i++ {
-		if !s.add(i) {
+		if !s.add(Event{ID: i}) {
 			t.Fatalf("id %d should be new", i)
 		}
 	}
-	if s.add(5) || !s.add(1) || len(s.seen) != 3 {
+	if s.add(Event{ID: 5}) || !s.add(Event{ID: 1}) || len(s.seen) != 3 {
 		t.Fatalf("unexpected sentIDs state: %+v", s)
 	}
 }
@@ -301,7 +302,7 @@ func TestMemoryTransportChannelIndexPruned(t *testing.T) {
 	_, _ = mt.Publish(ctx, "busy", "e", nil)
 	_, _ = mt.Publish(ctx, "busy", "e", nil)
 	_, _ = mt.Publish(ctx, "busy", "e", nil)
-	if len(mt.chCursor) != 1 || mt.chCursor["busy"] != 103 {
+	if len(mt.chCursor) != 1 || mt.chCursor["busy"] != mt.seq {
 		t.Fatalf("unexpected chCursor %v", mt.chCursor)
 	}
 	evs, _, _ := mt.EventsSince(ctx, []string{"busy"}, 0)
@@ -351,6 +352,7 @@ func TestRedisPublishIsSingleAtomicEval(t *testing.T) {
 	ctx := context.Background()
 	srv := startMockRedis(t, "")
 	rt := NewRedisTransport(srv.addr(), "", 0, "atom", 1000, time.Minute)
+	rt.now = func() time.Time { return time.Unix(0, 0) } // the numbers begin at 1
 	defer rt.Close()
 
 	var wg sync.WaitGroup

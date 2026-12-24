@@ -230,6 +230,9 @@ func (e elementNode) renderLyn(b *strings.Builder) {
 	if hasTrustedHTML {
 		b.WriteString(trustedHTML)
 	} else if hasTextareaVal {
+		if textareaVal != "" && (textareaVal[0] == '\n' || textareaVal[0] == '\r') {
+			b.WriteByte('\n') // (browsers drop the first line break behind <textarea>)
+		}
 		b.WriteString(Escape(textareaVal))
 	} else if hasSelectVal {
 		var inner strings.Builder
@@ -398,7 +401,7 @@ func writeAttr(b *strings.Builder, lowerTag, name string, val any) {
 	if val == nil || val == false {
 		return
 	}
-	if val == true {
+	if val == true && lower != "value" { // (a value is a text: "true", as the browser shows it)
 		b.WriteByte(' ')
 		b.WriteString(name)
 		return
@@ -917,9 +920,21 @@ func Float(v any) float64 {
 	}
 }
 
-// Int parses any numeric or string value into int (0 on invalid input).
+// Int parses any numeric or string value into int (0 on invalid input). A whole number keeps all its digits, such as an
+// id beyond 2^53.
 // Compiled to __pe.go.intval(v) in the browser.
 func Int(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case bool, float32, float64:
+		return int(Float(v))
+	}
+	if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil {
+		return int(n)
+	}
 	return int(Float(v))
 }
 

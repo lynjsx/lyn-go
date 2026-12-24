@@ -1,8 +1,12 @@
 package config_test
 
 import (
+	"cmp"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lynjsx/lyn-go/src/config"
@@ -10,6 +14,7 @@ import (
 
 func TestParseEnvAndConfig(t *testing.T) {
 	t.Setenv("LYN_OS_ONLY", "from-os")
+	t.Setenv("APP_NAME", "") // (one that another test has loaded would count)
 	t.Setenv("LYN_EMPTY_IN_FILE", "from-os-fallback")
 
 	src := "# leading comment\r\n" +
@@ -77,8 +82,19 @@ func TestLoadEnvAndMaskedEnv(t *testing.T) {
 	}
 
 	// Non-NotExist error: reading a directory fails.
-	if err := config.LoadEnv(tmp); err == nil {
+	folder := filepath.Join(tmp, "folder")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.LoadEnv(folder); err == nil {
 		t.Fatal("expected error when loading directory path as .env file")
+	}
+	// (until it can be read, the process counts as production)
+	if err := os.Remove(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.LoadEnv(folder); err != nil {
+		t.Fatal(err)
 	}
 
 	const (
@@ -285,11 +301,28 @@ func TestMaskMiddleAndPartlyMaskedEnv(t *testing.T) {
 		t.Fatalf("LoadedEnv = %q, %v", v, ok)
 	}
 	t.Setenv("LYN_PM_PROCESS_ONLY", "from-process")
+	if got := config.SecretValues(); !slices.Contains(got, secret) || !slices.IsSortedFunc(got, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }) {
+		t.Fatalf("SecretValues = %q", got)
+	}
 	if _, ok := config.LoadedEnv("LYN_PM_PROCESS_ONLY"); ok {
 		t.Fatal("LoadedEnv must not read the process environment")
 	}
 	// The old API is unchanged
 	if config.MaskedEnv()["LYN_PM_API_KEY"] != "••••••••" {
 		t.Fatal("MaskedEnv changed")
+	}
+}
+
+// A setting that is a folder is in the message of each error in its files: it is no secret.
+func TestAFolderIsNoSecret(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "secret.key")
+	env := filepath.Join(dir, ".env")
+	if err := errors.Join(os.WriteFile(file, nil, 0o600), os.WriteFile(env, []byte("X_KEY_DIR="+dir+"\nX_KEY_FILE="+file+"\nX_SECRET=/no/such/folder\n"), 0o600), config.LoadEnv(env)); err != nil {
+		t.Fatal(err)
+	}
+	got := config.SecretValues()
+	if slices.Contains(got, dir) || !slices.Contains(got, file) || !slices.Contains(got, "/no/such/folder") {
+		t.Errorf("secrets: %q", got)
 	}
 }

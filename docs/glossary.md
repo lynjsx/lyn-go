@@ -242,7 +242,7 @@ See [storage.md](storage.md).
 
 ### SPA navigation
 
-Single-Page-App navigation: clicking a link fetches only the new page content and swaps it in, instead of reloading the whole browser page. The layout and its state stay put. It is **on by default**; set `"navigation": "ssr"` in `lyn.json` to make every link a full page load instead.
+Single-Page-App navigation: clicking a link fetches only the new page content and swaps it in, instead of reloading the whole browser page. The layout and its state stay put. It is **on by default**; set `"navigation": "mpa"` in `lyn.json` to make every link a full page load instead (the old name `"ssr"` still works).
 
 See USERGUIDE §4.
 
@@ -272,7 +272,7 @@ See [validate.md](validate.md).
 
 ### Studio
 
-Lyn's built-in development dashboard at `/_lyn/studio` (only under `lyn serve`, and only from your own machine). It has an RPC playground, a database browser, a request and SQL profiler, traces, queue progress and live diagnostics.
+Lyn's built-in development dashboard at `/_lyn/studio` (only under `lyn serve`, and only from your own machine). It has an RPC playground, a database browser, a request and SQL profiler, live events, scheduled tasks, sent mail, workflow runs, traces, queue progress and live diagnostics.
 
 See [dev.md](dev.md).
 

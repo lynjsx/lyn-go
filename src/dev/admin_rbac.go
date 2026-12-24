@@ -2,27 +2,50 @@ package dev
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/lynjsx/lyn-go/internal/mask"
 	"github.com/lynjsx/lyn-go/src/auth"
 )
 
 // decodeAdminBody decodes a JSON request body of at most limit bytes into v.
 func decodeAdminBody(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		return errStatus(http.StatusRequestEntityTooLarge, "Request body is too large")
+	} else if err != nil {
+		return errStatus(http.StatusBadRequest, "Failed to read the request")
+	}
+	return decodeObject(body, v)
+}
+
+// writeAdminBodyError answers a request whose body decodeAdminBody refused.
+func writeAdminBodyError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	var known *studioError
+	if errors.As(err, &known) {
+		status = known.status
+	}
+	writeAdminError(w, status, err)
+}
+
+// writeAdminError answers with what went wrong, without the secrets a driver's message can repeat.
+func writeAdminError(w http.ResponseWriter, status int, err error) {
+	writeAdminJSON(w, status, map[string]any{"ok": false, "error": mask.Message(err.Error())})
 }
 
 // isAdminRoleName reports whether role is one of the names the console takes for a full administrator.
 func isAdminRoleName(role string) bool {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "admin", "super", "superadmin", "super_admin", "owner":
-		return true
-	}
-	return false
+	return slices.Contains(adminRoleNames, strings.ToLower(strings.TrimSpace(role)))
 }
+
+var adminRoleNames = []string{"admin", "super", "superadmin", "super_admin", "owner"}
 
 // adminRbacAbility lets somebody who isn't a full administrator manage roles, groups and permissions,
 // within what they hold themselves. The other Lyn ports use the same name.

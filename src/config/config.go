@@ -1,17 +1,24 @@
 package config
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"log"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 var (
 	envMu      sync.RWMutex
+	envFailed  = map[string]bool{} // the .env files that are there and couldn't be read
 	loadedEnv  = map[string]string{}
 	cfgMu      sync.RWMutex
 	cfgValues  = map[string]any{}
@@ -29,22 +36,30 @@ var (
 // maskValue is shown instead of secrets in MaskedEnv.
 const maskValue = "••••••••"
 
-// LoadEnv loads one or more `.env` files into process env (without overwriting existing OS vars unless overwrite=true).
+// LoadEnv loads one or more `.env` files into the process environment. A variable that is set there already keeps its
+// value. A file that isn't there is skipped.
+//
+// A file that is there and can't be read may say that this is production, so from then on EnvUnreadable is true and
+// lyn.IsProduction too, unless a variable says that this is development. LoadEnv logs why, for apps that ignore its error.
 func LoadEnv(paths ...string) error {
 	if len(paths) == 0 {
 		paths = []string{".env"}
 	}
 	for _, p := range paths {
-		data, err := os.ReadFile(p)
+		text, found, err := readEnvFile(p)
+		envMu.Lock()
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
+			envFailed[p] = true
+			envMu.Unlock()
+			log.Printf("lyn: the .env file can't be read, so the app runs as in production: %v", err)
 			return err
 		}
-		parsed := ParseEnv(string(data))
-		envMu.Lock()
-		for k, v := range parsed {
+		delete(envFailed, p)
+		if !found {
+			envMu.Unlock()
+			continue
+		}
+		for k, v := range ParseEnv(text) {
 			loadedEnv[k] = v
 			if _, exists := os.LookupEnv(k); !exists {
 				_ = os.Setenv(k, v)
@@ -53,6 +68,39 @@ func LoadEnv(paths ...string) error {
 		envMu.Unlock()
 	}
 	return nil
+}
+
+// EnvUnreadable reports whether LoadEnv found a file that it couldn't read.
+func EnvUnreadable() bool {
+	envMu.RLock()
+	defer envMu.RUnlock()
+	return len(envFailed) > 0
+}
+
+// readEnvFile is the text of a .env file: UTF-8, or Latin-1 where it isn't. found is false when there is no such file.
+func readEnvFile(path string) (text string, found bool, err error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, linkErr := os.Lstat(path); linkErr == nil {
+			return "", true, fmt.Errorf("%s is a link to a file that isn't there", path)
+		}
+		return "", false, nil
+	}
+	if err != nil {
+		return "", true, err
+	}
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	if bytes.HasPrefix(data, []byte("\xff\xfe")) || bytes.HasPrefix(data, []byte("\xfe\xff")) || bytes.IndexByte(data, 0) >= 0 {
+		return "", true, fmt.Errorf("%s isn't text in UTF-8 (UTF-16, by the look of it): save it as UTF-8", path)
+	}
+	if utf8.Valid(data) {
+		return string(data), true, nil
+	}
+	runes := make([]rune, len(data))
+	for i, b := range data {
+		runes[i] = rune(b)
+	}
+	return string(runes), true, nil
 }
 
 // ParseEnv parses `.env` text supporting `export`, single/double/multiline quotes, comments, and `${VAR:-default}` expansion.
@@ -66,19 +114,23 @@ func LoadEnv(paths ...string) error {
 func ParseEnv(src string) map[string]string {
 	raw := make(map[string]string)
 	literal := make(map[string]bool)
+	src = strings.TrimPrefix(src, "\ufeff")
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		line = strings.TrimPrefix(line, "export ")
+		if rest, ok := strings.CutPrefix(line, "export"); ok && rest != strings.TrimLeft(rest, " \t") {
+			line = strings.TrimLeft(rest, " \t")
+		}
 		eq := strings.IndexByte(line, '=')
 		if eq <= 0 {
 			continue
 		}
 		key := strings.TrimSpace(line[:eq])
-		val := strings.TrimSpace(line[eq+1:])
+		given := line[eq+1:]
+		val := strings.TrimSpace(given)
 		delete(literal, key)
 		if len(val) >= 1 && (val[0] == '"' || val[0] == '\'') {
 			q := val[0]
@@ -94,7 +146,7 @@ func ParseEnv(src string) map[string]string {
 				literal[key] = true
 			}
 		} else {
-			val = stripInlineComment(val)
+			val = stripInlineComment(given)
 		}
 		raw[key] = val
 	}
@@ -131,6 +183,9 @@ func ParseEnv(src string) map[string]string {
 			return fallback
 		})
 		delete(stack, key)
+		if (key == "APP_ENV" || key == "LYN_ENV") && strings.TrimSpace(expanded) == "" {
+			expanded = val // APP_ENV=${STAGE} without a STAGE names an environment: it isn't "nothing is set"
+		}
 		out[key] = expanded
 		return expanded
 	}
@@ -140,11 +195,15 @@ func ParseEnv(src string) map[string]string {
 	return out
 }
 
+// stripInlineComment takes a comment off a value without quotes: from a # with a space or tab in front (#fff right
+// after the = is a value).
 func stripInlineComment(val string) string {
-	if idx := strings.Index(val, " #"); idx >= 0 {
-		return strings.TrimSpace(val[:idx])
+	for i := 1; i < len(val); i++ {
+		if val[i] == '#' && (val[i-1] == ' ' || val[i-1] == '\t') {
+			return strings.TrimSpace(val[:i])
+		}
 	}
-	return val
+	return strings.TrimSpace(val)
 }
 
 // parseQuoted reads a value opened by quote q. rest is the remainder of the first line and more
@@ -300,6 +359,36 @@ func LoadedEnv(key string) (string, bool) {
 	defer envMu.RUnlock()
 	v, ok := loadedEnv[key]
 	return v, ok
+}
+
+// SecretValues lists the values loaded from .env files whose name says that they are secret (same key rule as
+// MaskedEnv), longest first, for taking them out of texts. A folder is none.
+func SecretValues() []string {
+	envMu.RLock()
+	defer envMu.RUnlock()
+	var out []string
+	for k, v := range loadedEnv {
+		if v != "" && secretMask.MatchString(k) && !isFolder(v) {
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+// isFolder reports whether a setting is a folder that is there (KEY_DIR=/srv/app/keys): it stands in the message of each
+// error in its files.
+func isFolder(value string) bool {
+	if !filepath.IsAbs(value) {
+		return false
+	}
+	fi, err := os.Stat(value)
+	return err == nil && fi.IsDir()
 }
 
 // MaskCredentials hides the password part of URL userinfo ("postgres://app:••••••••@db/x") and

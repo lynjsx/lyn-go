@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -40,6 +42,11 @@ type HubConnection struct {
 }
 
 // Transport is the pluggable storage and fan-out backend for live.Manager.
+//
+// The numbers of the events (their IDs) may never start over while pages are open, not even after a restart or with a new
+// store: a page ignores events with a number below the last one it has seen. Lyn's transports number them with
+// max(last number + 1, the clock in milliseconds). EventsSince reads all channels in one step, or nothing above the
+// newest number read first; its cursor is where the next question begins.
 type Transport interface {
 	Publish(ctx context.Context, channel, event string, payload any) (int64, error)
 	EventsSince(ctx context.Context, channels []string, since int64) ([]Event, int64, error)
@@ -58,7 +65,8 @@ type cursorProvider interface {
 // O(1) per-channel cursor checks for fast polling.
 type MemoryTransport struct {
 	mu        sync.RWMutex
-	seq       int64
+	seq       int64 // the last number: at the start the clock's, so that pages of an earlier process are behind it
+	floor     int64 // events up to this number may be gone (or were another process's)
 	maxEvents int
 	events    []Event
 	chCursor  map[string]int64
@@ -71,7 +79,10 @@ func NewMemoryTransport(maxEvents ...int) *MemoryTransport {
 	if len(maxEvents) > 0 && maxEvents[0] > 0 {
 		capEvents = maxEvents[0]
 	}
+	start := time.Now().UnixMilli()
 	return &MemoryTransport{
+		seq:       start,
+		floor:     start,
 		maxEvents: capEvents,
 		chCursor:  make(map[string]int64),
 		now:       time.Now,
@@ -81,7 +92,7 @@ func NewMemoryTransport(maxEvents ...int) *MemoryTransport {
 func (m *MemoryTransport) Publish(_ context.Context, channel, event string, payload any) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.seq++
+	m.seq = max(m.seq+1, m.now().UnixMilli())
 	id := m.seq
 	ev := Event{
 		ID:        id,
@@ -105,12 +116,15 @@ func (m *MemoryTransport) Publish(_ context.Context, channel, event string, payl
 // otherwise leak memory forever).
 func (m *MemoryTransport) forgetChannelsLocked(removed []Event) {
 	for _, ev := range removed {
+		m.floor = max(m.floor, ev.ID)
 		if m.chCursor[ev.Channel] == ev.ID {
 			delete(m.chCursor, ev.Channel)
 		}
 	}
 }
 
+// EventsSince lists the events after since. A page that asks with a number from before what is kept (it slept, or the
+// process was started anew) gets one event without a payload for each of its channels, so that it loads its values again.
 func (m *MemoryTransport) EventsSince(_ context.Context, channels []string, since int64) ([]Event, int64, error) {
 	if since < 0 {
 		since = 0
@@ -122,6 +136,14 @@ func (m *MemoryTransport) EventsSince(_ context.Context, channels []string, sinc
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	newest := max(since, m.seq)
+	if since > 0 && since < m.floor {
+		out := make([]Event, 0, len(channels))
+		for _, ch := range channels {
+			out = append(out, Event{ID: newest, Channel: ch, Event: "change", CreatedAt: m.now().Unix()})
+		}
+		return out, newest, nil
+	}
 	want := make(map[string]bool, len(channels))
 	var maxCh int64
 	for _, ch := range channels {
@@ -132,24 +154,21 @@ func (m *MemoryTransport) EventsSince(_ context.Context, channels []string, sinc
 	}
 	// Fast O(len(channels)) path: no requested channel changed after `since`.
 	if maxCh <= since {
-		return nil, since, nil
+		return nil, newest, nil
 	}
 
-	cursor := since
+	first := sort.Search(len(m.events), func(i int) bool { return m.events[i].ID > since })
 	var out []Event
-	for _, ev := range m.events {
-		if ev.ID <= since || !want[ev.Channel] {
+	for _, ev := range m.events[first:] {
+		if !want[ev.Channel] {
 			continue
 		}
 		out = append(out, ev)
-		if ev.ID > cursor {
-			cursor = ev.ID
-		}
 		if len(out) >= defaultSinceLimit {
-			break
+			return out, ev.ID, nil
 		}
 	}
-	return out, cursor, nil
+	return out, newest, nil
 }
 
 func (m *MemoryTransport) Prune(_ context.Context, retention time.Duration) (int64, error) {
@@ -190,12 +209,10 @@ func (m *MemoryTransport) LatestCursor(_ context.Context) (int64, error) {
 
 // DatabaseTransport persists realtime events in the SQL `_lyn_live_events` table.
 type DatabaseTransport struct {
-	mu          sync.Mutex
-	conn        *db.Connection
-	ensured     bool
-	cursor      int64
-	fallbackSeq int64
-	now         func() time.Time
+	mu      sync.Mutex
+	conn    *db.Connection
+	ensured bool
+	now     func() time.Time
 }
 
 // NewDatabaseTransport creates a DatabaseTransport using conn (or db.Default() when nil).
@@ -217,45 +234,49 @@ func (d *DatabaseTransport) resolveConn() (*db.Connection, error) {
 	return c, nil
 }
 
+// ensureTable makes the table where it isn't there. It looks first: making what is there already is refused to a database
+// user without that right, and PostgreSQL's CREATE INDEX IF NOT EXISTS waits for every transaction that is writing events.
 func (d *DatabaseTransport) ensureTable(ctx context.Context, c *db.Connection) error {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.ensured {
-		d.mu.Unlock()
 		return nil
 	}
-	d.mu.Unlock()
-
-	err := c.CreateTable(ctx, EventsTable, func(t *db.TableBlueprint) {
-		t.ID()
-		t.String("channel", 191)
-		t.String("event", 64).SetDefault("'change'")
-		t.Text("payload").SetNullable()
-		t.Integer("created_at")
-		t.Index("channel", "id")
-		t.Index("created_at")
-	})
+	tables, err := c.Tables(ctx)
 	if err != nil {
 		return err
 	}
-
-	// Inside a transaction the CREATE can still be rolled back: only remember it once it can't be.
-	if !c.InTransaction(ctx) {
-		d.mu.Lock()
-		d.ensured = true
-		d.mu.Unlock()
+	if !slices.Contains(tables, EventsTable) {
+		err = c.CreateTable(ctx, EventsTable, func(t *db.TableBlueprint) {
+			// A page that was open before may know numbers of an earlier table: these begin at the clock's milliseconds.
+			// (SQLite has no counter to set: see insert.)
+			t.ID().SetFirst(d.now().UnixMilli())
+			t.String("channel", 191)
+			t.String("event", 64).SetDefault("'change'")
+			t.Text("payload").SetNullable()
+			t.Integer("created_at")
+			t.Index("channel", "id")
+			t.Index("created_at")
+		})
+		if err != nil {
+			// Another process may have made it at the same moment
+			if tables, lerr := c.Tables(ctx); lerr != nil || !slices.Contains(tables, EventsTable) {
+				return err
+			}
+		}
 	}
+	// Inside a transaction the CREATE can still be rolled back: only remember it once it can't be.
+	d.ensured = !c.InTransaction(ctx)
 	return nil
 }
 
+// Publish stores the event and returns its number. (Manager.Publish waits for the end of a transaction of this
+// connection first: a number that others can't see before the COMMIT would make pages pass over the event.)
 func (d *DatabaseTransport) Publish(ctx context.Context, channel, event string, payload any) (int64, error) {
 	c, err := d.resolveConn()
 	if err != nil {
 		return 0, err
 	}
-	if err := d.ensureTable(ctx, c); err != nil {
-		return 0, err
-	}
-
 	var encoded any
 	if payload != nil {
 		b, err := jsonx.Marshal(payload)
@@ -264,33 +285,58 @@ func (d *DatabaseTransport) Publish(ctx context.Context, channel, event string, 
 		}
 		encoded = string(b)
 	}
+	if err := d.ensureTable(ctx, c); err != nil {
+		return 0, err
+	}
+	id, err := d.insert(ctx, c, channel, event, encoded)
+	if err != nil && !c.InTransaction(ctx) {
+		// The database may be another one now (its file was replaced), without the table
+		if tables, lerr := c.Tables(ctx); lerr == nil && !slices.Contains(tables, EventsTable) {
+			d.mu.Lock()
+			d.ensured = false
+			d.mu.Unlock()
+			if err = d.ensureTable(ctx, c); err == nil {
+				id, err = d.insert(ctx, c, channel, event, encoded)
+			}
+		}
+	}
+	return id, err
+}
 
-	res, err := c.Table(EventsTable).Insert(ctx, map[string]any{
-		"channel":    channel,
-		"event":      event,
-		"payload":    encoded,
-		"created_at": d.now().Unix(),
-	})
+func (d *DatabaseTransport) insert(ctx context.Context, c *db.Connection, channel, event string, payload any) (int64, error) {
+	now := d.now()
+	args := []any{channel, event, payload, now.Unix()}
+	into := "INSERT INTO " + c.QuoteName(EventsTable)
+	columns := c.QuoteName("channel") + ", " + c.QuoteName("event") + ", " + c.QuoteName("payload") + ", " + c.QuoteName("created_at")
+	returned := ""
+	switch c.Dialect {
+	case db.DialectPostgres:
+		returned = into + " (" + columns + ") VALUES ($1, $2, $3, $4) RETURNING " + c.QuoteName("id")
+	case db.DialectSQLServer:
+		returned = into + " (" + columns + ") OUTPUT INSERTED." + c.QuoteName("id") + " VALUES (@p1, @p2, @p3, @p4)"
+	}
+	if returned != "" {
+		rows, err := c.QueryRows(ctx, returned, args...)
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, errors.New("live: the database gave the event no number")
+		}
+		return toInt64(rows[0]["id"]), nil
+	}
+	query := into + " (" + columns + ") VALUES (?, ?, ?, ?)"
+	if c.Dialect == db.DialectSQLite {
+		// The next number or the clock's, in one step: AUTOINCREMENT begins at 1 again in a new database file
+		query = into + " (" + c.QuoteName("id") + ", " + columns + ") VALUES (MAX(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence" +
+			" WHERE name = '" + EventsTable + "')), ?, ?, ?, ?)"
+		args = append([]any{now.UnixMilli()}, args...)
+	}
+	res, err := c.Exec(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
-
-	var id int64
-	if res != nil {
-		if lid, lerr := res.LastInsertId(); lerr == nil && lid > 0 {
-			id = lid
-		}
-	}
-	d.mu.Lock()
-	if id <= 0 {
-		d.fallbackSeq++
-		id = d.fallbackSeq
-	}
-	if id > d.cursor {
-		d.cursor = id
-	}
-	d.mu.Unlock()
-	return id, nil
+	return res.LastInsertId()
 }
 
 func (d *DatabaseTransport) EventsSince(ctx context.Context, channels []string, since int64) ([]Event, int64, error) {
@@ -304,21 +350,22 @@ func (d *DatabaseTransport) EventsSince(ctx context.Context, channels []string, 
 	if err != nil {
 		return nil, since, err
 	}
-	if err := d.ensureTable(ctx, c); err != nil {
-		return nil, since, err
-	}
 
 	chAny := make([]any, len(channels))
 	for i, ch := range channels {
 		chAny[i] = ch
 	}
-	rows, err := c.Table(EventsTable).
-		Select("id", "channel", "event", "payload", "created_at").
-		Where("id", ">", since).
-		WhereIn("channel", chAny).
-		OrderBy("id", "ASC").
-		Limit(defaultSinceLimit).
-		Get(ctx)
+	var rows []map[string]any
+	_, err = c.ReadTable(ctx, EventsTable, func() (err error) { // (reading makes no table)
+		rows, err = c.Table(EventsTable).
+			Select("id", "channel", "event", "payload", "created_at").
+			Where("id", ">", since).
+			WhereIn("channel", chAny).
+			OrderBy("id", "ASC").
+			Limit(defaultSinceLimit).
+			Get(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, since, err
 	}
@@ -353,51 +400,37 @@ func (d *DatabaseTransport) Prune(ctx context.Context, retention time.Duration) 
 	if err != nil {
 		return 0, err
 	}
-	if err := d.ensureTable(ctx, c); err != nil {
-		return 0, err
-	}
 	cutoff := d.now().Unix() - int64(retention.Seconds())
-	res, err := c.Table(EventsTable).Where("created_at", "<=", cutoff).Delete(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if res == nil {
-		return 0, nil
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	var n int64
+	_, err = c.ReadTable(ctx, EventsTable, func() error {
+		res, err := c.Table(EventsTable).Where("created_at", "<=", cutoff).Delete(ctx)
+		if err == nil && res != nil {
+			n, _ = res.RowsAffected()
+		}
+		return err
+	})
+	return n, err
 }
 
 func (d *DatabaseTransport) HubConnectionFor(_ []string, _ time.Duration) *HubConnection {
 	return nil
 }
 
-// LatestCursor returns the highest known cursor from this DatabaseTransport.
+// LatestCursor returns the number of the newest event in the table, whichever process stored it; 0 without one.
 func (d *DatabaseTransport) LatestCursor(ctx context.Context) (int64, error) {
-	d.mu.Lock()
-	cur := d.cursor
-	d.mu.Unlock()
-	if cur > 0 {
-		return cur, nil
-	}
 	c, err := d.resolveConn()
 	if err != nil {
 		return 0, err
 	}
-	if err := d.ensureTable(ctx, c); err != nil {
-		return 0, err
-	}
-	rows, err := c.Table(EventsTable).Select("id").OrderBy("id", "DESC").Limit(1).Get(ctx)
+	var rows []map[string]any
+	_, err = c.ReadTable(ctx, EventsTable, func() (err error) {
+		rows, err = c.Table(EventsTable).Select("id").OrderBy("id", "DESC").Limit(1).Get(ctx)
+		return err
+	})
 	if err != nil || len(rows) == 0 {
 		return 0, err
 	}
-	id := toInt64(rows[0]["id"])
-	d.mu.Lock()
-	if id > d.cursor {
-		d.cursor = id
-	}
-	d.mu.Unlock()
-	return id, nil
+	return toInt64(rows[0]["id"]), nil
 }
 
 func toInt64(v any) int64 {

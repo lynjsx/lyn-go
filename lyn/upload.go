@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/lynjsx/lyn-go/internal/mask"
 )
 
 // DefaultMaxUploadMemory is the legacy multipart form memory limit (32 MiB).
@@ -129,7 +131,7 @@ func uploadErrorResponse(err error, debug bool) error {
 	}
 	msg := "Invalid multipart form"
 	if debug {
-		msg += ": " + err.Error()
+		msg += ": " + mask.Message(err.Error())
 	}
 	return NewRpcError(msg, http.StatusBadRequest)
 }

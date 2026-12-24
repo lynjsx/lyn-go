@@ -523,7 +523,7 @@ func TestAdminLoginBackendsDevLoginAndLogout(t *testing.T) {
 	// Render login HTML with StudioURL + dev picker covering Name=="" -> Email and Name=="" && Email=="" -> #ID
 	wLoginPage := httptest.NewRecorder()
 	aProv.ServeHTTP(wLoginPage, mkAdminReq(http.MethodGet, "/_lyn/admin/login", nil, false))
-	if wLoginPage.Code != http.StatusOK || !strings.Contains(wLoginPage.Body.String(), "noname@example.com") || !strings.Contains(wLoginPage.Body.String(), "#u2") {
+	if wLoginPage.Code != http.StatusOK || !strings.Contains(wLoginPage.Body.String(), "noname@example.com") || !strings.Contains(wLoginPage.Body.String(), `"id":"u2"`) {
 		t.Fatalf("expected login HTML to include dev picker fallback names, status=%d", wLoginPage.Code)
 	}
 
@@ -547,8 +547,8 @@ func TestAdminLoginBackendsDevLoginAndLogout(t *testing.T) {
 	if aDB.activeDB() != conn {
 		t.Fatal("expected activeDB to resolve from Permissions.ActiveDB()")
 	}
-	if !aDB.hasDBUsersTable() {
-		t.Fatal("expected hasDBUsersTable true")
+	if there, err := aDB.usersTable(context.Background()); !there || err != nil {
+		t.Fatal("expected a users table", err)
 	}
 	if users := aDB.allUsers(context.Background()); len(users) != 3 {
 		t.Fatalf("expected 3 DB users, got %d", len(users))
@@ -571,15 +571,15 @@ func TestAdminLoginBackendsDevLoginAndLogout(t *testing.T) {
 	if wDB3.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for DB user without password hash, got %d", wDB3.Code)
 	}
-	// DB error in hasDBUsersTable -> false
+	// a database that doesn't answer isn't one without the table
 	st.failQuery = true
-	if aDB.hasDBUsersTable() {
-		t.Fatal("expected hasDBUsersTable false on query error")
+	if there, err := aDB.usersTable(context.Background()); there || err == nil {
+		t.Fatal("expected an error, not a no")
 	}
 	st.failQuery = false
 	st.tables = []string{"other_table"}
-	if aDB.hasDBUsersTable() {
-		t.Fatal("expected hasDBUsersTable false when users table absent")
+	if there, err := aDB.usersTable(context.Background()); there || err != nil {
+		t.Fatal("expected no users table", err)
 	}
 }
 
@@ -756,6 +756,42 @@ func TestAdminDiscoveryInferenceAndInvokeBranches(t *testing.T) {
 	if wSchema.Code != http.StatusOK || !strings.Contains(wSchema.Body.String(), `"PublicPing"`) {
 		t.Fatalf("schema failed: %d %s", wSchema.Code, wSchema.Body.String())
 	}
+	why := func(body []byte) map[string]string {
+		var listed struct {
+			Items []struct{ Fn, Discovery string }
+		}
+		_ = json.Unmarshal(body, &listed)
+		modes := map[string]string{}
+		for _, it := range listed.Items {
+			modes[it.Fn] = it.Discovery
+		}
+		return modes
+	}
+	modes := why(wSchema.Body.Bytes())
+	if modes["PublicPing"] != "all" || modes["PlainRPC"] != "all" || modes["BadTypeRPC"] != "attribute" {
+		t.Errorf("why each is listed: %v", modes)
+	}
+	// Without IncludeAll a function that has nothing to do with administration isn't there, and can't be run
+	some, err := NewAdmin(t.TempDir(), app, AdminOptions{Auth: mgr, AllowLoopbackDev: lyn.BoolPtr(true), RequireLogin: lyn.BoolPtr(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wSome := httptest.NewRecorder()
+	some.ServeHTTP(wSome, mkAdminReq(http.MethodGet, "/_lyn/admin/api/schema", nil, true))
+	modes = why(wSome.Body.Bytes())
+	for _, name := range []string{"PublicPing", "PlainRPC"} {
+		if how, there := modes[name]; there {
+			t.Errorf("%s is in the console (%q)", name, how)
+		}
+	}
+	if modes["BadTypeRPC"] != "attribute" {
+		t.Errorf("what is meant for the console: %v", modes)
+	}
+	wRun := httptest.NewRecorder()
+	some.ServeHTTP(wRun, mkAdminReq(http.MethodPost, "/_lyn/admin/api/invoke", map[string]any{"id": "rpc:PlainRPC"}, true))
+	if wRun.Code != http.StatusNotFound {
+		t.Errorf("a function that isn't in the console was run: %d %s", wRun.Code, wRun.Body.String())
+	}
 
 	// Invoke edge cases: non-POST (405), bad JSON / blank id (400), unknown id (404)
 	w405 := httptest.NewRecorder()
@@ -815,7 +851,7 @@ func TestAdminDiscoveryInferenceAndInvokeBranches(t *testing.T) {
 		t.Fatalf("expected 500 with boom-err, got %d %s", wErrDev.Code, wErrDev.Body.String())
 	}
 	a.AllowLoopbackDev = false
-	app.Debug = false
+	app.Debug, app.Hot = false, false
 	a.Guard = func(*http.Request) bool { return true }
 	wErrProd := httptest.NewRecorder()
 	a.ServeHTTP(wErrProd, mkAdminReq(http.MethodPost, "/_lyn/admin/api/invoke", map[string]any{"id": "registered:reg.err_fail"}, true))

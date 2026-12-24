@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	mrand "math/rand/v2"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -60,18 +62,38 @@ type ProgressInfo struct {
 	Result    any       `json:"result,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// PublicError is what a visitor may read of Error: "The job failed", or the message of a lyn.NewRpcError.
+	PublicError string `json:"publicError,omitempty"`
+
+	// The job's name and queue, for tools such as Lyn Studio: not part of the JSON a browser may be sent.
+	// Empty when progress was reported from outside a job, or read from a ProgressStore.
+	Name  string `json:"-"`
+	Queue string `json:"-"`
 }
 
-// publicJobError replaces ProgressInfo.Error in production JSON.
+// publicJobError is what a browser gets of a job's error.
 const publicJobError = "The job failed"
 
-// MarshalJSON writes the progress as the browser gets it. In production Error becomes a general message:
-// the real one can name hosts, files or SQL. Go code and Failed jobs still have the full text.
+// publicError is what a visitor may read of err: the message of an error made for visitors (lyn.NewRpcError), else that the
+// job failed.
+func publicError(err error) string {
+	var forVisitors *lyn.RpcError
+	if errors.As(err, &forVisitors) && forVisitors.Message != "" {
+		return forVisitors.Message
+	}
+	return publicJobError
+}
+
+// MarshalJSON writes the progress as the browser gets it: Error becomes PublicError, in development too, where a visitor
+// can come through a tunnel. The real one can name hosts, files or SQL. Go code, Studio and the failed jobs have it.
 func (p ProgressInfo) MarshalJSON() ([]byte, error) {
 	type plain ProgressInfo
-	if p.Error != "" && lyn.IsProduction() {
-		p.Error = publicJobError
+	if p.Error != "" {
+		if p.Error = p.PublicError; p.Error == "" {
+			p.Error = publicJobError
+		}
 	}
+	p.PublicError = ""
 	return json.Marshal(plain(p))
 }
 
@@ -87,6 +109,7 @@ type QueueStats struct {
 type (
 	jobIDCtxKey       struct{}
 	progressMgrCtxKey struct{}
+	progressJobCtxKey struct{} // an Envelope with the running job's ID, Name and Queue
 )
 
 // WithJobID attaches a job ID to ctx for progress reporting.
@@ -189,6 +212,7 @@ type Manager struct {
 	lastProgressPrune time.Time
 	fakeMode          bool
 	fakeDispatched    []Envelope
+	endings           map[string]*ending // of jobs that ran here, which the queue doesn't know yet
 }
 
 // Default is the global queue Manager (defaults to MemoryDriver).
@@ -231,8 +255,13 @@ func RegisterOn[T any](m *Manager, name string, fn func(ctx context.Context, job
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	nothing := rt == nil || slices.Contains([]reflect.Kind{reflect.Map, reflect.Slice, reflect.Interface}, rt.Kind())
 	m.handlers[name] = func(ctx context.Context, raw json.RawMessage) error {
 		var job T
+		// (a job that lost its data must not run with the zero values)
+		if text := bytes.TrimSpace(raw); !nothing && (len(text) == 0 || string(text) == "null") {
+			return fmt.Errorf("decode job %s: it has no data", name)
+		}
 		if err := json.Unmarshal(raw, &job); err != nil {
 			return fmt.Errorf("decode job %s: %w", name, err)
 		}
@@ -299,9 +328,9 @@ func (m *Manager) Dispatch(ctx context.Context, job any, opts ...DispatchOption)
 	if _, isSync := drv.(*SyncDriver); isSync {
 		err := m.ExecuteEnvelope(ctx, env)
 		if err == nil {
-			m.finalizeProgress(env.ID, "completed", "")
+			m.finalizeProgress(env.ID, "completed", nil)
 		} else {
-			m.finalizeProgress(env.ID, "failed", err.Error())
+			m.finalizeProgress(env.ID, "failed", err)
 		}
 		return env.ID, err
 	}
@@ -414,6 +443,7 @@ func (m *Manager) ExecuteEnvelope(ctx context.Context, env Envelope) error {
 		ctx = WithJobID(ctx, env.ID)
 	}
 	ctx = context.WithValue(ctx, progressMgrCtxKey{}, m)
+	ctx = context.WithValue(ctx, progressJobCtxKey{}, Envelope{ID: env.ID, Name: env.Name, Queue: env.Queue})
 
 	start := time.Now()
 	err := runHandler(ctx, h, env.Name, payload)
@@ -453,6 +483,14 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	if err != nil || env == nil {
 		return false, err
 	}
+	if e := m.takeEnding(env); e != nil {
+		// It ran here already: its reservation was over before that could be stored
+		if err := m.note(ctx, e); err != nil {
+			m.reportError(err)
+			return true, err
+		}
+		return true, nil
+	}
 	rd, reserving := drv.(ReservingDriver)
 	prior := env.Attempts
 	env.Attempts++
@@ -478,10 +516,9 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	}
 
 	if runErr == nil {
-		m.finalizeProgress(env.ID, "completed", "")
+		m.finalizeProgress(env.ID, "completed", nil)
 		if reserving {
-			if err := rd.Ack(ctx, *env); err != nil {
-				err = fmt.Errorf("queue: ack job %s: %w", env.ID, err)
+			if err := m.noteEnd(ctx, *env, "ack", rd.Ack); err != nil {
 				m.reportError(err)
 				return true, err
 			}
@@ -491,15 +528,13 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 
 	if env.Attempts < env.MaxTries && !errors.Is(runErr, ErrMaxAttemptsExceeded) {
 		env.AvailableAt = time.Now().Add(m.backoff(env.Attempts))
-		var perr error
+		store := drv.Push
 		if reserving {
-			perr = rd.Release(ctx, *env)
-		} else {
-			perr = drv.Push(ctx, *env)
+			store = rd.Release
 		}
-		m.finalizeProgress(env.ID, "pending", runErr.Error())
+		perr := m.noteEnd(ctx, *env, "re-enqueue", store)
+		m.finalizeProgress(env.ID, "pending", runErr)
 		if perr != nil {
-			perr = fmt.Errorf("queue: re-enqueue job %s: %w", env.ID, perr)
 			m.reportError(perr)
 			return true, errors.Join(runErr, perr)
 		}
@@ -507,10 +542,9 @@ func (m *Manager) ProcessNext(ctx context.Context, queueName string) (bool, erro
 	}
 
 	failEnv := m.inlineOverflow(ctx, *env)
-	ferr := drv.Fail(ctx, failEnv, runErr)
-	m.finalizeProgress(env.ID, "failed", runErr.Error())
+	ferr := m.noteEnd(ctx, failEnv, "dead-letter", func(ctx context.Context, env Envelope) error { return drv.Fail(ctx, env, runErr) })
+	m.finalizeProgress(env.ID, "failed", runErr)
 	if ferr != nil {
-		ferr = fmt.Errorf("queue: dead-letter job %s: %w", env.ID, ferr)
 		m.reportError(ferr)
 		return true, errors.Join(runErr, ferr)
 	}
@@ -566,10 +600,8 @@ func (m *Manager) startHeartbeat(ctx context.Context, rd ReservingDriver, env En
 			select {
 			case <-done:
 				return
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if err := rd.Extend(ctx, env); err != nil {
+			case <-t.C: // (also while the worker is asked to stop: the job goes on until it ends)
+				if err := storing(ctx, func(ctx context.Context) error { return rd.Extend(ctx, env) }); err != nil {
 					m.reportError(fmt.Errorf("queue: extend reservation of job %s: %w", env.ID, err))
 				}
 			}
@@ -593,11 +625,17 @@ func ReportProgress(ctx context.Context, percent int, message string, result ...
 			mgr = m
 		}
 	}
-	mgr.ReportProgress(jobID, percent, message, result...)
+	env, _ := ctx.Value(progressJobCtxKey{}).(Envelope)
+	mgr.reportProgress(env, jobID, percent, message, result...)
 }
 
 // ReportProgress records opt-in progress (0-100) for jobID and notifies OnProgress if configured.
 func (m *Manager) ReportProgress(jobID string, percent int, message string, result ...any) {
+	m.reportProgress(Envelope{}, jobID, percent, message, result...)
+}
+
+// reportProgress is ReportProgress for the job env (zero when it is unknown).
+func (m *Manager) reportProgress(env Envelope, jobID string, percent int, message string, result ...any) {
 	if jobID == "" {
 		return
 	}
@@ -616,7 +654,10 @@ func (m *Manager) ReportProgress(jobID string, percent int, message string, resu
 	info.Status = "running"
 	info.Progress = percent
 	info.Message = message
-	info.Error = ""
+	info.Error, info.PublicError = "", ""
+	if env.ID == jobID && env.Name != "" {
+		info.Name, info.Queue = env.Name, env.Queue
+	}
 	if len(result) > 0 {
 		info.Result = result[0]
 	}
@@ -677,7 +718,7 @@ func (m *Manager) pruneProgressLocked(now time.Time, keep string) {
 	}
 }
 
-func (m *Manager) finalizeProgress(jobID, status, errText string) {
+func (m *Manager) finalizeProgress(jobID, status string, jobErr error) {
 	if jobID == "" {
 		return
 	}
@@ -690,9 +731,9 @@ func (m *Manager) finalizeProgress(jobID, status, errText string) {
 	info.Status = status
 	if status == "completed" {
 		info.Progress = 100
-		info.Error = ""
-	} else {
-		info.Error = errText
+		info.Error, info.PublicError = "", ""
+	} else if jobErr != nil {
+		info.Error, info.PublicError = jobErr.Error(), publicError(jobErr)
 	}
 	info.UpdatedAt = time.Now().UTC()
 	m.progress[jobID] = info
@@ -933,27 +974,33 @@ func (w *Worker) run(ctx context.Context) {
 	}
 
 	var wg sync.WaitGroup
+	ctx = context.WithValue(ctx, workerCtxKey{}, &wg)
 	for i := 0; i < conc; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for {
-				if ctx.Err() != nil {
-					return
-				}
-				didWork := false
+			away := time.Duration(0) // how long to wait after an error of the queue itself: longer each time
+			for ctx.Err() == nil {
+				didWork, failed := false, false
 				for _, q := range queues {
-					if mgr.workOnce(ctx, q) {
-						didWork = true
+					didWork, failed = mgr.workOnce(ctx, q)
+					if didWork || failed {
 						break
 					}
 				}
-				if !didWork {
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(interval):
-					}
+				wait := interval
+				if failed {
+					away = min(max(2*away, interval), maxAway)
+					wait = max(away, interval)
+				} else {
+					away = 0
+				}
+				if didWork {
+					continue
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(wait):
 				}
 			}
 		}()
@@ -961,20 +1008,24 @@ func (w *Worker) run(ctx context.Context) {
 	wg.Wait()
 }
 
+// maxAway is the longest pause between two questions to a queue that doesn't answer.
+const maxAway = 5 * time.Second
+
 // workOnce processes one job for a Worker, reporting driver errors and recovering panics (e.g. from a
 // driver or an OnExecute hook) so one bad job cannot take down the worker goroutine or the process.
-func (m *Manager) workOnce(ctx context.Context, q string) (didWork bool) {
+// failed is true when the queue itself couldn't be read.
+func (m *Manager) workOnce(ctx context.Context, q string) (didWork, failed bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			m.reportError(fmt.Errorf("queue: worker panic on queue %q: %v\n%s", q, r, debug.Stack()))
-			didWork = false
+			didWork, failed = false, true
 		}
 	}()
 	ok, err := m.ProcessNext(ctx, q)
-	if err != nil && !ok && ctx.Err() == nil {
+	if failed = err != nil && !ok; failed && ctx.Err() == nil {
 		m.reportError(fmt.Errorf("queue: pop from %q: %w", q, err))
 	}
-	return ok
+	return ok, failed
 }
 
 // -----------------------------------------------------------------------------
@@ -1081,4 +1132,48 @@ func (d *MemoryDriver) RetryFailed(_ context.Context, id string) error {
 		}
 	}
 	return fmt.Errorf("failed job %q not found", id)
+}
+
+// FailedForgetter is implemented by drivers that can delete dead-lettered jobs (Memory and Database).
+type FailedForgetter interface {
+	// ForgetFailed deletes one failed job and reports whether it was there.
+	ForgetFailed(ctx context.Context, id string) (bool, error)
+	// FlushFailed deletes every failed job and returns how many there were.
+	FlushFailed(ctx context.Context) (int, error)
+}
+
+// ForgetFailed deletes the failed job id from the driver's dead-letter list.
+func (m *Manager) ForgetFailed(ctx context.Context, id string) (bool, error) {
+	if f, ok := m.Driver().(FailedForgetter); ok {
+		return f.ForgetFailed(ctx, id)
+	}
+	return false, errors.New("queue: this driver can't delete failed jobs")
+}
+
+// FlushFailed deletes every failed job of the driver and returns how many it deleted.
+func (m *Manager) FlushFailed(ctx context.Context) (int, error) {
+	if f, ok := m.Driver().(FailedForgetter); ok {
+		return f.FlushFailed(ctx)
+	}
+	return 0, errors.New("queue: this driver can't delete failed jobs")
+}
+
+func (d *MemoryDriver) ForgetFailed(_ context.Context, id string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, fj := range d.failed {
+		if fj.ID == id {
+			d.failed = append(d.failed[:i], d.failed[i+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (d *MemoryDriver) FlushFailed(context.Context) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := len(d.failed)
+	d.failed = nil
+	return n, nil
 }

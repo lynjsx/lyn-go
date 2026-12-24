@@ -209,8 +209,9 @@ welcome email to ada@example.com
 tips email to ada@example.com      ← about 10 seconds later
 ```
 
-The welcome email is printed only once, even though the function ran twice. Studio
-(http://127.0.0.1:3000/_lyn/studio, **Jobs & Queue**) lists the runs with their status and journal.
+The welcome email is printed only once, even though the function ran twice. While `lyn serve` runs,
+**Activity → Workflows** in Studio (`http://127.0.0.1:3000/_lyn/studio`) lists the runs with their status; **Open** shows a run's
+input, its steps with their results, and the event or time it waits for.
 
 ## Use cases
 
@@ -804,7 +805,8 @@ from the journal's JSON, so a `map[string]any` gives back numbers as `float64`. 
 
 **Can I see where a run is?** `workflow.Default.Store.LoadRun(ctx, id)` returns the `RunState`:
 `Status`, `WaitingEvent`, `WakeAt`, `Error`, and the `Journal` keyed by step name. `ListRuns` returns
-all runs. Studio shows them too.
+all runs, `workflow.Default.RecentRuns(ctx, 50)` the last changed ones. Studio's **Activity → Workflows** shows the last 50. With
+the memory journal those are the runs of the server process only; with `NewDatabaseJournal` also a queue worker's.
 
 **Can I cancel a run?** There is no cancel API. Send an event the workflow listens for (for example
 a `"decision"` with `Approved: false`), or have the steps check a "cancelled" flag in your database.
@@ -839,6 +841,9 @@ func (e *Engine) Resume(ctx context.Context, runID string) (*RunState, error) //
 func (e *Engine) Signal(ctx context.Context, runID, eventName string, payload any) (*RunState, error)
 func (e *Engine) Tick(ctx context.Context) (int, error) // wakes due sleeping runs; returns how many it resumed without error
 
+func (e *Engine) RecentRuns(ctx context.Context, limit int) ([]RunState, error) // the last changed first
+func (e *Engine) FindRun(ctx context.Context, id string) (*RunState, error)      // nil when there is none
+
 func (wf *Run) Sleep(stepName string, d time.Duration) error // journaled as "sleep:<stepName>"
 
 // Engine fields
@@ -858,6 +863,14 @@ type RunLocker interface { // implemented by MemoryJournal and DatabaseJournal
     AcquireRun(ctx context.Context, id, owner string, ttl time.Duration) (bool, error)
     ReleaseRun(ctx context.Context, id, owner string) error
 }
+
+// Optional for a store of your own: RecentRuns and FindRun, and so Studio, then read only what they show and create
+// no table. Without it they use ListRuns and LoadRun.
+type RunReader interface { // implemented by MemoryJournal and DatabaseJournal
+    RecentRuns(ctx context.Context, limit int) ([]RunState, error)
+    FindRun(ctx context.Context, id string) (*RunState, error)
+}
+
 func LeaseOwner(ctx context.Context) string // lease token of the executing run (for custom stores)
 ```
 

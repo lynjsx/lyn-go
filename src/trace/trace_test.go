@@ -45,7 +45,10 @@ func (c *traceStubConn) Prepare(string) (driver.Stmt, error) { return nil, error
 func (c *traceStubConn) Close() error                        { return nil }
 func (c *traceStubConn) Begin() (driver.Tx, error)           { return &traceStubTx{}, nil }
 
-func (c *traceStubConn) ExecContext(_ context.Context, _ string, _ []driver.NamedValue) (driver.Result, error) {
+func (c *traceStubConn) ExecContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
+	if q == "SELECT slowly" {
+		time.Sleep(20 * time.Millisecond)
+	}
 	c.d.mu.Lock()
 	fail := c.d.failSQL
 	c.d.mu.Unlock()
@@ -186,14 +189,14 @@ func TestSpanLifecycleContextRingBufferAndMiddlewareErrors(t *testing.T) {
 		t.Fatalf("expected HTTP 500 error span, got %+v", spans[0])
 	}
 
-	// Exceed maxRecentSpans (200) to exercise ring-buffer truncation.
+	// Exceed maxRecentSpans (1000) to exercise ring-buffer truncation.
 	trace.ClearRecent()
-	for i := 0; i < 205; i++ {
+	for i := 0; i < 1005; i++ {
 		_, sp := trace.Start(context.Background(), "bulk")
 		sp.End()
 	}
-	if got := len(trace.RecentSpans()); got != 200 {
-		t.Fatalf("expected RecentSpans capped at 200, got %d", got)
+	if got := len(trace.RecentSpans()); got != 1000 {
+		t.Fatalf("expected RecentSpans capped at 1000, got %d", got)
 	}
 }
 

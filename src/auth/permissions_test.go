@@ -335,6 +335,7 @@ type rbacMockDB struct {
 	failExecSubstr  string
 	failQuerySubstr string
 	zeroLastID      bool
+	immediate       int // transactions that took the write lock first
 }
 
 func newRbacMockDB() *rbacMockDB {
@@ -412,6 +413,9 @@ func (c *rbacSQLConn) ExecContext(_ context.Context, query string, args []driver
 		return nil, fmt.Errorf("injected exec error on %s", c.db.failExecSubstr)
 	}
 	up := strings.ToUpper(q)
+	if up == "BEGIN IMMEDIATE" {
+		c.db.immediate++
+	}
 	vals := make([]any, len(args))
 	for i, a := range args {
 		vals[i] = a.Value
@@ -1404,5 +1408,31 @@ func DuplicatePanel() {
 	}
 	if !hasJSXFlow {
 		t.Errorf("expected jsx_flow source for reports.jsx_flow, got %+v", byKey["reports.jsx_flow"].Sources)
+	}
+}
+
+// In production the source files are read once, in development each time.
+func TestDiscoverReadsSourcesOnceInProduction(t *testing.T) {
+	dir := t.TempDir()
+	write := func(key string) {
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\nvar _ = auth.IsAllowed(\""+key+"\")\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for env, want := range map[string]string{"production": "invoices.read", "test": "invoices.write"} {
+		t.Setenv("APP_ENV", env)
+		pm := auth.NewPermissionManager(nil)
+		write("invoices.read")
+		pm.DiscoverInDir(context.Background(), dir)
+		write("invoices.write")
+		found := ""
+		for _, p := range pm.DiscoverInDir(context.Background(), dir) {
+			if strings.HasPrefix(p.Key, "invoices.") {
+				found += p.Key
+			}
+		}
+		if found != want {
+			t.Errorf("%s: %q, want %q", env, found, want)
+		}
 	}
 }

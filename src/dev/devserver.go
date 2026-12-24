@@ -25,7 +25,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/activity"
+	"github.com/lynjsx/lyn-go/internal/bodyrest"
 	"github.com/lynjsx/lyn-go/internal/localvisitor"
+	"github.com/lynjsx/lyn-go/internal/source"
 	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/service"
@@ -168,7 +171,7 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 	}
 	defer opts.Listener.Close()
 
-	codeHash, _ := FingerprintFiles(projDir, []string{".lyng", ".go"})
+	codeHash, _ := FingerprintFiles(projDir, append([]string{".go"}, source.Extensions...))
 	cssHash, _ := FingerprintFiles(projDir, []string{".css"})
 
 	ds := &DevServer{
@@ -181,6 +184,12 @@ func Serve(ctx context.Context, opts ServeOptions) error {
 		log.Printf("[lyn] WARNING: dev server bound to non-loopback host %q: anyone who can reach it can use the app. "+
 			"Lyn Studio, panic and compile-error details stay restricted to loopback clients.", opts.Host)
 	}
+
+	// Studio is in use here: the mails and the runs of tasks are kept from now on (package activity). Mails of yesterday
+	// go, also when nobody opens Studio today.
+	kept := activity.New(activity.CacheDir(projDir))
+	kept.Renew()
+	kept.PruneMails()
 
 	// Remove binaries leaked by earlier (crashed) dev sessions, then compile & start
 	cleanStaleDevBinaries(filepath.Join(projDir, ".lyn-cache"), "")
@@ -234,6 +243,8 @@ func servesProject(addr, dir string) bool {
 }
 
 func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rest := bodyrest.Watch(r)
+	defer rest.Discard(w, r)
 	if r.URL.Path == "/_lyn/hmr" || strings.HasSuffix(r.URL.Path, "/_lyn/hmr") { // below the app's base path
 		// HMR reveals changed file names and build timing: local developer only (loopback
 		// peer, loopback/allow-listed Host, same-origin and not cross-site).
@@ -252,11 +263,6 @@ func (ds *DevServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	proxy := ds.proxy
 	ds.mu.RUnlock()
 
-	if (len(errs) > 0 || bErr != "") && !IsLocalDevRequest(r) {
-		// Source snippets and compiler output are for the local developer only.
-		renderGenericError(w, r, http.StatusServiceUnavailable, "Application is rebuilding; see the dev server console")
-		return
-	}
 	if len(errs) > 0 {
 		RenderCompileErrors(w, r, errs, ds.projectDir)
 		return
@@ -281,7 +287,7 @@ func (ds *DevServer) watchLoop(ctx context.Context, lastCode, lastCSS string) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			codeHash, _ := FingerprintFiles(ds.projectDir, []string{".lyng", ".go"})
+			codeHash, _ := FingerprintFiles(ds.projectDir, append([]string{".go"}, source.Extensions...))
 			cssHash, _ := FingerprintFiles(ds.projectDir, []string{".css"})
 
 			if codeHash == lastCode && cssHash == lastCSS {
@@ -290,7 +296,7 @@ func (ds *DevServer) watchLoop(ctx context.Context, lastCode, lastCSS string) {
 
 			// 30ms settle debounce for multi-file editor saves
 			time.Sleep(30 * time.Millisecond)
-			codeHash, _ = FingerprintFiles(ds.projectDir, []string{".lyng", ".go"})
+			codeHash, _ = FingerprintFiles(ds.projectDir, append([]string{".go"}, source.Extensions...))
 			cssHash, _ = FingerprintFiles(ds.projectDir, []string{".css"})
 
 			if codeHash != lastCode {
@@ -449,7 +455,8 @@ func newDevProxy(target *url.URL, secret string) *httputil.ReverseProxy {
 		if err != nil {
 			peer = pr.In.RemoteAddr
 		}
-		pr.Out.Header.Set("X-Forwarded-For", strings.Join(append(pr.In.Header.Values("X-Forwarded-For"), peer), ", "))
+		hops := slices.DeleteFunc(slices.Clone(pr.In.Header.Values("X-Forwarded-For")), func(v string) bool { return strings.TrimSpace(v) == "" })
+		pr.Out.Header.Set("X-Forwarded-For", strings.Join(append(hops, peer), ", "))
 		pr.Out.Header.Set(HeaderDevClient, visitor(pr.In))
 		pr.Out.Header.Set(HeaderDevSecret, secret)
 	}}
@@ -512,7 +519,7 @@ func startAppProcess(binPath, dir, addr string, extraEnv []string, timeout time.
 	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = io.MultiWriter(os.Stderr, bindFail)
-	cmd.Env = append(append(os.Environ(), extraEnv...), "LYN_DEV_PARENT=stdin")
+	cmd.Env = append(append(os.Environ(), extraEnv...), "LYN_DEV_PARENT=stdin", "LYN_CONFIG_NOTICES=off")
 	// Never written to: it closes when this process ends, even when killed, and the app then ends too
 	// (exitWithDevParent in package lyn). cmd keeps it open until then.
 	if _, err := cmd.StdinPipe(); err != nil {

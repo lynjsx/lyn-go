@@ -17,29 +17,6 @@ import (
 // says who may come in. The attacker in these tests is a visitor of a tunnel (or a reverse proxy) that runs on the
 // developer's machine, so it connects from 127.0.0.1.
 
-// testAdmin is a console without anything configured in the environment.
-func testAdmin(t *testing.T, o AdminOptions, app *lyn.App) *Admin {
-	t.Helper()
-	for _, k := range []string{"LYN_ADMIN_EMAIL", "LYN_ADMIN_USER", "LYN_ADMIN_PASSWORD", "LYN_ADMIN_PASSWORD_HASH", EnvAdminHosts} {
-		t.Setenv(k, "")
-	}
-	o.Permissions = auth.NewPermissionManager(o.Auth)
-	a, err := NewAdmin(t.TempDir(), app, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return a
-}
-
-func jsonBody(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
-	t.Helper()
-	var m map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
-		t.Fatalf("not JSON (%d): %s", w.Code, w.Body.String())
-	}
-	return m
-}
-
 func quickLoginAdmin(t *testing.T, o AdminOptions) *Admin {
 	t.Helper()
 	mgr := auth.NewManager(auth.NewMemoryUserProvider(&auth.User{ID: "1", Name: "Ada", Email: "ada@example.com", Role: "admin"}))
@@ -48,7 +25,7 @@ func quickLoginAdmin(t *testing.T, o AdminOptions) *Admin {
 	o.AllowLoopbackDev = lyn.BoolPtr(true)
 	app := lyn.NewApp()
 	app.SetHot(true)
-	return testAdmin(t, o, app)
+	return parityAdmin(t, o, app)
 }
 
 // quickLogin asks a for a session without a password and for the login page, and fails when either gives anything
@@ -182,7 +159,7 @@ func TestAdminPasswordKeepsTheHostCheckInDevelopment(t *testing.T) {
 		edit(r)
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, r)
-		return w.Code, jsonBody(t, w)
+		return w.Code, parityJSON(t, w)
 	}
 	if code, m := login(tunnel("evil.example")); code != 403 || !strings.Contains(m["error"].(string), "evil.example") {
 		t.Errorf("password sign-in at a foreign Host = %d %v, want 403", code, m)
@@ -264,5 +241,60 @@ func TestQuickAdminSignInBehindLynServe(t *testing.T) {
 		r.Header.Set(HeaderDevSecret, "guess")
 	}); code != 403 {
 		t.Errorf("forged attribution = %d %s, want 403", code, body)
+	}
+}
+
+// Accounts whose table has no such column, a NULL in it or a large id.
+func TestAdminAccountColumnsAndLargeIDs(t *testing.T) {
+	u := userFromRow(map[string]any{"id": int64(9007199254740993), "email": "a@b.c", "role": nil})
+	if u.ID != "9007199254740993" || u.Name != "" || u.Role != "" || u.Email != "a@b.c" {
+		t.Errorf("userFromRow = %+v: a missing or NULL column must be empty", u)
+	}
+	for in, want := range map[string]string{
+		`1000000`: "1000000", `9007199254740993`: "9007199254740993", `"job_1"`: "job_1", `" 7 "`: "7", `1e6`: "1000000",
+		`-3`: "-3", `1.5`: "1.5", `null`: "", `true`: "", `[1]`: "", `{"a":1}`: "", ``: "", `"0123"`: "0123",
+	} {
+		if got := idText(json.RawMessage(in)); got != want {
+			t.Errorf("idText(%s) = %q, want %q", in, got, want)
+		}
+	}
+	a := quickLoginAdmin(t, AdminOptions{})
+	a.Auth.Provider = auth.NewMemoryUserProvider(&auth.User{ID: "1000000", Name: "Mia", Role: "admin"})
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, mkAdminReq(http.MethodPost, "/_lyn/admin/api/dev-login", `{"id":1000000}`, true))
+	if m := parityJSON(t, w); w.Code != 200 || m["user"].(map[string]any)["name"] != "Mia" {
+		t.Errorf("dev-login with the number 1000000 = %d %v", w.Code, m)
+	}
+}
+
+// The sign-in page's data is JavaScript whatever an account is called: bytes that aren't UTF-8 (a latin1 table), the
+// end of a script, the page's own placeholders.
+func TestSignInPageSurvivesEveryAccountName(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	t.Setenv(EnvDevProxySecret, "")
+	names := []string{"Ren\xe9 \xff\xfe", "</script><script>alert(1)</script>", `"; alert(1); "`, "__ADMIN_TITLE__ __BASE_JSON__", "a\x00b\nc\u2028d", "日本語 😀", ""}
+	for i, name := range names {
+		a := quickLoginAdmin(t, AdminOptions{Title: "Shop"})
+		a.Auth.Provider = auth.NewMemoryUserProvider(&auth.User{ID: "1", Name: name, Email: name + "@example.com", Role: "admin"})
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, mkAdminReq(http.MethodGet, "/_lyn/admin/login", nil, false))
+		_, rest, ok := strings.Cut(w.Body.String(), "const LOGIN = ")
+		line, _, _ := strings.Cut(rest, ";\n")
+		var data struct {
+			DevAccounts []struct{ Name, Email *string } `json:"devAccounts"`
+		}
+		if err := json.Unmarshal([]byte(line), &data); !ok || err != nil || len(data.DevAccounts) != 1 {
+			t.Fatalf("name %d: %v %q", i, err, line)
+		}
+		want := strings.ToValidUTF8(name, "\uFFFD\uFFFD")
+		if i == 0 {
+			want = "Ren\uFFFD \uFFFD\uFFFD"
+		}
+		if got := data.DevAccounts[0].Name; (got == nil) != (want == "") || (got != nil && *got != want) {
+			t.Errorf("name %d reads %q, want %q", i, *got, want)
+		}
+		if strings.ContainsAny(line, "<>&'\u2028") {
+			t.Errorf("name %d is not escaped: %s", i, line)
+		}
 	}
 }

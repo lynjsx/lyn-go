@@ -119,7 +119,7 @@ func Tally(names []string) Node {
 	if strings.Contains(cf.GoCode, "lyn.Count") || strings.Contains(cf.GoCode, "lyn.Filter") {
 		t.Errorf("a name the file declares is the file's, not lyn's:\n%s", cf.GoCode)
 	}
-	if !strings.Contains(cf.GoCode, "lyn.Text(Count)") {
+	if !strings.Contains(withoutLines(cf.GoCode), "lyn.Text(Count)") {
 		t.Errorf("Go:\n%s", cf.GoCode)
 	}
 }

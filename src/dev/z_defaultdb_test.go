@@ -46,7 +46,7 @@ func TestDefaultDBIntegration(t *testing.T) {
 
 	// RenderErrorPage includes SQL Queries card when defaultDB().QueryLog() is non-empty
 	w := httptest.NewRecorder()
-	RenderErrorPage(w, httptest.NewRequest("GET", "/err", nil), "Err", "msg", "", 0, "", "")
+	RenderErrorPage(w, localDevReq("GET", "/err"), "Err", "msg", "", 0, "", "")
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "SQL Queries") || !strings.Contains(w.Body.String(), "SELECT * FROM users") {
 		t.Fatalf("expected SQL Queries card in error page, got:\n%s", w.Body.String())
 	}
@@ -54,7 +54,7 @@ func TestDefaultDBIntegration(t *testing.T) {
 	// Clear query log and verify empty SQL card branch
 	conn.ClearQueryLog()
 	w = httptest.NewRecorder()
-	RenderErrorPage(w, httptest.NewRequest("GET", "/err", nil), "Err", "msg", "", 0, "", "")
+	RenderErrorPage(w, localDevReq("GET", "/err"), "Err", "msg", "", 0, "", "")
 	if strings.Contains(w.Body.String(), "SQL Queries") {
 		t.Fatalf("did not expect SQL Queries card after ClearQueryLog")
 	}

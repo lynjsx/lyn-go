@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lynjsx/lyn-go/internal/source"
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 )
 
@@ -45,11 +47,16 @@ type CatalogEntry struct {
 
 // Bundle is the portable `.lyn-ui.json` interchange format for sharing `.lyng` components.
 type Bundle struct {
-	Schema      string `json:"schema"`
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Description string `json:"description,omitempty"`
-	Source      string `json:"source"`
+	Schema      string   `json:"schema"`
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Description string   `json:"description"`
+	Author      string   `json:"author"`
+	License     string   `json:"license"`
+	Tags        []string `json:"tags"`
+	Components  []string `json:"components"` // what the source defines
+	Source      string   `json:"source"`
+	Requires    []string `json:"requires,omitempty"` // the project's other components it uses: they must be there first
 }
 
 // RemoteItem describes a component advertised in a GitHub registry.json.
@@ -147,20 +154,65 @@ func forceInstall(opts []InstallOptions) bool {
 	return false
 }
 
+// ComponentsDir is the components folder of the project in projectDir: lyn.json's "components", default
+// ui/components.
+func ComponentsDir(projectDir string) string {
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(projectDir, "lyn.json"))
+	app := &lyn.App{BaseDir: projectDir, Config: cfg}
+	return app.ComponentsDir()
+}
+
+// PackageOf is the Go package of the .lyng files in dir: its folder name as an identifier ("components").
+func PackageOf(dir string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(filepath.Base(filepath.Clean(dir))) {
+		if (r >= 'a' && r <= 'z') || r == '_' || (b.Len() > 0 && r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "components"
+	}
+	return b.String()
+}
+
+// ComponentFile is the file a component named name is installed as: data_table.lyng for DataTable.
+func ComponentFile(name string) string { return toSnakeName(name) + source.Lyng }
+
+// Installed reports whether dir has the file of a component named name: data_table.lyng or data_table.lgo.
+func Installed(dir, name string) bool {
+	return source.Existing(filepath.Join(dir, ComponentFile(name))) != ""
+}
+
 func validateAndWriteComponent(name, src, projectDir string, force bool) (string, error) {
+	return InstallSource(name, src, ComponentsDir(projectDir), force)
+}
+
+// InstallSource writes the .lyng source of a component named name into destDir, after giving it destDir's
+// package and checking that it compiles. An existing file is replaced only with force.
+func InstallSource(name, src, destDir string, force bool) (string, error) {
 	if !reSafeCompName.MatchString(name) {
 		return "", fmt.Errorf("ui: invalid component name %q", name)
 	}
-	fileName := toSnakeName(name) + ".lyng"
+	pkg := PackageOf(destDir)
+	if rePackageLine.MatchString(src) {
+		src = rePackageLine.ReplaceAllLiteralString(src, "package "+pkg)
+	} else {
+		src = "package " + pkg + "\n\n" + src
+	}
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(projectRoot(destDir), "lyn.json"))
+	fileName := toSnakeName(name) + cfg.FileExt()
 	// Compile-check before touching user disk
-	if _, err := compiler.CompileSingleFile(fileName, "components", src); err != nil {
+	if _, err := compiler.CompileSingleFile(fileName, pkg, src); err != nil {
 		return "", fmt.Errorf("ui: component %q failed compilation: %w", name, err)
 	}
-	destDir := filepath.Join(projectDir, "ui", "components")
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", err
 	}
 	dest := filepath.Join(destDir, fileName)
+	if there := source.Existing(dest); there != "" {
+		dest = there // whichever ending it has: never a second file with the same component
+	}
 	if force {
 		// Write a regular file even if a symbolic link took its place.
 		if fi, err := os.Lstat(dest); err == nil && fi.Mode()&os.ModeSymlink != 0 {
@@ -190,7 +242,110 @@ func validateAndWriteComponent(name, src, projectDir string, force bool) (string
 	return dest, nil
 }
 
-// Add installs a built-in UI Kit component into `<projectDir>/ui/components/`.
+// AddTo installs a built-in UI Kit component into destDir.
+func AddTo(name, destDir string, force bool) (string, error) {
+	entry, src, err := Source(name)
+	if err != nil {
+		return "", err
+	}
+	return InstallSource(entry.Name, src, destDir, force)
+}
+
+// InstallBundleJSON verifies a .lyn-ui.json bundle given as JSON text and installs it into destDir.
+func InstallBundleJSON(raw []byte, destDir string, force bool) (string, error) {
+	var b Bundle
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return "", fmt.Errorf("ui: invalid bundle JSON: %w", err)
+	}
+	if b.Schema != BundleSchema {
+		return "", fmt.Errorf("ui: unsupported bundle schema %q (expected %q)", b.Schema, BundleSchema)
+	}
+	if strings.TrimSpace(b.Source) == "" {
+		return "", fmt.Errorf("ui: bundle %q contains empty source", b.Name)
+	}
+	if err := checkRequires(b.Name, b.Requires, destDir); err != nil {
+		return "", err
+	}
+	return InstallSource(b.Name, b.Source, destDir, force)
+}
+
+// checkRequires refuses a component that uses others which destDir's project doesn't have: the app wouldn't build
+// with it.
+func checkRequires(name string, requires []string, destDir string) error {
+	if len(requires) == 0 {
+		return nil
+	}
+	missing := []string{}
+	have := map[string]bool{}
+	if res, _ := compiler.CompileProject(projectRoot(destDir), false); res != nil {
+		for _, u := range res.Units {
+			for _, c := range u.Components {
+				have[c.Name] = true
+			}
+		}
+	}
+	for _, r := range requires {
+		if !have[r] {
+			missing = append(missing, r)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("ui: %s needs %s, which this project doesn't have: install that first", name, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// ExportBundle packages a .lyng component as a bundle after checking that it compiles. Empty fields of meta
+// get the file's name, version 1.0.0, the license MIT and the tag lyn-ui. The components of its project that it
+// uses are named in Requires.
+func ExportBundle(componentPath string, meta Bundle) (*Bundle, error) {
+	raw, err := os.ReadFile(componentPath)
+	if err != nil {
+		return nil, err
+	}
+	src := string(raw)
+	base := strings.TrimSuffix(filepath.Base(componentPath), filepath.Ext(componentPath))
+	name := meta.Name
+	if name == "" {
+		name = base
+	}
+	if !reSafeCompName.MatchString(name) {
+		return nil, fmt.Errorf("ui: invalid component name %q", name)
+	}
+	compiled, err := compiler.CompileSingleFile(filepath.Base(componentPath), "components", src)
+	if err != nil {
+		return nil, fmt.Errorf("ui: export blocked by compile error: %w", err)
+	}
+	b := meta
+	b.Schema, b.Name, b.Source, b.Components = BundleSchema, name, src, nil
+	for _, c := range compiled.Unit.Components {
+		b.Components = append(b.Components, c.Name)
+	}
+	if b.Components == nil {
+		return nil, fmt.Errorf("ui: there is no component in %s", filepath.Base(componentPath))
+	}
+	if b.Version == "" {
+		b.Version = "1.0.0"
+	}
+	if b.License == "" {
+		b.License = "MIT"
+	}
+	if b.Description == "" {
+		b.Description = "Shareable Lyn UI component (" + name + ")"
+	}
+	if b.Tags == nil {
+		b.Tags = []string{"lyn-ui"}
+	}
+	if root := projectRoot(filepath.Dir(componentPath)); isProject(root) {
+		if res, _ := compiler.CompileProject(root, false); res != nil {
+			b.Requires = res.ComponentsUsedBy(componentPath)
+		}
+	}
+	return &b, nil
+}
+
+// Add installs a built-in UI Kit component into the project's components folder (lyn.json's "components",
+// default ui/components).
 // An existing file is only replaced when InstallOptions{Force: true} is passed.
 func Add(name, projectDir string, opts ...InstallOptions) (string, error) {
 	entry, src, err := Source(name)
@@ -202,23 +357,9 @@ func Add(name, projectDir string, opts ...InstallOptions) (string, error) {
 
 // Export packages a `.lyng` component into a portable `.lyn-ui.json` bundle after verifying it compiles.
 func Export(componentPath, outPath string) error {
-	raw, err := os.ReadFile(componentPath)
+	bundle, err := ExportBundle(componentPath, Bundle{})
 	if err != nil {
 		return err
-	}
-	src := string(raw)
-	base := strings.TrimSuffix(filepath.Base(componentPath), filepath.Ext(componentPath))
-	if !reSafeCompName.MatchString(base) {
-		return fmt.Errorf("ui: invalid component file name %q", base)
-	}
-	if _, err := compiler.CompileSingleFile(filepath.Base(componentPath), "components", src); err != nil {
-		return fmt.Errorf("ui: export blocked by compile error: %w", err)
-	}
-	bundle := Bundle{
-		Schema:  BundleSchema,
-		Name:    base,
-		Version: "1.0.0",
-		Source:  src,
 	}
 	data, _ := json.MarshalIndent(bundle, "", "  ") // a struct of plain strings always marshals
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
@@ -227,24 +368,15 @@ func Export(componentPath, outPath string) error {
 	return os.WriteFile(outPath, data, 0o644)
 }
 
-// Install verifies and installs a `.lyn-ui.json` bundle into `<projectDir>/ui/components/`.
+// Install verifies and installs a `.lyn-ui.json` bundle into the project's components folder (lyn.json's
+// "components", default ui/components).
 // An existing file is only replaced when InstallOptions{Force: true} is passed.
 func Install(bundlePath, projectDir string, opts ...InstallOptions) (string, error) {
 	raw, err := os.ReadFile(bundlePath)
 	if err != nil {
 		return "", err
 	}
-	var b Bundle
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return "", fmt.Errorf("ui: invalid bundle JSON: %w", err)
-	}
-	if b.Schema != BundleSchema {
-		return "", fmt.Errorf("ui: unsupported bundle schema %q (expected %q)", b.Schema, BundleSchema)
-	}
-	if strings.TrimSpace(b.Source) == "" {
-		return "", fmt.Errorf("ui: bundle %q contains empty source", b.Name)
-	}
-	return validateAndWriteComponent(b.Name, b.Source, projectDir, forceInstall(opts))
+	return InstallBundleJSON(raw, ComponentsDir(projectDir), forceInstall(opts))
 }
 
 // ListRemote fetches `registry.json` from a GitHub HTTPS component repository (default `lynjsx/go-components`).

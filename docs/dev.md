@@ -43,7 +43,7 @@ Open `http://127.0.0.1:8080/hello/Ada`. The first line is your app itself, on a 
 
 The browser tab now shows `Hi, Ada!` without a reload. Change it back.
 
-**Step 3. Open Studio (and jump to Admin).** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Components (the component graph), Auth & Middleware, Database, Live Hub, Jobs & Queue, Profiler and Diagnostics, plus an `Admin ↗` button in the topbar that opens the built-in Application Admin Console at `/_lyn/admin` (see [admin.md](admin.md)). Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
+**Step 3. Open Studio (and jump to Admin).** Go to `http://127.0.0.1:8080/_lyn/studio`. The tabs are Overview, Routes & RPC (with an RPC Playground), Components (the component graph), Auth & Middleware, Database (tables, SQL Runner, migrations, queue), Activity (live hub, schedules, sent mail, workflows, traces), UI & Generator, Profiler and Diagnostics, plus an `Admin ↗` button in the topbar that opens the built-in Application Admin Console at `/_lyn/admin` (see [admin.md](admin.md)). Open **Profiler**: your `GET /hello/Ada` request is there with its status and time.
 
 **Step 4. Cause an error and read it.** In `Greeting`, replace `return "Hello, " + name + "!"` with `return 42` and save. The terminal prints:
 
@@ -128,7 +128,7 @@ How to read it:
 3. The next line says who called it: `Cart__lyn` at `cart.lyng:20`. `Cart__lyn` is the generated render function of your `Cart` component; the line number is yours.
 4. Fix the cause (here: pass `len(prices)`), save, and the page updates.
 
-The panic also shows up in Studio under **Profiler → Errors (4xx/5xx)** as `GET /cart 500` with the message. The terminal does not print panics of local requests, so look in the browser or in Studio.
+The panic also shows up in Studio under **Profiler → Errors (4xx/5xx)** as `GET /cart 500` with the message. The terminal prints it as well (`lyn: panic serving GET /cart: ...` with the stack), as it does every error of a server function or an API endpoint.
 
 ### 2. Fix a compile error shown in the browser
 
@@ -151,7 +151,7 @@ lyn check                                          # Lyn compile errors only
 lyn compile . && go vet -overlay=.lyn-cache/overlay.json ./...   # adds Go type errors
 ```
 
-`lyn check` and the editor diagnostics from `lyn lsp` report Lyn compile errors only. Go type errors appear in `go build`, `go vet`, `lyn test` and `lyn serve`.
+`lyn check` and the editor diagnostics from `lyn lsp` report Lyn compile errors only. A folder that doesn't exist is an error in `lyn check`, `compile`, `build` and `serve`. Go type errors appear in `go build`, `go vet`, `lyn test` and `lyn serve`.
 
 ### 3. Step through a server function with Delve
 
@@ -247,7 +247,7 @@ If you prefer a binary: `go test -c -gcflags='all=-N -l' -overlay=.lyn-cache/ove
 
 ### 5. Use Studio to see slow SQL
 
-Use this when a page feels slow and you suspect the database. The Studio profiler records every SQL query with its time, but only if the database is connected **before** `dev.NewStudio` runs. `main.go`:
+Use this when a page feels slow and you suspect the database. The Studio profiler shows the SQL queries of each request with their times. It knows which request a query belongs to by its context, so pass the request's: `lyn.PageContext()` in a page or component, `ctx` in a server function or endpoint. A query run with `context.Background()` isn't shown. `main.go`:
 
 ```go
 package main
@@ -263,7 +263,7 @@ import (
 )
 
 func main() {
-	// 1. Connect the database first...
+	// 1. Connect the database first, so that Studio's Database tab finds it...
 	conn, err := db.Connect("sqlite", "file:app.db")
 	if err != nil {
 		log.Fatal(err)
@@ -272,7 +272,7 @@ func main() {
 
 	app := lyn.FromConfig("lyn.json")
 	if app.Hot {
-		// 2. ...then create Studio, so its profiler can attach to the connection.
+		// 2. ...then create Studio.
 		dev.NewStudio(".", app)
 	}
 	app.MustRun()
@@ -285,7 +285,6 @@ func main() {
 package pages
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/lynjsx/lyn-go/lyn"
@@ -293,12 +292,12 @@ import (
 )
 
 func Teas() lyn.Node {
-	rows, _ := db.Default().QueryRows(context.Background(), "SELECT id, name FROM teas WHERE name LIKE ?", "%tea%")
+	rows, _ := db.Default().QueryRows(lyn.PageContext(), "SELECT id, name FROM teas WHERE name LIKE ?", "%tea%")
 	return <p>{fmt.Sprint(len(rows))} teas</p>
 }
 ```
 
-Run `lyn serve`, open `/teas`, then **Studio → Profiler → SQL Queries**. Each query shows its SQL, its time in milliseconds, and its arguments with the values hidden (`<string>`), so passwords and tokens never show up. Look for queries with a high time or queries that repeat once per row, then add an index or load less data. The profiler keeps the last 80 requests and 80 queries.
+Run `lyn serve`, open `/teas`, then **Studio → Profiler** and click the request. Each query it ran shows its SQL, its time in milliseconds, and its arguments with the values hidden (`<string>`), so passwords and tokens never show up. Look for queries with a high time or queries that repeat once per row, then add an index or load less data. The profiler keeps the last 80 requests, each with its first 200 queries.
 
 ### 6. Check what the dev server sees from the terminal
 
@@ -309,10 +308,10 @@ curl -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/profiler
 ```
 
 ```text
-{"queries":[],"requests":[{"id":"req-1","method":"GET","path":"/hello/Ada","status":200,"durationMs":0.965,"kind":"page",...}]}
+{"entries":[{"id":"req-1","method":"GET","uri":"/hello/Ada","path":"/hello/Ada","status":200,"durationMs":0.965,"kind":"page",...}]}
 ```
 
-`/_lyn/studio/api/overview` gives counts of pages, endpoints, RPCs and components; `/_lyn/studio/api/diagnostics` gives the current `lyn check` errors (`{"errors":null}` when there are none). The full list is in the [reference](#lyn-studio-endpoints-_lynstudio).
+`/_lyn/studio/api/overview` gives counts of pages, endpoints, RPCs and components; `/_lyn/studio/api/diagnostics` gives the current `lyn check` errors (`{"files":9,"checked":[...],"problems":[]}` when there are none). The full list is in the [reference](#lyn-studio-endpoints-_lynstudio).
 
 ### 7. Debug in VS Code
 
@@ -552,14 +551,14 @@ A component's `id` is its package's import path and its name. `renders` has `{co
 - Fix: add `-H 'X-Lyn-Studio: 1'` to your `curl` command. Studio's own page sends it for you.
 
 **Studio does not open from another machine.**
-- Symptom: you open `http://192.168.1.20:8080/_lyn/studio` from a phone or a colleague's laptop and it is refused; error pages show only a generic message.
-- Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL.
+- Symptom: you open `http://192.168.1.20:8080/_lyn/studio` from a phone or a colleague's laptop and it is refused; error pages say only "Something went wrong" and that the details are in the terminal.
+- Cause: Studio, the panic page and compile-error details are for loopback clients (your own machine) only. This is on purpose: they show source code, headers and SQL. The same goes for the text of a server function's or endpoint's error. Everybody gets the message of a `*lyn.RpcError`: you wrote it for them. Passwords in an error's text (`postgres://user:password@host`, `password=...`, the secrets of `.env`) are replaced by dots for you too.
 - Fix: use Studio on the machine that runs `lyn serve`, or bring the port to yours with `ssh -L 8080:127.0.0.1:8080 <machine>`. When the answer names a header (`X-Forwarded-For: ...`), the request came through a proxy or tunnel: open Studio at `localhost`, on the port `lyn serve` shows. See the [access rules](#studio-access-rules).
 
-**The SQL Queries tab stays empty.**
-- Symptom: requests show up in the profiler, queries do not.
-- Cause: `dev.NewStudio` ran before the database was connected, so the profiler had nothing to attach to.
-- Fix: connect the database (`db.Connect`) before calling `dev.NewStudio`, as in [use case 5](#5-use-studio-to-see-slow-sql).
+**A request in the profiler has no SQL queries.**
+- Symptom: the page reads the database, but its request shows `No SQL queries executed.`
+- Cause: the queries ran with another context than the request's (for example `context.Background()`), so the profiler can't tell whose they are.
+- Fix: pass `lyn.PageContext()` in a page or component and `ctx` in a server function, as in [use case 5](#5-use-studio-to-see-slow-sql).
 
 **Delve says the location is not found.**
 - Symptom: `Command failed: location "ui/pages/hello.lyng:10" not found`.
@@ -602,7 +601,7 @@ Yes. Outside development it returns a disabled Studio that answers 404 and insta
 No. It rebuilds on file changes and runs extra development tools. Use `lyn build` and run the binary it produces.
 
 **Which Lyn version am I running?**
-Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.10.2 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
+Run `lyn version` (or `lyn --version`, `lyn -v`). It prints the Lyn-Go release, where the binary was built from, and your Go version and platform, for example `lyn-go v0.11.0 (...) go1.27.4 darwin/arm64`. Include this line when you report a bug.
 
 **How do I turn hot reload off?**
 `lyn serve --no-hot` serves the app without watching files.
@@ -702,13 +701,13 @@ Every Studio request must pass, in order:
 1. **Host allow-list** (DNS-rebinding defence): `localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]` (any port), plus `studio.AllowedHosts` / `LYN_STUDIO_HOSTS` (comma-separated).
 2. **Origin**: if present it must equal the request's own host (`null` is refused). Of a header sent more than once, here and below, every value has to pass.
 3. **Loopback client**: `RemoteAddr` must be loopback. Behind `lyn serve` the dev proxy strips client-supplied `X-Lyn-Dev-Client` / `X-Lyn-Dev-Secret`, sets the real client IP and authenticates it with a per-process secret passed to the app as `LYN_DEV_PROXY_SECRET`. A header in which a proxy or tunnel names a visitor elsewhere also denies access: see [Tunnels and proxies](#tunnels-and-proxies). `studio.Guard` can replace this check only (explicit opt-out); rules 1, 2 and 4 still apply.
-4. **API calls** (`/_lyn/studio/api/*`, GETs included) need `X-Lyn-Studio: 1` and must not be `Sec-Fetch-Site: cross-site`.
+4. **API calls** (`/_lyn/studio/api/*`, GETs included) need `X-Lyn-Studio: 1`, and `Sec-Fetch-Site`, when sent, must be `same-origin` or `none`. Actions that change something answer only `POST` (`405` with `Allow: POST` otherwise). A body that isn't a JSON object is `400`, a field of the wrong type `422` with its name. The one page Studio shows in its own iframe (`ui/remote/demo`) instead needs `Sec-Fetch-Site: same-origin` (also refused when the header is missing).
 
 ##### Tunnels and proxies
 
 ngrok, cloudflared and reverse proxies on your computer connect to the dev server from `127.0.0.1` for visitors anywhere. Most say who they connect for in a header. Studio, hot reload (`/_lyn/hmr`), source maps, error details, the [Admin Console without a sign-in](admin.md#security-built-in-login--production-mode) and its quick sign-in are for you only. They answer when you connect from this computer and:
 
-- every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded` (`for=`) and names that end in one of these (`X-Original-Forwarded-For`) is this computer's. Anything that isn't exactly one address, such as `unknown`, counts as elsewhere;
+- every address in `X-Forwarded-For`, `Forwarded` (`for=`) and headers whose names end in `Forwarded-For`, `Real-IP`, `Client-IP` or `Connecting-IP` (`CF-Connecting-IP`, `Fastly-Client-IP`, `X-Azure-Real-IP`, ...) is this computer's. Anything that isn't exactly one address, such as `unknown`, counts as elsewhere, and so does a `Forwarded` header that can't be read to its end;
 - `X-Forwarded-Host`, if sent, is a local name or the same as `Host`.
 
 Everybody else gets your pages as usual, with the browser code of a production build: it has no source maps, which hold your whole `.lyng` files. Development pages are sent with `Cache-Control: no-store`, so that no cache mixes the two.
@@ -727,31 +726,48 @@ proxy_set_header Host $host;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
+To use Studio on a remote machine, bring its port to your own computer (`ssh -L 8080:127.0.0.1:8080 ...`) and open `http://localhost:8080/_lyn/studio`.
+
 Middleware that writes a header's address into `r.RemoteAddr` hides who connected. Don't use it in development when the app listens on more than `127.0.0.1` without `lyn serve` in front.
 
 Studio responses never carry `Access-Control-*` headers, even if app-wide CORS middleware set them. `lyn serve --host <non-loopback>` logs a warning; remote clients still cannot reach Studio or see compile-error details (they get a generic `503`).
 
-Impersonation is per browser session (`auth.Manager.ImpersonateSession`), never process-wide. The SQL runner accepts exactly one read-only statement (`SELECT` / `WITH` / `VALUES` / allow-listed read-only `PRAGMA`s; no `INTO`, DML/DDL or side-effect functions) and runs it in a read-only transaction that is always rolled back (`PRAGMA query_only` on SQLite). Comments and quotes are read the way the connected database reads them; spellings that databases read differently are refused: nested comments, backslashes in quotes, `$$` strings (PostgreSQL), and `#` or `--x` comments (MySQL). Connect with a database account that can only read if the data matters. Studio shows the result as a table, one column per field (`NULL` marked, JSON values shown inline, long text cut with the full text on hover); switch to **JSON** to see the raw response.
+Impersonation is per browser session (`auth.Manager.ImpersonateSession`), never process-wide.
+
+The **SQL runner** runs one read-only statement (`SELECT` / `WITH` / `VALUES` / allow-listed read-only `PRAGMA`s; no `INTO`, DML/DDL or side-effect functions) in a read-only transaction that is always rolled back (`PRAGMA query_only` on SQLite), and shows at most 200 rows (`count` says how many there were). Comments and quotes are read the way the connected database reads them; spellings that databases read differently are refused: nested comments, backslashes in quotes, `$$` strings (PostgreSQL), and `#` or `--x` comments (MySQL). Anything else is not run: the answer is `403` "Not run, because ...". A statement that reads is stopped after 10 seconds, one with **Allow write queries** after a minute. Tick **Allow write queries** to run it anyway, as it is (`{"type":"statement","affected":n}`): it changes your database, so connect with a database account that can only read if the data matters. Studio shows the result as a table, one column per field (`NULL` marked, JSON values shown inline, long text cut with the full text on hover); switch to **JSON** to see the raw response.
 
 The **Environment (.env)** view shows the variables loaded from `.env` files. The value of a sensitive key (the key rule of `config.MaskedEnv`, see [config.md](config.md#masking)) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), and a URL or DSN password in another value is hidden too. **Unmask** shows the full value and **Copy** copies any value; both fetch a hidden value then from `POST env/reveal`, which only Studio's own page can call and which only gives values loaded from `.env` files, not the process environment.
 
-JSON APIs under `/_lyn/studio/api/` (the `POST` ones answer `405 POST required` to other methods):
+Studio's page and its JSON API are the same in every Lyn port: the page is lyn-php's `src/Dev/ui/studio.html` (and `studio-graph.js`), copied unchanged into `src/dev/ui/`, and the actions answer with the same JSON. The contract is lyn-php's [docs/studio-api.md](https://github.com/lynjsx/lyn-php/blob/main/docs/studio-api.md). The actions under `/_lyn/studio/api/`:
 
-- `GET overview`: counts of pages, endpoints, RPCs and components, Go version, `hot`, `spa`, live hub stats and the `.env` values as `config.PartlyMaskedEnv` gives them (`[{"key","value","masked"}]`, never a secret's full value).
+- `GET overview`: counts of pages, endpoints, server functions and components, the `.env` values as `config.PartlyMaskedEnv` gives them (`[{"key","value","masked"}]`, never a secret's full value), plus `framework` (`"id": "lyn-go"`, version, file extension), `features` (the Studio sections lyn-go has: all of them) and `text` (the hints Studio shows, in Go).
 - `POST env/reveal` (`{"key": "..."}`): `{"key","value"}` with the full value of a variable loaded from a `.env` file; `404` for any other key, including one that is only in the process environment.
-- `GET routes`: registered pages, JSON endpoints and RPCs (powers the interactive RPC Playground).
+- `GET routes`: pages, JSON endpoints and server functions (powers the RPC Playground). `GET services`: the `service.Register` peers.
 - `GET graph`: the component graph (components with props, what they render, layouts and the contexts they read or write; see [use case 8](#8-see-which-component-uses-which-the-component-graph)).
-- `GET middlewares`: named middlewares plus pages, endpoints and RPCs with their directives (powers the Middleware Audit).
-- `GET impersonation`, `POST impersonation/start`, `POST impersonation/stop`: dev user impersonation for your own browser session.
-- `GET queues`: `stats` (`queue.QueueStats`), live job `progress` (`queue.Default.AllProgress()`), `pending`, `failed`, `schedules` and `workflows`, plus `POST queues/retry`.
-- `GET live`: realtime subscription diagnostics from `live.Default.Stats()` (`transport`, registered `channels`, `watchedTables`, active SSE `subscribers`, `published` count, `cursor`, `hubUrl`, `retentionSeconds`), plus `POST live/notify` to publish a test payload to a channel.
-- `GET db/tables`, `GET db/rows`, `POST db/query`: read-only SQL browser (see the rules above).
-- `POST db/crud` (`model`, `fields`, `ability`, `public`): writes the page of `lyn make:crud` into the project; never over a page that exists.
-- `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (needs `studio.Migrator`).
-- `GET profiler`, `POST profiler/clear`: the request and SQL waterfall (last 80 of each).
-- `GET traces`, `POST traces/clear`: OTel traces.
-- `GET runtime`: Mail/Cache/Broadcast inspector.
-- `GET diagnostics`: live `lyn check` diagnostics.
+- `GET middlewares`: global middlewares (`app.Use`), the built-in ones, and pages, endpoints and server functions with their directives (the Middleware Audit).
+- `GET impersonation`, `POST impersonation/start`, `POST impersonation/stop`: dev user impersonation for your own browser session. Stopping when nobody is impersonated signs that browser out.
+- `GET db/connections`: the names and drivers of the app's connections (`db.Connect(driver, dsn, name)`), never their addresses. The actions of the next two lines take one of these names as `connection`; without it they use the default one.
+- `GET db/tables`, `GET db/rows` (`table`, `page`, `perPage` up to 100), `POST db/query` (`{"sql", "allowWrite"}`): the database browser and SQL runner (see above).
+- `GET migrations`, `POST migrations/run`, `POST migrations/rollback`: the Migrations panel (`studio.Migrator`, else lyn.json's `migrations` folder). Looking at it makes no table. On another connection than the default only migrations made of SQL can run (`"runnable"` in the answer): a migration written in Go may use `db.Default()` itself, so it is refused there.
+- `GET queue`, `POST queue/work` (`{"maxJobs"}`), `POST queue/retry` and `POST queue/forget` (`{"id"}` or `{"all": true}`): jobs, failed jobs and live progress. A failed job has a number (`id`) made from its real id (`jobId`); both actions take either, and answer `404` when no failed job has it. Times are seconds since the epoch.
+- `GET cache`, `POST cache/forget` (`{"key"}`), `POST cache/flush`: what the default cache store holds (memory and database stores list their entries).
+- `GET profiler`, `POST profiler/clear`: the last 80 requests, each with its route, parameters (secrets hidden), response and SQL queries. The values of a query are hidden (`<string>`); with `conn.LogBindings = true` they show, except the ones for columns such as `password` or `api_token`.
+- `GET ui/catalog`, `POST ui/add`, `POST ui/install`, `POST ui/export`: the UI kit; components go to lyn.json's `components` folder. `POST ui/crud` writes the page of `lyn make:crud`, never over a file that exists.
+- `GET ui/remote`, `GET ui/remote/preview`, `GET ui/remote/demo`, `POST ui/remote/install`: the components repository on GitHub (`lynjsx/go-components` unless a `repo` is given), pinned to a commit in `lyn-ui.lock.json`. The demo builds the component and its demo as a small app with the project's `go.mod` and runs it once, so it runs that repository's code on your machine; Studio asks first for a repository other than the default one.
+  - **What the code may use**: Go packages that only compute (`strings`, `fmt`, `time`, `encoding/json` and the like) and the part of `lyn` that components use. A demo that imports anything else (`os`, `net`, `net/http`, `os/exec`, `syscall`, `unsafe`, `reflect`, a module) or has a `//go:` line is built but never run, and the answer names it. So it can't read or write files, open connections, start programs or load native code.
+  - **How it runs**: other processes translate, build and run it, one demo at a time, in a temporary folder that is its working and home folder and is removed afterwards. It gets none of your app's environment variables or `.env` values, 10 seconds, 512 MB of memory and 4 MB for its page, which it hands over through a pipe. Whatever it started ends with it.
+  - **What the system adds**: on macOS its own sandbox (`sandbox-exec`: no network, no programs, no writing, no reading outside its folder and the system's own); on Linux (amd64 and arm64) a filter in the kernel (seccomp) that refuses to open any file, connection or program from before the demo's first line on. **Anywhere else, Windows included, a demo isn't run**, and the frame says so; its code, and installing it, work everywhere. It is a layer, not a container. Only open demos of repositories you trust.
+  - **In the browser** the page is an origin of its own (`Content-Security-Policy: sandbox allow-scripts`), so it can't read or call your app.
+- `GET diagnostics`: live `lyn check` diagnostics (`files`, `checked`: each file with its number of errors, `problems`).
+- The **Activity** tab. `scope` in an answer says whose activity it is: `process` is only this server's, `shared` every process's of the app. Reading any of it changes nothing and makes no table.
+  - `GET live`, `POST live/send` (`{"channel", "payload"}`, `payload` a JSON text of at most 64 KiB): the channels of `src/live` (and those of `src/broadcast` with listeners) and the last 50 events. **Send** publishes to everyone who follows the channel; `"registered": false` means that no `live.Channel` matches it, so no page can.
+  - `GET schedules`, `POST schedules/run` (`{"id"}`): the tasks of `schedule.Default` with their next and last run. **Run now** starts the app's own binary once more for that one task, as `lyn schedule:run` does; its `main` has to reach `app.MustRun()` or `lyn.RunConsole()`. Studio waits 30 seconds for the end (`"status": "running"` after that, and the task goes on). `skipped` when the task still runs from an earlier click, or `WithoutOverlapping()` holds it.
+  - `GET mail`, `GET mail/message` (`id`), `POST mail/clear`: what the app sent or tried to send, through any driver: the last 50 messages of the last 24 hours, 8 MB in all. They are files in the `studio/` folder of lyn.json's `cache` folder (`.lyn-cache/studio/`), readable by your user only, so mail of a queue worker shows too. Nothing is kept in production. The page shows a message's HTML in a frame without scripts or network.
+  - `GET workflows`, `GET workflows/run` (`id`): the last 50 runs of `workflow.Default` and the steps of one. The journal keeps a step's name and result but no times or tries, so those are empty.
+  - `GET traces`, `GET traces/trace` (`id`), `POST traces/clear`: the last 50 traces among the 1,000 spans that `src/trace` keeps in memory, and the spans of one. Studio's own requests aren't among them.
+- lyn-go also keeps two older actions that the shared page doesn't use: `GET runtime` (mail, cache keys, broadcast channels) and `GET queues` / `POST queues/retry` (queue counts with schedules and workflow runs).
+
+A password or token in an error message is masked everywhere here, also in the text of a `500`: addresses like `postgres://app:••••••••@db/shop`, `password=...`, `Bearer ...`, and the values of `.env`'s secrets.
 
 ### Split microservice dev server
 

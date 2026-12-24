@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/format"
 	"go/token"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,7 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/lynjsx/lyn-go/internal/source"
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/db"
 )
@@ -29,6 +33,8 @@ type CrudField struct {
 	Type     string // one of crudTypes
 	Required bool
 	Options  []string // enum
+	// The table isn't content with nothing here, and gives a new row a value of its own (NOT NULL DEFAULT ...).
+	hasDefault bool
 }
 
 var (
@@ -36,6 +42,7 @@ var (
 	crudAliases = map[string]string{"int": "integer", "bool": "boolean", "number": "float", "decimal": "float"}
 
 	reCrudModel  = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	reCrudTable  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)*$`)
 	reCrudName   = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 	reCrudEnum   = regexp.MustCompile(`^enum\((.*)\)$`)
 	reCrudOption = regexp.MustCompile(`^[\p{L}\p{N} _.-]+$`)
@@ -44,7 +51,9 @@ var (
 
 	crudAutomatic = []string{"id", "created_at", "updated_at", "deleted_at"}
 	// Left out of a page made from a table: secrets, and what decides who may do what. --fields can name them.
-	crudSensitive = regexp.MustCompile(`password|passwd|secret|token|api_?key|salt|otp|^roles?$|^is_(admin|staff|superuser)$|^admin$|permissions?$`)
+	crudSensitive = regexp.MustCompile(`password|passwd|pwd|pass_?phrase|pass_?code|^pass$|secret|token|(api|access|private)_?key|_key$|(^|_)hash$|salt|otp|signature|credential|` +
+		`(^|_)auth(_|$)|authorization|cookie|[cx]srf|session|cvv|cvc|^ssn$|^pin$|credit_?card|card_?number|two_?factor|recovery_?code|` +
+		`^(user_)?roles?$|^is_(admin|staff|superuser)$|^admin$|permissions?$`)
 )
 
 // ParseCrudFields reads "title:string,price:float:nullable,status:enum(open|closed)".
@@ -111,9 +120,12 @@ func ParseCrudFields(spec string) ([]CrudField, error) {
 
 // CrudOptions says what make:crud writes.
 type CrudOptions struct {
-	// Fields of a new table, for which a migration is written too.
+	// Table is the table's name when it isn't the plural of the model's.
+	Table string
+	// Fields of a new table, for which a migration is written too. With Columns: the columns of the existing
+	// table to show, instead of all of them.
 	Fields []CrudField
-	// Columns of an existing table, read from the database. Used when Fields is empty.
+	// Columns of an existing table, read from the database.
 	Columns []db.ColumnInfo
 	// Ability the page and its functions ask for (//lyn:auth <ability>); empty: any signed-in user.
 	Ability string
@@ -127,6 +139,7 @@ type CrudResult struct {
 	Page      string   // the .lyng file
 	Migration string   // the migration, when Fields were given
 	Route     string   // "/blog-posts"
+	Component string   // "my-app/ui/pages/blogposts.Index"
 	Table     string   // "blog_posts"
 	LeftOut   []string // columns that look like secrets or rights
 }
@@ -156,12 +169,19 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		return nil, errors.New("an ability and public exclude each other")
 	}
 	c := &crudPage{model: model, table: TableName(model), opt: opt, fields: opt.Fields}
+	if opt.Table != "" {
+		if !reCrudTable.MatchString(opt.Table) {
+			return nil, fmt.Errorf("table name %q must be letters, digits and _, e.g. blog_posts", opt.Table)
+		}
+		c.table = opt.Table
+	}
 	c.noun = strings.ReplaceAll(snakeCase(model), "_", " ")
 	c.title = strings.ReplaceAll(c.table, "_", " ")
 	c.title = strings.ToUpper(c.title[:1]) + c.title[1:]
 	c.created, c.updated = true, true
-	res := &CrudResult{Table: c.table, Route: "/" + strings.ReplaceAll(c.table, "_", "-")}
-	if len(c.fields) == 0 {
+	res := &CrudResult{Table: c.table, Route: "/" + strings.ToLower(strings.ReplaceAll(c.table, "_", "-"))}
+	newTable := len(opt.Fields) > 0 && len(opt.Columns) == 0
+	if !newTable {
 		if err := c.fromColumns(res); err != nil {
 			return nil, err
 		}
@@ -171,13 +191,21 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 	if err != nil {
 		return nil, err
 	}
-	pkg := strings.ReplaceAll(c.table, "_", "")
+	cfg, _ := lyn.ReadProjectConfig(filepath.Join(absDir, "lyn.json"))
+	pagesDir, migrationsDir, err := folders(absDir, cfg)
+	if err != nil {
+		return nil, err
+	}
+	pkg := strings.ToLower(strings.ReplaceAll(c.table, "_", ""))
 	if token.IsKeyword(pkg) {
 		pkg += "page"
 	}
-	res.Page, err = ConfinedPath(absDir, "ui", "pages", pkg, "index.lyng")
+	res.Page, err = ConfinedPath(absDir, filepath.FromSlash(pagesDir), pkg, "index"+cfg.FileExt())
 	if err != nil {
 		return nil, err
+	}
+	if there := source.Existing(res.Page); there != "" {
+		res.Page = there // whichever ending it has: never a second page beside it
 	}
 	if _, err := os.Stat(res.Page); err == nil && !opt.Force {
 		return nil, fmt.Errorf("%s: %w", res.Page, ErrFileExists)
@@ -195,10 +223,12 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		login = login || p.Pattern == "/login"
 	}
 
+	res.Component = path.Join(project.ModulePath, pagesDir, pkg) + ".Index"
+
 	migrations := ""
 	var migration string
-	if len(opt.Fields) > 0 {
-		dir, err := ConfinedPath(absDir, filepath.FromSlash(db.MigrationsDir))
+	if newTable {
+		dir, err := ConfinedPath(absDir, filepath.FromSlash(migrationsDir))
 		if err != nil {
 			return nil, err
 		}
@@ -208,7 +238,7 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		name := time.Now().UTC().Format("20060102_150405") + "_create_" + c.table
 		res.Migration = filepath.Join(dir, name+".go")
 		migration = c.migration(name)
-		migrations = project.ModulePath + "/" + db.MigrationsDir
+		migrations = path.Join(project.ModulePath, migrationsDir)
 	}
 	page := c.page(pkg, res.Route, login, migrations)
 
@@ -232,15 +262,61 @@ func Crud(projectDir, model string, opt CrudOptions) (_ *CrudResult, err error) 
 		}
 		return WriteNewFile(file, []byte(content), force)
 	}
-	if err := write(res.Page, page, opt.Force); err != nil {
-		return nil, err
-	}
+	// The migration first: the page imports its package, so without it the app wouldn't build.
 	if res.Migration != "" {
 		if err := write(res.Migration, migration, false); err != nil {
 			return nil, err
 		}
 	}
+	if err := write(res.Page, page, opt.Force); err != nil {
+		if res.Migration != "" {
+			_ = os.Remove(res.Migration)
+		}
+		return nil, err
+	}
 	return res, nil
+}
+
+// folders returns the pages and the migrations folder of the project, relative to it and with slashes: lyn.json's,
+// else the standard ones. (db.MigrationsDir is an absolute path in an app that called db.UseProject.)
+func folders(absDir string, cfg lyn.ProjectConfig) (pages, migrations string, err error) {
+	pages, migrations = cfg.Pages, cfg.Migrations
+	if pages == "" {
+		pages = "ui/pages"
+		if _, hasUI := cfg.Sources["ui"]; !hasUI && len(cfg.Sources) > 0 {
+			sources := slices.Sorted(maps.Keys(cfg.Sources))
+			pages = path.Join(filepath.ToSlash(sources[0]), "pages")
+		}
+	}
+	if migrations == "" {
+		migrations = db.MigrationsDir
+	}
+	if pages, err = inProject(absDir, pages); err != nil {
+		return "", "", err
+	}
+	migrations, err = inProject(absDir, migrations)
+	return pages, migrations, err
+}
+
+// inProject is dir relative to the project, or an error when it is outside: Go can't import a package there.
+func inProject(absDir, dir string) (string, error) {
+	dir = filepath.FromSlash(dir)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(absDir, dir)
+	}
+	rel, err := filepath.Rel(absDir, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// one of the two may be written through a symlink (/tmp and /private/tmp on macOS)
+		realRoot, e1 := filepath.EvalSymlinks(absDir)
+		realDir, e2 := filepath.EvalSymlinks(dir)
+		if e1 == nil && e2 == nil {
+			rel, err = filepath.Rel(realRoot, realDir)
+		}
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("the folder %s is outside the project", dir)
+		}
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func sameFile(file, dir, want string) bool {
@@ -267,6 +343,28 @@ func TableName(model string) string {
 	return s + "s"
 }
 
+// ModelName is the model a table holds: "BlogPost" for "blog_posts", "Category" for "categories".
+func ModelName(table string) string {
+	s := table
+	lower := strings.ToLower(s)
+	switch {
+	case strings.HasSuffix(lower, "ies") && len(s) > 4:
+		s = s[:len(s)-3] + "y"
+	case strings.HasSuffix(lower, "uses") && len(s) > 4 && !strings.HasSuffix(lower, "ouses") && !strings.HasSuffix(lower, "auses"):
+		s = s[:len(s)-2] // statuses, not houses
+	case strings.HasSuffix(lower, "sses"), strings.HasSuffix(lower, "xes"), strings.HasSuffix(lower, "ches"), strings.HasSuffix(lower, "shes"):
+		s = s[:len(s)-2]
+	case strings.HasSuffix(lower, "s") && len(s) > 1 && !strings.HasSuffix(lower, "ss") && !strings.HasSuffix(lower, "us") && !strings.HasSuffix(lower, "is"):
+		s = s[:len(s)-1]
+	}
+	var b strings.Builder
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '-' || r == ' ' }) {
+		_, n := utf8.DecodeRuneInString(part)
+		b.WriteString(strings.ToUpper(part[:n]) + part[n:])
+	}
+	return b.String()
+}
+
 func (f CrudField) goName() string {
 	var b strings.Builder
 	for _, part := range strings.Split(f.Name, "_") {
@@ -288,17 +386,27 @@ type crudPage struct {
 	model, table, noun, title string
 	fields                    []CrudField
 	opt                       CrudOptions
-	created, updated, deleted bool // the table has these columns
+	created, updated, deleted bool     // the table has these columns
+	needed                    []string // columns left out that a new row needs a value for
+	textID, makesID           bool     // the ids are text, such as UUIDs; the page gives a new row one
 }
 
 func (c *crudPage) fromColumns(res *CrudResult) error {
-	c.created, c.updated = false, false
-	hasID := false
+	c.created, c.updated, c.fields = false, false, nil
+	hasID, idLen := false, 0
+	names := map[string]bool{}
 	for _, col := range c.opt.Columns {
+		names[col.Name] = true
 		name := strings.ToLower(col.Name)
 		switch name {
 		case "id":
-			hasID = strings.Contains(strings.ToLower(col.Type), "int")
+			kind := crudType("", col.Type)
+			c.textID = kind == "string"
+			c.makesID = c.textID && col.Default == nil
+			hasID = kind == "integer" || c.textID && crudTextID.MatchString(col.Type)
+			if m := crudLength.FindStringSubmatch(col.Type); m != nil {
+				idLen, _ = strconv.Atoi(m[1])
+			}
 			continue
 		case "created_at":
 			c.created = true
@@ -312,17 +420,39 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 		}
 		if !reCrudName.MatchString(name) || name != col.Name || crudSensitive.MatchString(name) {
 			res.LeftOut = append(res.LeftOut, col.Name)
+			if col.Required {
+				c.needed = append(c.needed, reCrudOdd.ReplaceAllString(col.Name, "_"))
+			}
 			continue
 		}
 		f := CrudField{Name: name, Type: crudType(name, col.Type)}
 		f.Required = col.Required && f.Type != "boolean"
 		c.fields = append(c.fields, f)
 	}
+	defaults := map[string]bool{}
+	for _, col := range c.opt.Columns {
+		defaults[col.Name] = !col.Nullable && col.Default != nil
+	}
+	if len(c.opt.Fields) > 0 {
+		c.fields, c.needed, res.LeftOut = c.opt.Fields, nil, nil
+		for _, f := range c.fields {
+			if !names[f.Name] {
+				return fmt.Errorf("table %s has no column %s", c.table, f.Name)
+			}
+		}
+		c.fields = slices.Clone(c.fields)
+	}
+	for i := range c.fields {
+		f := &c.fields[i]
+		f.hasDefault = defaults[f.Name] && !f.Required && f.Type != "boolean"
+	}
 	switch {
 	case len(c.opt.Columns) == 0:
 		return fmt.Errorf("there is no table %s: run `lyn migrate`, or pass --fields=title:string,done:boolean to write its migration too", c.table)
 	case !hasID:
-		return fmt.Errorf("table %s has no whole-number id column, which the page needs", c.table)
+		return fmt.Errorf("table %s has no id column of whole numbers or text, which the page needs", c.table)
+	case c.makesID && idLen > 0 && idLen < 36:
+		return fmt.Errorf("the page gives a new row a UUID, and the id column of table %s holds only %d characters: make it longer, or give it a default", c.table, idLen)
 	case len(c.fields) == 0:
 		return fmt.Errorf("table %s has no columns to show", c.table)
 	}
@@ -335,6 +465,12 @@ func (c *crudPage) fromColumns(res *CrudResult) error {
 	}
 	return nil
 }
+
+var (
+	crudTextID = regexp.MustCompile(`(?i)char|text|clob|uuid`)
+	crudLength = regexp.MustCompile(`\((\d+)\)`)
+	reCrudOdd  = regexp.MustCompile(`[^\w ]+`)
+)
 
 func crudType(name, sqlType string) string {
 	t := strings.ToLower(sqlType)
@@ -436,13 +572,18 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 		return !f.Required && f.Type != "boolean" && f.Type != "integer" && f.Type != "float" && f.Type != "datetime"
 	})
 
+	id := struct{ typ, zero, read, isSet, none, key string }{"RowID", "0", `RowID(lyn.Int(r["id"]))`, "!= 0", "ID 0", "int64(%s)"}
+	if c.textID {
+		id = struct{ typ, zero, read, isSet, none, key string }{"string", `""`, `lyn.Str(r["id"])`, `!= ""`, "no ID", "%s"}
+	}
+
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 	w("const perPage = 15\n\nvar columns = []string{\"id\"")
 	for _, f := range c.fields {
 		w(", %q", f.Name)
 	}
-	w("}\n\n// Row is a row of the table as the page shows it and as the form sends it back.\ntype Row struct {\n\tID int64 `json:\"id\"`\n")
+	w("}\n\n// Row is a row of the table as the page shows it and as the form sends it back.\ntype Row struct {\n\tID %s `json:\"id\"`\n", id.typ)
 	for _, f := range c.fields {
 		typ, rules := "string", crudRules(f)
 		if f.Type == "boolean" {
@@ -453,7 +594,11 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 		}
 		w("\t%s %s `json:%q%s`\n", f.goName(), typ, f.Name, rules)
 	}
-	w("}\n\n// Page is one page of rows.\ntype Page struct {\n\tRows []Row `json:\"rows\"`\n\tTotal int `json:\"total\"`\n\tPage int `json:\"page\"`\n\tPages int `json:\"pages\"`\n}\n\n")
+	w("}\n\n")
+	if !c.textID {
+		w("%s", crudRowID)
+	}
+	w("// Page is one page of rows.\ntype Page struct {\n\tRows []Row `json:\"rows\"`\n\tTotal int `json:\"total\"`\n\tPage int `json:\"page\"`\n\tPages int `json:\"pages\"`\n}\n\n")
 
 	// List
 	live := ""
@@ -503,8 +648,8 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	rows := make([]Row, 0, len(found))
 	for _, r := range found {
 		rows = append(rows, Row{
-			ID: int64(lyn.Int(r["id"])),
-`, c.table)
+			ID: %[2]s,
+`, c.table, id.read)
 	for _, f := range c.fields {
 		get := fmt.Sprintf("lyn.Str(r[%q])", f.Name)
 		switch f.Type {
@@ -521,7 +666,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 
 	// Save
 	limit := "//lyn:ratelimit 60 60\n"
-	w("// Save checks the form, then inserts a row (ID 0) or updates one. It returns a message for each wrong field.\n// Only the columns named here are written.\n//\n%s%s", guard, limit)
+	w("// Save checks the form, then inserts a row (%s) or updates one. It returns a message for each wrong field.\n// Only the columns named here are written.\n//\n%s%s", id.none, guard, limit)
 	w(`func Save(ctx context.Context, row Row) (map[string]string, error) {
 	var invalid *validate.ValidationError
 	if err := validate.Struct(row); errors.As(err, &invalid) {
@@ -536,6 +681,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	conn := db.Default()
 	values := map[string]any{
 `)
+	var defaults []string
 	for _, f := range c.fields {
 		v := "row." + f.goName()
 		switch {
@@ -546,30 +692,64 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 			v = "number(" + v + ")"
 		case f.Type == "datetime":
 			v = "moment(conn, " + v + ")"
-		case f.Required:
-			v = "strings.TrimSpace(" + v + ")"
+		case f.Required || f.hasDefault && f.Type != "date":
 		default:
 			v = "text(" + v + ")"
 		}
 		w("\t\t%q: %s,\n", f.Name, v)
+		if f.hasDefault {
+			defaults = append(defaults, strconv.Quote(f.Name))
+		}
 	}
 	if c.updated {
 		w("\t\t\"updated_at\": conn.TimeValue(time.Now()),\n")
 	}
-	w("\t}\n\tvar err error\n\tif row.ID > 0 {\n\t\t_, err = conn.Table(%q).WhereEq(\"id\", row.ID)%s.Update(ctx, values)\n\t} else {\n", c.table, live)
+	w("\t}\n")
+	if len(defaults) > 0 {
+		w(`	// A new row without a value here gets the table's own one
+	for _, column := range []string{%s} {
+		if row.ID == %s && (values[column] == nil || values[column] == "") {
+			delete(values, column)
+		} else if values[column] == nil {
+			return map[string]string{column: "This field can't be empty."}, nil
+		}
+	}
+`, strings.Join(defaults, ", "), id.zero)
+	}
+	w("\tvar res sql.Result\n\tvar err error\n\tif row.ID %s {\n\t\tres, err = conn.Table(%q).WhereEq(\"id\", %s)%s.Update(ctx, values)\n\t} else {\n", id.isSet, c.table, fmt.Sprintf(id.key, "row.ID"), live)
+	if c.makesID {
+		w("\t\tvalues[\"id\"] = newID()\n")
+	}
 	if c.created {
 		w("\t\tvalues[\"created_at\"] = conn.TimeValue(time.Now())\n")
 	}
-	w("\t\t_, err = conn.Table(%q).Insert(ctx, values)\n\t}\n\treturn map[string]string{}, err\n}\n\n", c.table)
+	if len(c.needed) > 0 {
+		w("\t\t// The table refuses a new row without a value for %s, which the page leaves out as a secret or a right:\n\t\t// set it here, or give the column a default.\n", strings.Join(c.needed, ", "))
+	}
+	w("\t\tres, err = conn.Table(%q).Insert(ctx, values)\n\t}\n\tif err == nil {\n\t\terr = written(ctx, res, row.ID)\n\t}\n\treturn map[string]string{}, err\n}\n\n", c.table)
 
 	// Delete
-	w("// Delete deletes one row.\n//\n%s%sfunc Delete(ctx context.Context, id int64) (bool, error) {\n", guard, limit)
+	w("// Delete deletes one row.\n//\n%s%sfunc Delete(ctx context.Context, id %s) (bool, error) {\n", guard, limit, id.typ)
 	if c.deleted {
-		w("\tconn := db.Default()\n\t_, err := conn.Table(%q).WhereEq(\"id\", id).Update(ctx, map[string]any{\"deleted_at\": conn.TimeValue(time.Now())})\n", c.table)
+		w("\tconn := db.Default()\n\tres, err := conn.Table(%q).WhereEq(\"id\", %s).WhereNull(\"deleted_at\").Update(ctx, map[string]any{\"deleted_at\": conn.TimeValue(time.Now())})\n", c.table, fmt.Sprintf(id.key, "id"))
 	} else {
-		w("\t_, err := db.Default().Table(%q).WhereEq(\"id\", id).Delete(ctx)\n", c.table)
+		w("\tres, err := db.Default().Table(%q).WhereEq(\"id\", %s).Delete(ctx)\n", c.table, fmt.Sprintf(id.key, "id"))
 	}
-	w("\treturn err == nil, err\n}\n\n")
+	w("\tif err == nil {\n\t\terr = written(ctx, res, %s)\n\t}\n\treturn err == nil, err\n}\n\n", id.zero)
+	w(`// written is an error when a statement wrote no row: somebody deleted it meanwhile, or a rule of the database left it out.
+func written(ctx context.Context, res sql.Result, id %s) error {
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return nil
+	}
+	if conn := db.Default(); conn.Dialect == db.DialectMySQL && id %s { // it doesn't count a row that had these values already
+		if row, err := conn.Table(%q).Select("id").WhereEq("id", %s).First(ctx); err != nil || row != nil {
+			return err
+		}
+	}
+	return lyn.NewRpcError("Nothing was changed: the row is gone, or the database refused it.", http.StatusConflict)
+}
+
+`, id.typ, id.isSet, c.table, fmt.Sprintf(id.key, "id"))
 	w("%s", c.helpers(nullable))
 
 	// The part before the page itself is plain Go: give it its imports (only those it uses) and gofmt it.
@@ -577,7 +757,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	b.Reset()
 	w("// %s: list, create, edit and delete the rows of the %s table.\n", c.title, c.table)
 	w("// Written by `lyn make:crud %s`. It is your file now: change it as you like.\npackage %s\n\nimport (\n", c.model, pkg)
-	for _, i := range []string{"context", "errors", "log", "net/http", "slices", "strconv", "strings", "time"} {
+	for _, i := range []string{"context", "crypto/rand", "database/sql", "errors", "fmt", "log", "net/http", "slices", "strconv", "strings", "time"} {
 		if strings.Contains(code, path.Base(i)+".") {
 			w("\t%q\n", i)
 		}
@@ -596,7 +776,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 
 	// The page itself
 	w("//lyn:route %s\n%sfunc Index() lyn.Node {\n", route, pageGuard)
-	w("%s", strings.NewReplacer("__TITLE__", c.title, "__NOUN__", c.noun).Replace(crudBody))
+	w("%s", strings.NewReplacer("__TITLE__", c.title, "__NOUN__", c.noun, "__NO_ID__", map[bool]string{false: "RowID(0)", true: `""`}[c.textID]).Replace(crudBody))
 	w("\treturn (\n\t\t<section class=\"crud\">\n\t\t\t<style>{styles}</style>\n\t\t\t<header>\n\t\t\t\t<h1>%s</h1>\n", c.title)
 	if len(text) > 0 {
 		w("\t\t\t\t<input type=\"search\" placeholder=\"Search\" aria-label=\"Search\" value={search} onInput={(e) => { search = e.target.value; load(1) }} />\n")
@@ -618,8 +798,8 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 						load(found.Page)
 					}
 				}}>
-					<strong>{draft.ID > 0 ? "Edit %s #" + lyn.Str(draft.ID) : "New %s"}</strong>
-`, c.noun, c.noun)
+					<strong>{draft.ID %s ? "Edit %s #" + lyn.Str(draft.ID) : "New %s"}</strong>
+`, id.isSet, c.noun, c.noun)
 	for _, f := range c.fields {
 		star := ""
 		if f.Required {
@@ -659,13 +839,12 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 											confirming = r.ID
 											return
 										}
-										confirming = 0
+										confirming = %s
 										_, err := Delete(r.ID)
+										load(found.Page) // also after an error: the row may be gone
 										if err != nil {
 											problem = err.Error()
-											return
 										}
-										load(found.Page)
 									}}>{confirming == r.ID ? "Really delete?" : "Delete"}</button>
 								</td>
 							</tr>
@@ -683,7 +862,7 @@ func (c *crudPage) page(pkg, route string, login bool, migrations string) string
 	)
 }
 
-const styles = `+"`%s`\n", copied, crudStyles)
+const styles = `+"`%s`\n", copied, id.zero, crudStyles)
 	return b.String()
 }
 
@@ -710,10 +889,21 @@ func yes(v any) bool {
 
 `)
 	}
+	if c.makesID {
+		b.WriteString(`// newID is a random UUID.
+func newID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+`)
+	}
 	if nullable {
 		b.WriteString(`// text is NULL for an empty field.
 func text(s string) any {
-	if s = strings.TrimSpace(s); s == "" {
+	if s == "" {
 		return nil
 	}
 	return s
@@ -733,12 +923,17 @@ func whole(s string) any {
 `)
 	}
 	if c.has("float") {
-		b.WriteString(`// number is NULL for an empty field.
+		b.WriteString(`// number is NULL for an empty field. It stays text, so that a price keeps all of its digits.
 func number(s string) any {
-	if n, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+	s = strings.TrimSpace(s)
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return nil
+	}
+	if strings.ContainsAny(s, "xX") { // 0x1p3, as Go writes numbers and databases don't
 		return n
 	}
-	return nil
+	return s
 }
 
 `)
@@ -837,6 +1032,28 @@ func crudInput(f CrudField) string {
 	return fmt.Sprintf(`<input type="%s" name=%q %s %s />`, typ, f.Name, value, set("Input", "value"))
 }
 
+// crudRowID is the type of an id that is a whole number.
+const crudRowID = `// RowID is a row's id. Beyond 2^53, where a number in a browser is rounded to another row's, it goes there and comes back as text.
+type RowID int64
+
+func (id RowID) MarshalJSON() ([]byte, error) {
+	text := strconv.FormatInt(int64(id), 10)
+	if id > 1<<53-1 || id < -(1<<53-1) {
+		text = strconv.Quote(text)
+	}
+	return []byte(text), nil
+}
+
+func (id *RowID) UnmarshalJSON(b []byte) error {
+	n, err := strconv.ParseInt(strings.Trim(string(b), "\""), 10, 64)
+	if err == nil {
+		*id = RowID(n)
+	}
+	return err
+}
+
+`
+
 const crudBody = `	lyn.PageTitle("__TITLE__")
 	first, err := List(lyn.PageContext(), "", "id", "desc", 1)
 	notice := ""
@@ -851,7 +1068,7 @@ const crudBody = `	lyn.PageTitle("__TITLE__")
 	open := lyn.State(false)             // is the form open?
 	draft := lyn.State(Row{})            // what is in it
 	wrong := lyn.State(map[string]string{}) // a message for each wrong field
-	confirming := lyn.State(int64(0))    // the row whose Delete was clicked once
+	confirming := lyn.State(__NO_ID__)    // the row whose Delete was clicked once
 
 	load := func(page int) {
 		asked := search

@@ -188,7 +188,7 @@ later the terminal prints:
 receipt for order 1 sent to ada@example.com
 ```
 
-Open http://127.0.0.1:3000/_lyn/studio and choose **Jobs & Queue** to see pending, delayed and failed
+Open http://127.0.0.1:3000/_lyn/studio and choose **Database → Queue & Jobs** to see pending, delayed and failed
 jobs, progress, and a retry button for failed jobs.
 
 > **The worker runs your app.** `lyn queue:work` builds your app and runs its binary as a worker, so it has your
@@ -864,6 +864,16 @@ Cause: the process was killed while a handler was running.
 Fix: cancel the worker's context on SIGTERM and wait for `Worker.Start` to return (quick start), check
 `ctx.Err()` in long loops, and keep handlers idempotent so a rerun is harmless.
 
+**The page only gets "The job failed".**
+Cause: the JSON of a `queue.ProgressInfo` never holds the text of an ordinary error, in development either: it can name
+hosts, files or SQL. The terminal, Lyn Studio, `info.Error` in Go and the failed jobs have the full text.
+Fix: for something the visitor should read, return `lyn.NewRpcError("The file has no rows", 422)` from the handler.
+
+**A job fails with "it has no data".**
+Cause: the stored job has no payload or `null`, for example because a row was changed by hand. Such a job isn't run, as
+its handler would get empty values.
+Fix: dispatch it again.
+
 ## FAQ
 
 **How many times does a job run?** Up to `MaxTries` times, 3 by default. `WithMaxTries(1)` means "never
@@ -928,8 +938,10 @@ type ProgressInfo struct {
     Progress  int       `json:"progress"` // 0..100
     Message   string    `json:"message,omitempty"`
     Result    any       `json:"result,omitempty"`
-    Error     string    `json:"error,omitempty"`
+    Error     string    `json:"error,omitempty"` // in JSON: PublicError, never the real text
     UpdatedAt time.Time `json:"updatedAt"`
+
+    PublicError string // "The job failed", or the message of a lyn.NewRpcError
 }
 
 type QueueStats struct {
@@ -1033,6 +1045,10 @@ type ReservingDriver interface { // at-least-once drivers (DatabaseDriver)
   `VisibilityTimeout/3` (default timeout 5m). If a worker dies, the job becomes claimable again after the
   timeout. Attempts are counted at claim time, so a job that keeps crashing its worker is dead-lettered with
   `ErrMaxAttemptsExceeded` once it has used `MaxTries`. **Handlers must be idempotent.**
+  When the database is away at the moment a job ends, the worker keeps the end and stores it as soon as it can, for as
+  long as it runs; it goes on with other jobs after 30 seconds. A worker that is asked to stop still stores the end of the
+  job it finished (it waits 5 seconds at most for a database that doesn't answer). Once another worker has taken the job over, the end
+  is no longer stored: `ErrReservationLost` in the log.
   Drivers opt in by implementing `queue.ReservingDriver` (`Ack`, `Release`, `Extend`, `ReservationTimeout`).
   `Extend` treats "0 rows affected" as lost only when the row is really no longer reserved by this worker
   (MySQL/MariaDB count *changed* rows, so a heartbeat in the same second as the claim changes nothing).

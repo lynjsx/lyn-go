@@ -52,6 +52,23 @@ func TestH13GuardsThatWouldBeIgnoredAreErrors(t *testing.T) {
 		{"unreadable window", "pages/admin.lyng", page + "//lyn:ratelimit 5 1day\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "1day"},
 		{"middleware without a name", "pages/admin.lyng", page + "//lyn:middleware\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "middleware"},
 		{"method after the path", "api.lyng", "package ui\n\n//lyn:route /api/wipe POST\nfunc Wipe() error {\n\treturn nil\n}\n", "POST"},
+		{"spaces around the = of the ability", "api.lyng", "package ui\n\n//lyn:admin ability = superuser\nfunc Wipe() error {\n\treturn nil\n}\n", "without spaces"},
+		{"a second group", "api.lyng", "package ui\n\n//lyn:admin Orders superuser\nfunc Wipe() error {\n\treturn nil\n}\n", "superuser"},
+		{"an order that is no number", "api.lyng", "package ui\n\n//lyn:admin order=first grouporder=x type=tabel\nfunc Wipe() error {\n\treturn nil\n}\n", "order=first"},
+		{"fields that are no JSON", "api.lyng", "package ui\n\n//lyn:admin fields='{role'\nfunc Wipe() error {\n\treturn nil\n}\n", "fields="},
+		{"a guard written twice", "pages/admin.lyng", page + "//lyn:auth admin\n//lyn:auth\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "twice"},
+		{"a dot for the colon", "pages/admin.lyng", page + "//lyn.auth admin\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "starts with //lyn:"},
+		{"no colon", "pages/admin.lyng", page + "//lyn auth admin\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "starts with //lyn:"},
+		{"an @ in front", "pages/admin.lyng", page + "//@lyn:auth admin\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "starts with //lyn:"},
+		{"a space after the slashes, and a blank line", "pages/admin.lyng", page + "// lyn:auth admin\n\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "directly above"},
+		{"the other kind of comment, and a blank line", "pages/admin.lyng", page + "/* lyn:auth admin */\n\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "directly above"},
+		{"on a type", "pages/admin.lyng", page + "//lyn:auth admin\ntype T struct{}\n\nfunc Admin() lyn.Node {\n\treturn <p>secret</p>\n}\n", "directly above"},
+		{"on a method", "api.lyng", "package ui\n\ntype T struct{}\n\n//lyn:auth admin\nfunc (T) Wipe() error {\n\treturn nil\n}\n", "directly above"},
+		{"service without a name", "api.lyng", "package ui\n\n//lyn:service\nfunc Wipe() error {\n\treturn nil\n}\n", "service"},
+		{"permission without a value", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\treturn <div><p permission>secret</p></div>\n}\n", "needs a key"},
+		{"misspelled permission", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\treturn <div><p permision=\"a.b\">secret</p></div>\n}\n", "called permission"},
+		{"misspelled on a custom element", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\treturn <div><x-rights permision=\"a.b\">secret</x-rights></div>\n}\n", "called permission"},
+		{"permission in capitals, in a list", "pages/admin.lyng", page + "func Admin() lyn.Node {\n\tn := []int{1}\n\treturn <ul>{for _, x := range n { <li Permission=\"a.b\">{x}</li> }}</ul>\n}\n", "called permission"},
 		{"misspelled admin ability", "api.lyng", "package ui\n\n//lyn:admin group=Danger abilty=superuser\nfunc Wipe() error {\n\treturn nil\n}\n", "abilty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,6 +88,11 @@ import "github.com/lynjsx/lyn-go/lyn"
 
 // Guards: see lyn:auth in the docs.
 
+// lyn:auth is explained in the guide.
+// lyn auth and lyn.auth are none.
+
+// Lyn routes: /a and /b. @lyn is a name.
+
 // Admin shows the totals.
 //
 //lyn:auth manager redirect=/login
@@ -79,7 +101,11 @@ import "github.com/lynjsx/lyn-go/lyn"
 //lyn:permission reports.view label="View reports" group=Reports fallback="<p>No</p>" enforce=true
 func Admin() lyn.Node {
 	// lyn: the framework
-	return <p>ok</p>
+	return <p>ok <Rights permissions="a.b" /><x-rights permissions="a.b"></x-rights><b permission="a.b">x</b></p>
+}
+
+func Rights(permissions string) lyn.Node {
+	return <i>{permissions}</i>
 }
 
 //lyn:route POST /api/a
@@ -150,6 +176,19 @@ func Counter() lyn.Node {
 		}
 		if !found {
 			t.Fatal("no browser code")
+		}
+	}
+}
+
+func TestQuoteWords(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{role:{type:select,options:[admin,lead]}}`: `{"role":{"type":"select","options":["admin","lead"]}}`,
+		`{"role":{"min":1,required:true,x:null}}`:   `{"role":{"min":1,"required":true,"x":null}}`,
+		`{a:{label:"b, \"c\": {",help:two words}}`:  `{"a":{"label":"b, \"c\": {","help":"two words"}}`,
+		`{a`: `{"a"`, `"open`: `"open`, `"a\`: `"a\`, ``: ``,
+	} {
+		if got := quoteWords(raw); got != want {
+			t.Errorf("%s: %s, want %s", raw, got, want)
 		}
 	}
 }

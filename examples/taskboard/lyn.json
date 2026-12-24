@@ -1,7 +1,14 @@
 {
+  "name": "Taskboard",
   "sources": {
     "ui": ""
   },
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
   "cache": ".lyn-cache",
-  "navigation": "spa"
+  "navigation": "spa",
+  "bootstrap": "app/boot.go",
+  "migrations": "database/migrations",
+  "port": 8080
 }

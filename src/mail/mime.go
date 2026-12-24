@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/lynjsx/lyn-go/internal/activity"
 )
 
 // ErrInvalidHeader is returned (wrapped) by ValidateMessage, EncodeMIME and the SMTP/HTTP mailers
@@ -185,6 +187,12 @@ func newBoundary() string {
 // Non-ASCII subjects, display names and header values are RFC 2047 encoded; text parts are
 // quoted-printable with CRLF line endings (lines ≤ 76 chars); boundaries are random.
 func BuildMIME(from string, msg Message) []byte {
+	raw, _ := buildMIME(from, msg)
+	return raw
+}
+
+// buildMIME is BuildMIME, and the message's top headers besides the addresses and the subject, readable, in order.
+func buildMIME(from string, msg Message) ([]byte, []activity.Header) {
 	var b strings.Builder
 	b.WriteString("From: " + formatAddrs(from) + "\r\n")
 	b.WriteString("To: " + joinAddrs(msg.To) + "\r\n")
@@ -196,6 +204,7 @@ func BuildMIME(from string, msg Message) []byte {
 	}
 	b.WriteString("Subject: " + encodeText(msg.Subject) + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
+	headers := []activity.Header{{Name: "MIME-Version", Value: "1.0"}}
 	keys := make([]string, 0, len(msg.Headers))
 	for k := range msg.Headers {
 		if validHeaderName(k) && !reservedHeaders[strings.ToLower(k)] {
@@ -205,14 +214,16 @@ func BuildMIME(from string, msg Message) []byte {
 	sort.Strings(keys)
 	for _, k := range keys {
 		b.WriteString(k + ": " + encodeText(msg.Headers[k]) + "\r\n")
+		headers = append(headers, activity.Header{Name: k, Value: stripBreaks.Replace(msg.Headers[k])})
 	}
 
 	if len(msg.Attachments) == 0 {
-		writeMIMEBody(&b, msg)
-		return []byte(b.String())
+		contentType := writeMIMEBody(&b, msg)
+		return []byte(b.String()), append(headers, activity.Header{Name: "Content-Type", Value: contentType})
 	}
 
 	mixed := newBoundary()
+	headers = append(headers, activity.Header{Name: "Content-Type", Value: "multipart/mixed; boundary=\"" + mixed + "\""})
 	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + mixed + "\"\r\n\r\n")
 	b.WriteString("--" + mixed + "\r\n")
 	writeMIMEBody(&b, msg)
@@ -231,10 +242,11 @@ func BuildMIME(from string, msg Message) []byte {
 		b.WriteString(wrapBase64(att.Data))
 	}
 	b.WriteString("--" + mixed + "--\r\n")
-	return []byte(b.String())
+	return []byte(b.String()), headers
 }
 
-func writeMIMEBody(b *strings.Builder, msg Message) {
+// writeMIMEBody returns the Content-Type it wrote.
+func writeMIMEBody(b *strings.Builder, msg Message) string {
 	switch {
 	case msg.HTML != "" && msg.Text != "":
 		alt := newBoundary()
@@ -244,11 +256,13 @@ func writeMIMEBody(b *strings.Builder, msg Message) {
 		b.WriteString("--" + alt + "\r\n")
 		writeTextPart(b, "text/html", msg.HTML)
 		b.WriteString("--" + alt + "--\r\n")
+		return "multipart/alternative; boundary=\"" + alt + "\""
 	case msg.HTML != "":
 		writeTextPart(b, "text/html", msg.HTML)
-	default:
-		writeTextPart(b, "text/plain", msg.Text)
+		return "text/html; charset=utf-8"
 	}
+	writeTextPart(b, "text/plain", msg.Text)
+	return "text/plain; charset=utf-8"
 }
 
 // writeTextPart emits a quoted-printable part: line endings become CRLF and long lines are soft-wrapped,

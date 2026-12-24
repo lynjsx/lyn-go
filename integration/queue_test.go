@@ -243,6 +243,7 @@ func TestQueueExpiredReservationIsRedelivered(t *testing.T) {
 		}
 		// The crashed worker's token no longer owns the job.
 		for name, call := range map[string]func() error{
+			"ack":     func() error { return a.Ack(ctx, *first) },
 			"extend":  func() error { return a.Extend(ctx, *first) },
 			"release": func() error { return a.Release(ctx, *first) },
 			"fail":    func() error { return a.Fail(ctx, *first, errors.New("late")) },
@@ -276,6 +277,8 @@ func TestQueueHeartbeatKeepsLongJobReserved(t *testing.T) {
 		const vis = 2 * time.Second
 		var runs atomic.Int64
 		var hbErrs sync.Map
+		wctx, stop := context.WithCancel(ctx)
+		defer stop()
 		managers := make([]*queue.Manager, len(conns))
 		for i := range managers {
 			managers[i], _ = newWorkerManager(conns[i], vis, func(ctx context.Context, j itJob) error {
@@ -286,12 +289,13 @@ func TestQueueHeartbeatKeepsLongJobReserved(t *testing.T) {
 				}
 				return nil
 			})
-			managers[i].OnError = func(err error) { hbErrs.Store(err.Error(), true) }
+			managers[i].OnError = func(err error) {
+				hbErrs.Store(err.Error(), true)
+			}
 		}
 		if _, err := managers[0].Dispatch(ctx, itJob{N: 1}); err != nil {
 			t.Fatal(err)
 		}
-		wctx, stop := context.WithCancel(ctx)
 		var wg sync.WaitGroup
 		for _, m := range managers {
 			wg.Add(1)

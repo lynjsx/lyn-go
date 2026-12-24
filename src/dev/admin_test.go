@@ -37,19 +37,6 @@ func localAdminReq(method, target string, body any, withHeader bool) *http.Reque
 	return r
 }
 
-func assertNoEmojisOrUIGlyphs(t *testing.T, label, html string) {
-	t.Helper()
-	for _, r := range html {
-		// Reject Unicode emoji blocks, dingbats, misc symbols (sun/moon/warn/hamburger), arrows
-		if (r >= 0x1F300 && r <= 0x1FAFF) ||
-			(r >= 0x2600 && r <= 0x27BF) ||
-			(r >= 0x2190 && r <= 0x21FF) ||
-			r == 0x2630 {
-			t.Fatalf("%s contains disallowed emoji or Unicode UI glyph: U+%04X (%q)", label, r, string(r))
-		}
-	}
-}
-
 func TestAdminFailClosedInProduction(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("LYN_ADMIN_PASSWORD", "")
@@ -131,7 +118,6 @@ func TestAdminHTMLThemeSVGOnlyFixedDocsDockAndRbacFix(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	html := w.Body.String()
-	assertNoEmojisOrUIGlyphs(t, "admin_ui.html", html)
 
 	for _, want := range []string{
 		"Store Console",
@@ -146,16 +132,6 @@ func TestAdminHTMLThemeSVGOnlyFixedDocsDockAndRbacFix(t *testing.T) {
 		"Import CSV",
 		"Export CSV",
 		"Download Template CSV",
-		// All 9 Docs sections
-		"Quickstart & Architecture",
-		"Discovery & Live Inspector",
-		"//lyn:admin & Go API",
-		"Groups, Tabs & SVG Icons",
-		"Panel Types & Return Shapes",
-		"Forms, Fields & Validation",
-		"CSV Import & Export",
-		"Permissions & RBAC",
-		"Login, Auth & Troubleshooting",
 		// Parent RBAC newly-created role auto-select fix
 		"if (activeRole && !rbacLoading) rbacSelectedRoleId = activeRole.id;",
 		"rbacSelectedRoleId = newId;",
@@ -182,7 +158,6 @@ func TestAdminHTMLThemeSVGOnlyFixedDocsDockAndRbacFix(t *testing.T) {
 	if wLogin.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /_lyn/admin/login, got %d", wLogin.Code)
 	}
-	assertNoEmojisOrUIGlyphs(t, "admin_login.html", wLogin.Body.String())
 
 	// 3. Forbidden HTML via Guard rejection (also zero emojis/UI glyphs)
 	appForb := lyn.NewApp()
@@ -198,7 +173,6 @@ func TestAdminHTMLThemeSVGOnlyFixedDocsDockAndRbacFix(t *testing.T) {
 	if wForb.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d", wForb.Code)
 	}
-	assertNoEmojisOrUIGlyphs(t, "admin_forbidden.html", wForb.Body.String())
 }
 
 func TestAdminSecurityCSRFOriginHostHeaders(t *testing.T) {

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lynjsx/lyn-go/internal/source"
+	"github.com/lynjsx/lyn-go/lyn"
 	"github.com/lynjsx/lyn-go/src/compiler"
 	"github.com/lynjsx/lyn-go/src/dev"
 	"github.com/lynjsx/lyn-go/src/lsp"
@@ -81,17 +83,23 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	switch cmd {
 	case "new":
-		if len(rest) == 0 {
-			fmt.Fprintln(stderr, "Usage: lyn new <dir> [--minimal|--api|--saas]")
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			fmt.Fprintln(stderr, "Usage: lyn new <dir> [--minimal|--api|--saas] [--ext=lyng|lgo]")
 			return 1
 		}
 		dir := rest[0]
-		preset := "default"
+		preset, ext := "default", ""
 		force := false
 		for i := 1; i < len(rest); i++ {
 			if v, next, ok := parseFlagValue(rest, i, "--preset"); ok {
 				preset = v
 				i = next
+				continue
+			}
+			if v, next, ok := parseFlagValue(rest, i, "--ext"); ok {
+				if ext, i = v, next; ext == "" {
+					ext = "." // (no extension is wrong too, not the default)
+				}
 				continue
 			}
 			switch rest[i] {
@@ -105,7 +113,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				force = true
 			}
 		}
-		if err := ScaffoldApp(dir, preset, ScaffoldOptions{Force: force}); err != nil {
+		if err := ScaffoldApp(dir, preset, ScaffoldOptions{Force: force, Extension: ext}); err != nil {
 			fmt.Fprintf(stderr, "Error: %v\n", err)
 			return 1
 		}
@@ -201,7 +209,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "Error: %v\n", err)
 				return 1
 			}
-			fmt.Fprintf(stdout, "Compiled %d .lyng file(s) into %s\n", len(res.Compiled), res.OverlayPath)
+			fmt.Fprintf(stdout, "Compiled %d source file(s) into %s\n", len(res.Compiled), res.OverlayPath)
 			return 0
 		}
 		b, err := os.ReadFile(target)
@@ -279,7 +287,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "go build failed: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Built single binary: %s (%d .lyng file(s))\n", outBin, len(res.Compiled))
+		fmt.Fprintf(stdout, "Built single binary: %s (%d source file(s))\n", outBin, len(res.Compiled))
 		return 0
 
 	case "debug":
@@ -334,37 +342,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	case "serve":
-		opts := dev.ServeOptions{Target: ".", Host: "127.0.0.1", Port: 8080, Hot: true}
-		for i := 0; i < len(rest); i++ {
-			if v, next, ok := parseFlagValue(rest, i, "--host"); ok {
-				opts.Host = v
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--port"); ok {
-				if p, err := strconv.Atoi(v); err == nil {
-					opts.Port = p
-				}
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--root"); ok {
-				opts.RootComp = v
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--replicas"); ok {
-				if n, err := strconv.Atoi(v); err == nil {
-					opts.Replicas = n
-				}
-				i = next
-			} else if v, next, ok := parseFlagValue(rest, i, "--service"); ok {
-				opts.Service = v
-				i = next
-			} else if rest[i] == "--no-hot" {
-				opts.Hot = false
-			} else if rest[i] == "--reuse" {
-				opts.Reuse = true
-			} else if rest[i] == "--split" {
-				opts.Split = true
-			} else if !strings.HasPrefix(rest[i], "-") {
-				opts.Target = rest[i]
-			}
-		}
+		opts := parseServeOptions(rest)
 		ctx, stop := newSignalContext()
 		defer stop()
 		if err := dev.Serve(ctx, opts); err != nil {
@@ -399,7 +377,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 				removed++
 				return filepath.SkipDir
 			}
-			if !d.IsDir() && (strings.HasSuffix(d.Name(), "_lyn.go") || d.Name() == "lyn_app_gen.go") {
+			if !d.IsDir() && source.IsGenerated(d.Name()) {
 				_ = os.Remove(p)
 				removed++
 			}
@@ -550,6 +528,58 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+// parseServeOptions reads `lyn serve`'s flags. Without --port, lyn.json's "port" (default 8080) is used.
+func parseServeOptions(rest []string) dev.ServeOptions {
+	opts := dev.ServeOptions{Target: ".", Host: "127.0.0.1", Port: 8080, Hot: true}
+	for i := 0; i < len(rest); i++ {
+		if v, next, ok := parseFlagValue(rest, i, "--host"); ok {
+			opts.Host = v
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--port"); ok {
+			if p, err := strconv.Atoi(v); err == nil {
+				opts.Port = p
+			}
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--root"); ok {
+			opts.RootComp = v
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--replicas"); ok {
+			if n, err := strconv.Atoi(v); err == nil {
+				opts.Replicas = n
+			}
+			i = next
+		} else if v, next, ok := parseFlagValue(rest, i, "--service"); ok {
+			opts.Service = v
+			i = next
+		} else if rest[i] == "--no-hot" {
+			opts.Hot = false
+		} else if rest[i] == "--reuse" {
+			opts.Reuse = true
+		} else if rest[i] == "--split" {
+			opts.Split = true
+		} else if !strings.HasPrefix(rest[i], "-") {
+			opts.Target = rest[i]
+		}
+	}
+	portSet := false
+	for i := range rest {
+		if rest[i] == "--port" || strings.HasPrefix(rest[i], "--port=") {
+			portSet = true
+		}
+	}
+	if !portSet {
+		dir := opts.Target
+		if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+			dir = filepath.Dir(dir)
+		}
+		// (another key with a wrong value doesn't take the port away; the app itself reports it)
+		if cfg, _ := lyn.ReadProjectConfig(filepath.Join(dir, "lyn.json")); cfg.Port > 0 {
+			opts.Port = cfg.Port
+		}
+	}
+	return opts
+}
+
 func runSplitPlan(args []string, stdout, stderr io.Writer) int {
 	target := "."
 	replicas := 1
@@ -627,8 +657,9 @@ func printUsage(w io.Writer) {
 
 Usage:
   lyn version                                 Print the Lyn-Go version (also --version, -v)
-  lyn new <dir> [--minimal|--api|--saas] [--force]
-                                              Scaffold a new Lyn-Go project (never overwrites without --force)
+  lyn new <dir> [--minimal|--api|--saas] [--ext=lgo] [--force]
+                                              Scaffold a new Lyn-Go project (never overwrites without --force);
+                                              --ext=lgo names its source files .lgo instead of .lyng
   lyn serve [target] [--host=] [--port=] [--reuse] [--split] [--replicas=N] [--service=name]
                                               Dev server with live HMR, split cluster & Lyn Studio (/_lyn/studio)
   lyn split:plan [target] [--replicas=N] [--port=P] [--json]

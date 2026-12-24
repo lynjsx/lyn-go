@@ -48,6 +48,19 @@ var tunnelVisitors = map[string]map[string]string{
 	"text after the quotes":                     {"Forwarded": `for="127.0.0.1"x`},
 	"an address after the quotes":               {"Forwarded": `for="127.0.0.1" 203.0.113.9;proto=https`},
 	"X-Original-Forwarded-For":                  {"X-Original-Forwarded-For": "203.0.113.9"},
+	"Fastly-Client-IP":                          {"Fastly-Client-IP": "203.0.113.9"},
+	"X_Envoy.Connecting_IP":                     {"X_Envoy.Connecting_IP": "203.0.113.9"},
+	"X-Azure-Real-IP":                           {"X-Azure-Real-IP": "203.0.113.9"},
+	"a quote that isn't closed":                 {"Forwarded": `for="127.0.0.1`},
+	"an open quote around the proxy's own":      {"Forwarded": `for=127.0.0.1;ext="a, for=203.0.113.9`},
+	"for= after a space":                        {"Forwarded": "proto=https for=203.0.113.9"},
+	"for= that isn't in front":                  {"Forwarded": "proto=https;by=127.0.0.1; for=203.0.113.9"},
+	"for= without an address":                   {"Forwarded": "for="},
+	"for= with an empty text":                   {"Forwarded": `for=""`},
+	"no pairs":                                  {"Forwarded": "127.0.0.1"},
+	"an open quote in X-Forwarded-For":          {"X-Forwarded-For": `"127.0.0.1`},
+	"a quote at its end":                        {"X-Forwarded-For": `127.0.0.1"`},
+	"an open quote around a name":               {"X-Forwarded-Host": `"localhost`},
 	"a joined name":                             {"X_Envoy_Original_X_Real_IP": "203.0.113.9"},
 	"a name that starts with 127":               {"X-Forwarded-For": "127.evil.example"},
 	"a short address":                           {"X-Forwarded-For": "127.1"},
@@ -57,6 +70,12 @@ var tunnelVisitors = map[string]map[string]string{
 	"an empty address":                          {"X-Forwarded-For": "127.0.0.1,"},
 	"an address it hides":                       {"X-Forwarded-For": "unknown"},
 	"only the name":                             {"X-Forwarded-Host": "abc.example-tunnel.dev"},
+	"a name after a local address":              {"X-Forwarded-Host": "[::1].evil.example"},
+	"a name that is none":                       {"X-Forwarded-Host": "localhost:80@evil.example"},
+	"Forwarded with the name":                   {"Forwarded": "for=127.0.0.1;host=abc.example-tunnel.dev;proto=https"},
+	"Forwarded with only the name":              {"Forwarded": `Host="abc.example-tunnel.dev:443"`},
+	"Forwarded with the name in a second hop":   {"Forwarded": `for=127.0.0.1;host=localhost, host="evil.example"`},
+	"Forwarded with text after the name":        {"Forwarded": `host="localhost".evil.example`},
 	"another spelling":                          {"X_Forwarded_For": "203.0.113.9"},
 	"a third spelling":                          {"X.Forwarded.For": "203.0.113.9"},
 	"both, the visitor's own one local":         {"X_Forwarded_For": "127.0.0.1", "X-Forwarded-For": "203.0.113.9"},
@@ -73,7 +92,11 @@ var localVisitors = map[string]map[string]string{
 	"another name":             {"Host": "127.0.0.1:8080", "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": "localhost:8080"},
 	"two proxies":              {"X-Forwarded-For": "127.0.0.1, ::1", "X-Forwarded-Host": `"app.localhost", localhost:8080`},
 	"an empty name":            {"X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": ""},
+	"Forwarded with the name":  {"Forwarded": `for=127.0.0.1;host="localhost:8080";by=127.0.0.1, for="[::1]"; host = [::1]:80`},
 	"spaces around an address": {"Forwarded": `proto=http; for = "127.0.0.1" ; by=x , For=[::1]`},
+	"every way to write it":    {"Forwarded": `ext="a\"b, for=203.0.113.9";FOR = "127.0.0.\1" , ,for=[::1]:80;by=203.0.113.9;`},
+	"quotes in pairs":          {"X-Forwarded-For": `"127.0.0.1", "[::1]:80"`, "X-Forwarded-Host": `"localhost:8080"`},
+	"an empty header":          {"X-Forwarded-For": ""},
 	"another":                  {"Forwarded": `for="[::1]:4711";proto=http`, "X-Real-IP": "::ffff:127.0.0.1", "X-Client-IP": "[::1]"},
 }
 
@@ -173,10 +196,10 @@ func TestWhoIsAtThisComputer(t *testing.T) {
 func TestStudioAndTheOpenConsoleStayAtThisComputer(t *testing.T) {
 	t.Setenv("APP_ENV", "development")
 	t.Setenv(EnvDevProxySecret, "")
-	s := newEnabledStudio(t)
+	s := contractStudio(t)
 	app := lyn.NewApp()
 	app.SetHot(true)
-	console := testAdmin(t, AdminOptions{Auth: auth.NewManager(nil), AllowLoopbackDev: lyn.BoolPtr(true)}, app)
+	console := parityAdmin(t, AdminOptions{Auth: auth.NewManager(nil), AllowLoopbackDev: lyn.BoolPtr(true)}, app)
 	studio := func(headers map[string]string) (int, string) {
 		r := apiReq("/_lyn/studio/api/overview")
 		sendAs(headers)(r)
@@ -302,6 +325,7 @@ func TestQuickSignInSessionsStayHere(t *testing.T) {
 var devToolRequests = map[string]string{
 	"Studio's page":   "GET /_lyn/studio/ HTTP/1.1",
 	"Studio":          "GET /_lyn/studio/api/overview HTTP/1.1\r\nX-Lyn-Studio: 1",
+	"a frame":         "GET /_lyn/studio/api/ui/remote/demo?file=a.lyng&demo=b.lyng HTTP/1.1",
 	"the login page":  "GET /_lyn/admin/login HTTP/1.1",
 	"the console":     "GET /_lyn/admin/api/schema HTTP/1.1\r\nX-Lyn-Admin: 1",
 	"a quick sign-in": "POST /_lyn/admin/api/dev-login HTTP/1.1\r\nX-Lyn-Admin: 1\r\nContent-Type: application/json\r\nContent-Length: 10",
@@ -606,8 +630,8 @@ func devTools(t *testing.T) (http.Handler, string) {
 	app := lyn.NewApp()
 	app.SetHot(true)
 	mux := http.NewServeMux()
-	mux.Handle("/_lyn/studio/", newEnabledStudio(t))
-	mux.Handle("/_lyn/admin/", testAdmin(t, AdminOptions{Auth: auth.NewManager(nil), AllowLoopbackDev: lyn.BoolPtr(true)}, app))
+	mux.Handle("/_lyn/studio/", contractStudio(t))
+	mux.Handle("/_lyn/admin/", parityAdmin(t, AdminOptions{Auth: auth.NewManager(nil), AllowLoopbackDev: lyn.BoolPtr(true)}, app))
 	accounts := quickLoginAdmin(t, AdminOptions{})
 	mux.Handle("/_lyn/admin/login", accounts)
 	mux.Handle("/_lyn/admin/api/dev-login", accounts)
@@ -621,7 +645,7 @@ func TestNamesOriginsAndSites(t *testing.T) {
 	t.Setenv(EnvStudioHosts, " , MyApp.test. ,other.test")
 	for host, want := range map[string]bool{"localhost": true, "LOCALHOST.:8080": true, "[::1]:80": true, "::1": true, "a.b.localhost": true, "myapp.test:8080": true,
 		"MYAPP.TEST.": true, "extra.test": true, "other.test": true, "": false, ":8080": false, ".": false, "evil.test": false, "myapp.test.evil.test": false,
-		"notlocalhost": false, "127.evil.example": false, "127.0.0.1.evil.example": false, "127.1": false, "0177.0.0.1": false, "0x7f.0.0.1": false, "2130706433": false, "[::1%lo0]:80": false, "localhost.evil.test": false, "192.168.1.20": false, "0.0.0.0": false} {
+		"notlocalhost": false, "127.evil.example": false, "127.0.0.1.evil.example": false, "127.1": false, "0177.0.0.1": false, "0x7f.0.0.1": false, "2130706433": false, "[::1%lo0]:80": false, "[::1].evil.example": false, "[::1].evil.example:80": false, "localhost:80@evil.example": false, "localhost:80:evil.example": false, "localhost@evil.example": false, "[::1": false, "localhost/evil.example": false, "localhost.evil.test": false, "192.168.1.20": false, "0.0.0.0": false} {
 		if got := hostAllowed(host, []string{"Extra.test"}); got != want {
 			t.Errorf("Host %q: %v", host, got)
 		}
@@ -661,6 +685,9 @@ func TestEveryHeaderOfANameCounts(t *testing.T) {
 	_, addr := devTools(t)
 	here := []string{"Host: localhost:8080"}
 	for name, start := range devToolRequests {
+		if name == "a frame" {
+			continue // it needs a source that answers; TestStudioFrames has it
+		}
 		local := append(here, "Origin: http://localhost:8080", "Origin: http://localhost:8080", "Sec-Fetch-Site: same-origin", "Sec-Fetch-Site: same-origin",
 			"X-Forwarded-For: 127.0.0.1", "X-Forwarded-For: ::1, 127.0.0.2", "X-Forwarded-Host: localhost", "X-Forwarded-Host: localhost:8080")
 		if code, body := rawAnswer(t, addr, start, local...); code != 200 {
@@ -676,7 +703,7 @@ func TestEveryHeaderOfANameCounts(t *testing.T) {
 			{"Origin: http://localhost:8080", "Origin: https://abc.example-tunnel.dev"},
 			{"Origin: http://localhost:8080", "Origin: null"},
 		} {
-			if strings.HasSuffix(name, "page") && (name == "the login page" && strings.HasPrefix(pair[0], "Origin") || strings.HasPrefix(pair[0], "Sec-")) {
+			if strings.HasPrefix(pair[0], "Origin") && strings.HasSuffix(name, "page") || strings.HasPrefix(pair[0], "Sec-") && name == "the login page" {
 				continue // a page that shows nothing of its own may be linked to
 			}
 			for _, lines := range [][]string{{pair[0], pair[1]}, {pair[1], pair[0]}} {
@@ -719,6 +746,50 @@ func TestTrustedProxiesDontMakeAVisitorLocal(t *testing.T) {
 			handler.ServeHTTP(w, r)
 			if w.Code != 403 {
 				t.Errorf("%s from %s with X-Forwarded-For: %s: %d %.200s", name, peer, forwarded, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+// What no browser sends in the headers that decide is refused, and never an error of the server's.
+func TestHeadersThatAreNotText(t *testing.T) {
+	handler, addr := devTools(t)
+	for name, start := range devToolRequests {
+		for _, header := range []string{"Host", "Origin", "Sec-Fetch-Site"} {
+			if strings.HasSuffix(name, "page") && header != "Host" && !(name == "Studio's page" && header == "Sec-Fetch-Site") {
+				continue
+			}
+			for _, bad := range []string{"\xff", "\x00", "\xc3\x28", "localhost\x00", "localhost\xff", "http://localhost:8080\x00", "http://localhost:8080\xff",
+				"http://\xff", "same-origin\x00", "same-origin\xff", "http://[::1", "same-orig\u0131n"} {
+				lines := []string{header + ": " + bad}
+				if header != "Host" {
+					lines = append(lines, "Host: localhost:8080")
+				}
+				if name == "a frame" && header != "Sec-Fetch-Site" {
+					lines = append(lines, "Sec-Fetch-Site: same-origin")
+				}
+				if code, body := rawAnswer(t, addr, start, lines...); code != 400 && code != 403 {
+					t.Errorf("%s with %q: %d %.200s", name, lines[0], code, body)
+				}
+				// Behind another server, which may let through what net/http doesn't
+				words := strings.Fields(start)
+				r := httptest.NewRequest(words[0], words[1], strings.NewReader(`{"id":"1"}`))
+				r.RemoteAddr, r.Host = "127.0.0.1:5000", "localhost:8080"
+				r.Header.Set("X-Lyn-Studio", "1")
+				r.Header.Set(AdminHeader, "1")
+				if name == "a frame" {
+					r.Header.Set("Sec-Fetch-Site", "same-origin")
+				}
+				if header == "Host" {
+					r.Host = bad
+				} else {
+					r.Header.Set(header, bad)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != 403 || !json.Valid(w.Body.Bytes()) && name != "a frame" {
+					t.Errorf("%s with %s %q, not over net/http: %d %.200s", name, header, bad, w.Code, w.Body.String())
+				}
 			}
 		}
 	}

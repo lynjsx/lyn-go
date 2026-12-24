@@ -47,14 +47,22 @@ You get:
 todo/
 ├── dev               # starts the app: ./dev (dev.cmd is the same for Windows)
 ├── go.mod             # your Go module
-├── lyn.json           # Lyn settings: where the ui/ folder is, SPA navigation, ...
+├── lyn.json           # Lyn settings: folders, SPA navigation, database, port
+├── .env               # APP_NAME, APP_ENV and a random APP_KEY (not committed)
 ├── main.go            # starts the web server
+├── app/boot.go        # the bootstrap: .env, lyn.json, the database
 ├── public/site.css    # static files are served from public/
-└── ui/pages/
-    ├── index.lyng     # the page at /
-    ├── layout.lyng    # the frame around every page (nav bar)
-    └── not_found.lyng # the 404 page
+├── database/migrations/
+└── ui/
+    ├── pages/
+    │   ├── index.lyng     # the page at /
+    │   ├── layout.lyng    # the frame around every page (nav bar)
+    │   └── not_found.lyng # the 404 page
+    └── components/
+        └── counter.lyng   # a small component the home page shows
 ```
+
+This is the layout every Lyn port uses ([project-structure.md](project-structure.md)).
 
 Open `go.mod`. It makes your app use the Lyn code your `lyn` command came from. If your checkout is exactly at a release, you see a `require` line with that release, which Go downloads. Otherwise a `replace` line points at your checkout.
 

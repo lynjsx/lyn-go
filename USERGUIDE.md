@@ -88,15 +88,25 @@ What gets created:
 hello-lyn/
 ├── dev                   # starts the app: ./dev (dev.cmd is the same for Windows)
 ├── go.mod
-├── lyn.json              # tells lyn where your ui/ folder and .lyn-cache live
-├── main.go               # starts the HTTP server
+├── lyn.json              # the project's settings: folders, navigation, database, port
+├── .env                  # APP_NAME, APP_ENV, a random APP_KEY (never committed)
+├── .gitignore
+├── main.go               # starts the HTTP server: app.Boot(), Studio in development
+├── app/
+│   └── boot.go           # the bootstrap: .env, lyn.json, the database, auth
 ├── public/               # static files (CSS, images)
+├── database/
+│   └── migrations/       # SQL migrations (lyn migrate)
 └── ui/
-    └── pages/
-        ├── index.lyng     # homepage at "/"
-        ├── layout.lyng    # shared HTML wrapper
-        └── not_found.lyng # the 404 page
+    ├── pages/
+    │   ├── index.lyng     # homepage at "/"
+    │   ├── layout.lyng    # shared HTML wrapper
+    │   └── not_found.lyng # the 404 page
+    └── components/
+        └── counter.lyng   # a component the pages use
 ```
+
+Every Lyn port uses this layout and these `lyn.json` keys: see [docs/project-structure.md](docs/project-structure.md).
 
 ### Step 3: Run the live-reloading dev server
 
@@ -107,7 +117,7 @@ hello-lyn/
 `./dev` runs `lyn serve` with the Lyn version your app uses (on Windows: `.\dev`). If port 8080 is taken, run `./dev --port=8090`. Other `lyn` commands work too, such as `./dev check`.
 
 Open **http://127.0.0.1:8080** in your browser.
-Open **http://127.0.0.1:8080/_lyn/studio** for the built-in developer console (routes, RPC playground, profiler, DB browser, traces).
+Open **http://127.0.0.1:8080/_lyn/studio** for the built-in developer console (routes, RPC playground, profiler, DB browser, live events, schedules, sent mail, workflows, traces).
 Open **http://127.0.0.1:8080/_lyn/admin** for the built-in Application Admin Console (typed endpoint/RPC panels, CSV import/export, built-in 9-guide Docs dock, and Granular RBAC Access Control).
 
 ### Step 4: Check, compile, and build a single binary
@@ -1640,7 +1650,7 @@ func CatalogToolbar() lyn.Node {
 }
 ```
 
-Permission attributes (`permission="..."`) are enforced in both SSR and browser JS and stripped from the DOM, while `<meta name="lyn-permissions" content='[...]'>` keeps browser `isAllowed` / `is_allowed` checks synced with server RBAC. Roles, User Groups, and custom Permission Objects persist automatically to 7 `lyn_*` SQL tables when a database is connected (or fall back to a thread-safe in-memory store). Full guide: [`docs/admin.md`](docs/admin.md).
+Permission attributes (`permission="..."`) are enforced in both SSR and browser JS and stripped from the DOM, while `<meta name="lyn-permissions" content='[...]'>` (on pages whose browser code asks for a permission) keeps browser `isAllowed` / `is_allowed` checks synced with server RBAC. Roles, User Groups, and custom Permission Objects persist automatically to 7 `lyn_*` SQL tables when a database is connected (or fall back to a thread-safe in-memory store). Full guide: [`docs/admin.md`](docs/admin.md).
 
 ---
 
@@ -1754,7 +1764,7 @@ It works in VS Code, Cursor, Windsurf and VSCodium, and includes light/dark `.ly
 
 | Goal | Command |
 |---|---|
-| Create new app | `lyn new myapp` (`--minimal`, `--api`, `--saas`) |
+| Create new app | `lyn new myapp` (`--minimal`, `--api`, `--saas`, `--ext=lgo`) |
 | Start dev server + HMR + Studio | `lyn serve --port=8080` (`--split --replicas=2`, `--service=billing`) |
 | Plan split microservice topology | `lyn split:plan --replicas=2 --port=8080` (`--json`) |
 | Start LSP 3.17 language server | `lyn lsp` |

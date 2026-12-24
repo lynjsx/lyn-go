@@ -938,11 +938,17 @@ The bundle is a small JSON file with the whole source in `"source"`, so you can 
   "schema": "lyn-ui/v1",
   "name": "status_badge",
   "version": "1.0.0",
+  "description": "Shareable Lyn UI component (status_badge)",
+  "author": "",
+  "license": "MIT",
+  "tags": ["lyn-ui"],
+  "components": ["StatusBadge"],
   "source": "package components\n\nimport \"github.com/lynjsx/lyn-go/lyn\"\n..."
 }
 ```
 
-- The name is the file name without `.lyng`. The version is always `1.0.0`.
+- The name is the file name without `.lyng`. The version is always `1.0.0`; Studio's export form lets you choose the name, version, author and description.
+- When the component uses other components of your project, the bundle names them in `"requires"`, and `ui:install` says which of them the other project doesn't have yet. Install those first.
 - Both commands compile the source and refuse it on errors. `ui:install` also refuses other schemas and empty sources.
 - Keep `package components` in the file, because `ui:install` writes it to `ui/components/`.
 - A bundle is code that becomes part of your app. **Read it before you install it**, like any dependency.

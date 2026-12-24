@@ -107,6 +107,9 @@ func TestDatabaseTransportEnsuresTableAgainAfterRollback(t *testing.T) {
 		}
 		return errors.New("roll back")
 	})
+	st.mu.Lock()
+	st.made = false
+	st.mu.Unlock()
 	if createCount() != 1 {
 		t.Fatalf("CREATE TABLE ran %d times inside the transaction, want 1", createCount())
 	}
@@ -129,18 +132,21 @@ func TestDatabaseTransportEnsuresTableAgainAfterRollback(t *testing.T) {
 func TestUseTransportDropsTheOldTransportsCursor(t *testing.T) {
 	ctx := context.Background()
 	m := NewManager()
+	last := int64(0)
 	for i := 0; i < 3; i++ {
-		if _, err := m.Publish(ctx, "orders", i); err != nil {
+		id, err := m.Publish(ctx, "orders", i)
+		if err != nil {
 			t.Fatal(err)
 		}
+		last = id
 	}
-	if cur := m.LatestCursor(ctx); cur != 3 {
-		t.Fatalf("cursor = %d, want 3", cur)
+	if cur := m.LatestCursor(ctx); cur != last {
+		t.Fatalf("cursor = %d, want %d", cur, last)
 	}
 	tr := m.transport
 	m.UseTransport(tr) // the same transport: the cursor stays
-	if cur := m.LatestCursor(ctx); cur != 3 {
-		t.Fatalf("cursor after re-selecting the same transport = %d, want 3", cur)
+	if cur := m.LatestCursor(ctx); cur != last {
+		t.Fatalf("cursor after re-selecting the same transport = %d, want %d", cur, last)
 	}
 	m.UseTransport(&errTransport{})
 	if cur := m.LatestCursor(ctx); cur != 0 {
@@ -155,7 +161,56 @@ func TestUseTransportDropsTheOldTransportsCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Reset()
-	if cur := m.LatestCursor(ctx); cur != 0 {
-		t.Fatalf("cursor after Reset = %d, want 0", cur)
+	if n := m.lastCursor.Load(); n != 0 || m.transport.(*MemoryTransport).events != nil {
+		t.Fatalf("after Reset: cursor %d, %v", n, m.transport)
+	}
+}
+
+// A transaction with thousands of writes tells the first 1,000, then each channel once, without a payload; the
+// next transaction, and writes outside one, tell each again.
+func TestManyWritesInOneTransaction(t *testing.T) {
+	ctx := context.Background()
+	conn, _ := newTestDB(t)
+	t.Cleanup(func() { db.SetWriteHook(nil) })
+	m := NewManager()
+	m.Watch("orders")
+	m.Watch("items", func(db.WriteEvent) []string { return []string{"items", "shop"} })
+	write := func(ctx context.Context, orders, items int) error {
+		for table, n := range map[string]int{"orders": orders, "items": items} {
+			for range n {
+				if _, err := conn.Table(table).Insert(ctx, map[string]any{"total": 1}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	told := func(orders, items int) int64 {
+		t.Helper()
+		before := m.publishedCount.Load()
+		if err := conn.Transaction(ctx, func(tx context.Context) error { return write(tx, orders, items) }); err != nil {
+			t.Fatal(err)
+		}
+		return m.publishedCount.Load() - before
+	}
+	if n := told(1000, 0); n != 1000 {
+		t.Errorf("1,000 writes: %d events", n)
+	}
+	if n := told(3000, 0); n != 1001 {
+		t.Errorf("3,000 writes: %d events", n)
+	}
+	events, _, err := m.transport.EventsSince(ctx, []string{"orders"}, m.LatestCursor(ctx)-1)
+	if err != nil || len(events) != 1 || events[0].Payload != nil {
+		t.Errorf("the last one is %v (%v)", events, err)
+	}
+	before := m.publishedCount.Load()
+	if err := write(ctx, 1200, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := m.publishedCount.Load() - before; n != 1200 {
+		t.Errorf("1,200 writes outside a transaction: %d events", n)
+	}
+	if n := told(1100, 600); n != 1003 { // (each of the three channels once behind the limit)
+		t.Errorf("two tables: %d events", n)
 	}
 }
