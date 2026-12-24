@@ -1,6 +1,6 @@
-# Lyn Go (.lyng · v0.10.2)
+# Lyn Go (.lyng · v0.11.0)
 
-> Version: v0.10.2 · Canonical: https://lynjsx.com/go/llms.txt · Pinned: https://lynjsx.com/go/v0.10.2/llms.txt
+> Version: v0.11.0 · Canonical: https://lynjsx.com/go/llms.txt · Pinned: https://lynjsx.com/go/v0.11.0/llms.txt
 > Interactive web apps in plain Go with JSX in `.lyng` files. Components are Go functions returning `lyn.Node`; plain/server functions return any other type. The server renders HTML with full Go static typing; reactive expressions/handlers compile to small JavaScript on top of an embedded 3.9 KB gzipped runtime; Go functions called from event handlers become typed RPC endpoints at `POST /_lyn/rpc`. Zero external Go dependencies; Node.js is not required.
 
 ## Verification Loop
