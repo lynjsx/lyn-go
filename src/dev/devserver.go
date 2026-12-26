@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -344,6 +345,9 @@ func (ds *DevServer) rebuild(isReload bool) error {
 	binName := "lyn-dev-app"
 	if isReload {
 		binName = fmt.Sprintf("lyn-dev-app-%d", time.Now().UnixNano())
+	}
+	if runtime.GOOS == "windows" { // add
+		binName += ".exe" // add
 	}
 	binPath := filepath.Join(cacheDir, binName)
 
